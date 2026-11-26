@@ -11,9 +11,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
-
-from ..contract import WireModel
 from ..hoard_link.idcheck import _IBAN_LENGTHS
 from .speech_numbers import cardinal, digits, number_parts, ordinal, say_number, signed
 
@@ -512,23 +509,3 @@ def prepare_for_synthesis(text: str, *, language: str = "es-ES") -> str:
 
     expanded = _RESIDUAL_DIGITS.sub(spell_figures, spoken)
     return normalize_for_speech(expanded, language=locale) if expanded != spoken else spoken
-
-
-class SpeechNormalizeArguments(WireModel):
-    version: Literal["cyrano.speech-normalize/v1"] = VERSION
-    text: str = Field(max_length=20_000, description="Text to speak / Texto que se va a leer")
-    language: str = Field(default="es-ES", description="es-ES, en, en-US or en-GB / es-ES, en, en-US o en-GB")
-
-    _validate_language = field_validator("language")(_canonical_language)
-
-
-class SpeechNormalizeResult(WireModel):
-    version: Literal["cyrano.speech-normalize/v1"] = VERSION
-    language: Language
-    text: str
-    changed: bool
-
-
-def speech_normalize(args: SpeechNormalizeArguments) -> SpeechNormalizeResult:
-    normalized = normalize_for_speech(args.text, language=args.language)
-    return SpeechNormalizeResult(language=args.language, text=normalized, changed=normalized != args.text)

@@ -30,8 +30,8 @@ from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
 from .hub_client import NO_HUB, HubClient
 from .resident_stt import ResidentSpeech
-from .rules.speech import SpeechNormalizeArguments, speech_normalize
 from .sessions import SessionStore
+from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
 from .voice_api import voice_entry_points
