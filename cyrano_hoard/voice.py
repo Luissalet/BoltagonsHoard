@@ -18,7 +18,8 @@ from time import monotonic
 from unicodedata import normalize
 from uuid import uuid4
 
-from .voice_engine import ToneVoiceEngine, VoiceEngine, VoiceSettings, VoiceStopped
+from .hoard_link.lease import LeaseError
+from .voice_engine import ToneVoiceEngine, VoiceEngine, VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
 
 VERSION = "cyrano.voice/v0"
 PRELOAD = (("Vale.", "es-ES"), ("Un momento.", "es-ES"), ("Okay.", "en"), ("One moment.", "en"))
@@ -35,26 +36,48 @@ ERRORS = {
     "voice_unknown": ("The requested voice is unavailable.", "La voz solicitada no está disponible."),
     "voice_engine_unavailable": ("The requested voice engine is unavailable.", "El motor de voz solicitado no está disponible."),
     "voice_load_failed": ("The voice engine could not load.", "No se ha podido cargar el motor de voz."),
+    "voice_config_invalid": ("The voice engine configuration is invalid.", "La configuración del motor de voz no es válida."),
+    "voice_lease_unavailable": ("The GPU reservation is unavailable. Retry synthesis.", "La reserva de GPU no está disponible. Vuelve a intentar la síntesis."),
     "voice_synthesis_failed": ("The voice engine could not produce audio.", "El motor de voz no ha podido generar audio."),
     "voice_cache_failed": ("The voice cache could not store audio.", "La caché de voz no ha podido guardar el audio."),
     "voice_queue_full": ("The voice queue is full.", "La cola de voz está llena."),
     "voice_stopping": ("The voice service is stopping.", "El servicio de voz se está cerrando."),
     "voice_job_missing": ("The voice job was not found.", "No se ha encontrado la solicitud de voz."),
-    "voice_not_pending": ("The voice job has already started or finished.", "La solicitud de voz ya se ha iniciado o terminado."),
+    "voice_not_pending": ("The voice job has already finished.", "La solicitud de voz ya ha terminado."),
     "voice_cancelled": ("The voice job was cancelled.", "La solicitud de voz se ha cancelado."),
     "voice_audio_pending": ("The WAV is still being generated.", "Todavía se está generando el WAV."),
 }
 
 
 class VoiceError(Exception):
-    def __init__(self, code: str, status: int = 503):
+    def __init__(self, code: str, status: int = 503, *, cause: str | None = None, error: Exception | None = None):
         super().__init__(ERRORS[code][0])
         self.code = code
         self.status = status
+        self.cause = {"code": cause, "exception": type(error).__name__} if cause else None
 
     def wire(self) -> dict:
         en, es = ERRORS[self.code]
-        return {"code": self.code, "message": en, "message_es": es}
+        result = {"code": self.code, "message": en, "message_es": es}
+        if self.cause:
+            result["cause"] = self.cause
+        return result
+
+
+def failure_cause(exc: Exception) -> str:
+    if isinstance(exc, VoiceLeaseUnavailable):
+        return "gpu_reservation_busy"
+    if isinstance(exc, LeaseError):
+        return "gpu_reservation_rejected"
+    if isinstance(exc, ImportError):
+        return "runtime_missing"
+    if isinstance(exc, FileNotFoundError):
+        return "assets_missing"
+    if isinstance(exc, PermissionError):
+        return "assets_inaccessible"
+    if isinstance(exc, (TypeError, ValueError, OverflowError)):
+        return "invalid_settings"
+    return "engine_runtime_error"
 
 
 def normalize_text(text: str) -> str:
@@ -161,6 +184,7 @@ class VoiceJob:
     clips: list[Clip] = field(default_factory=list)
     result: Clip | None = None
     error: VoiceError | None = None
+    stop: Event = field(default_factory=Event, repr=False)
 
 
 class ResidentVoice:
@@ -168,7 +192,7 @@ class ResidentVoice:
         self, cache_dir: Path, *, factory: Callable[[], VoiceEngine] | None = None,
         engine_id: str = "", cache_revision: str = "1", sample_rate: int = 8_000, queue_limit: int = 8,
         prewarm: bool = False, preload: tuple[tuple[str, str], ...] = (),
-        voices: tuple[str, ...] | None = None,
+        voices: tuple[str, ...] | None = None, configuration_error: VoiceError | None = None,
     ):
         if queue_limit < 1:
             raise ValueError("voice queue limit must be positive")
@@ -179,6 +203,7 @@ class ResidentVoice:
         self.prewarm = prewarm
         self.preload = preload
         self.voices = voices
+        self._configuration_error = configuration_error
         self._factory = factory
         self._condition = Condition()
         self._stop = Event()
@@ -199,9 +224,19 @@ class ResidentVoice:
     @classmethod
     def from_env(cls, data_dir: Path) -> ResidentVoice:
         engine = os.getenv("CYRANO_TTS_ENGINE", "off").strip().lower()
-        folder = Path(os.environ.get("CYRANO_TTS_CACHE_DIR") or data_dir / "voice-cache")
+        fallback = data_dir / "voice-cache"
         if engine == "off":
-            return cls(folder)
+            return cls(fallback)
+        try:
+            folder = Path(os.environ.get("CYRANO_TTS_CACHE_DIR") or fallback)
+            return cls._configured(engine, folder)
+        except (OSError, ValueError, OverflowError) as exc:
+            LOG.exception("Voice engine configuration failed")
+            error = VoiceError("voice_config_invalid", cause=failure_cause(exc), error=exc)
+            return cls(fallback, engine_id=engine, configuration_error=error)
+
+    @classmethod
+    def _configured(cls, engine: str, folder: Path) -> ResidentVoice:
         common = {
             "queue_limit": int(os.getenv("CYRANO_TTS_QUEUE_LIMIT", "8")),
             "prewarm": os.getenv("CYRANO_TTS_PREWARM", "1" if engine == "qwen3-tts" else "0") == "1",
@@ -249,6 +284,8 @@ class ResidentVoice:
         with self._condition:
             if self._closing or self._closed:
                 raise VoiceError("voice_stopping")
+            if self._configuration_error is not None:
+                raise self._configuration_error
             if not self._factory:
                 raise VoiceError("voice_disabled")
             if engine_id and engine_id != self.engine_id:
@@ -279,6 +316,9 @@ class ResidentVoice:
             if job.state == "queued":
                 self._queue.remove(job)
                 self._finish_locked(job, "cancelled", VoiceError("voice_cancelled", 409))
+            elif job.state == "running":
+                job.stop.set()
+                self._condition.notify_all()
             elif job.state != "cancelled":
                 raise VoiceError("voice_not_pending", 409)
             return self._view_locked(job)
@@ -288,6 +328,8 @@ class ResidentVoice:
             self._closing = True
             if not drain:
                 self._stop.set()
+                if self._active is not None:
+                    self._active.stop.set()
                 while self._queue:
                     self._finish_locked(self._queue.popleft(), "cancelled", VoiceError("voice_cancelled", 409))
             self._condition.notify_all()
@@ -308,7 +350,7 @@ class ResidentVoice:
     def _load(self) -> VoiceEngine:
         if self._engine is not None:
             return self._engine
-        if self._load_error is not None:
+        if self._load_error is not None and self._load_error.code != "voice_lease_unavailable":
             raise self._load_error
         if self._stop.is_set():
             raise VoiceStopped()
@@ -324,14 +366,20 @@ class ResidentVoice:
             self._release(engine)
             if isinstance(exc, VoiceStopped):
                 raise
-            LOG.exception("Voice engine load failed")
-            error = VoiceError("voice_load_failed")
+            if isinstance(exc, VoiceLeaseUnavailable):
+                LOG.info("Voice engine admission unavailable: %s", exc)
+                code = "voice_lease_unavailable"
+            else:
+                LOG.exception("Voice engine load failed")
+                code = "voice_load_failed"
+            error = VoiceError(code, cause=failure_cause(exc), error=exc)
             with self._condition:
                 self._load_error = error
             raise error from exc
         else:
             with self._condition:
                 self._engine = engine
+                self._load_error = None
             return engine
         finally:
             with self._condition:
@@ -345,14 +393,19 @@ class ResidentVoice:
             except Exception:
                 LOG.exception("Voice engine close failed")
 
-    def _render(self, text: str, settings: VoiceSettings, path: Path) -> tuple[Clip, float]:
+    def _render(self, text: str, settings: VoiceSettings, path: Path, *, stop: Event | None = None) -> tuple[Clip, float]:
+        stop = self._stop if stop is None else stop
+        if stop.is_set():
+            raise VoiceStopped()
         hit = self.cache.lookup(path)
         if hit is not None:
             return hit, 0.0
         engine = self._load()
+        if stop.is_set():
+            raise VoiceStopped()
         start = monotonic()
         try:
-            pcm = engine.synthesize(text, settings, self._stop)
+            pcm = engine.synthesize(text, settings, stop)
             if not isinstance(pcm, bytes) or not pcm or len(pcm) % 2:
                 raise ValueError("Expected nonempty PCM16 bytes")
         except VoiceStopped:
@@ -361,7 +414,7 @@ class ResidentVoice:
             LOG.exception("Voice synthesis failed")
             raise VoiceError("voice_synthesis_failed") from exc
         elapsed = monotonic() - start
-        if self._stop.is_set():
+        if stop.is_set():
             raise VoiceStopped()
         with self._condition:
             sample_rtf = elapsed * self.sample_rate * 2 / len(pcm)
@@ -407,11 +460,11 @@ class ResidentVoice:
         chunks = split_text(remaining, limit)
         max_chunk_chars = max(len(text) for text, _ in chunks)
         while chunks:
-            if self._stop.is_set():
+            if job.stop.is_set():
                 raise VoiceStopped()
             text, consumed = chunks.popleft()
             remaining = remaining[consumed:]
-            clip, elapsed = self._render(text, job.settings, self.cache.path(text, job.settings))
+            clip, elapsed = self._render(text, job.settings, self.cache.path(text, job.settings), stop=job.stop)
             with self._condition:
                 job.generation_s += elapsed
                 if elapsed:
@@ -480,6 +533,8 @@ class ResidentVoice:
                 finally:
                     with self._condition:
                         self._active = None
+                        if job.stop.is_set():
+                            state, error = "cancelled", VoiceError("voice_cancelled", 409)
                         if state == "error":
                             self._error = error
                         self._finish_locked(job, state, error)
@@ -492,11 +547,13 @@ class ResidentVoice:
 
     def health(self) -> dict:
         with self._condition:
-            error = self._load_error or self._error
+            error = self._configuration_error or self._load_error or self._error
             if self._closed:
                 state = "closed"
             elif self._closing:
                 state = "stopping"
+            elif self._configuration_error is not None:
+                state = "error"
             elif not self._factory:
                 state = "disabled"
             elif self._starting or self._loading:
@@ -532,7 +589,8 @@ class ResidentVoice:
             "cached": job.cached, "rtf": job.rtf, "duration_s": job.buffered_s,
             "path": str(result.path) if result else None,
             "bytes": result.size if result else None,
-            "undo_token": job.id if job.state == "queued" else None,
+            "undo_token": job.id if job.state not in TERMINAL else None,
+            "cancelling": job.state == "running" and job.stop.is_set(),
             "underruns": job.underruns, "start_buffer_ms": (
                 job.start_buffer_s * 1000 if job.start_buffer_s is not None else None
             ),
@@ -559,7 +617,9 @@ class ResidentVoice:
 
     def stream_item(self, job: VoiceJob, index: int) -> tuple[str, float | Clip | dict] | None:
         with self._condition:
-            if job.start_buffer_s is not None:
+            if job.state == "cancelled":
+                return "end", self._view_locked(job)
+            if job.start_buffer_s is not None and not job.stop.is_set():
                 if index == -1:
                     return "start", job.start_buffer_s
                 if index < len(job.clips):

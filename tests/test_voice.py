@@ -148,15 +148,15 @@ def test_fifo_queue_limit_and_undo_of_pending_jobs(make_voice):
 
     assert voice.cancel(cancelled.id)["state"] == "cancelled"
     assert voice.cancel(cancelled.id)["undo_token"] is None
-    with pytest.raises(VoiceError) as caught:
-        voice.cancel(first.id)
-    assert caught.value.code == "voice_not_pending"
     fourth = voice.submit("Fourth", ES)
     assert voice.health()["queue_length"] == 2
 
     engine.may_speak.set()
     for job in (first, third, fourth):
         completed(voice, job)
+    with pytest.raises(VoiceError) as caught:
+        voice.cancel(first.id)
+    assert caught.value.code == "voice_not_pending"
     assert [item[0] for item in engine.calls] == ["First", "Third", "Fourth"]
     assert voice.health()["queue_length"] == 0
 

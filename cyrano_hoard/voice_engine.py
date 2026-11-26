@@ -9,7 +9,7 @@ from sys import byteorder
 from threading import Event
 from typing import Protocol
 
-from .hoard_link.lease import lease
+from .hoard_link.lease import LeaseTimeout, lease
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,10 @@ class VoiceStopped(Exception):
     """Cooperative shutdown between or during engine calls."""
 
 
+class VoiceLeaseUnavailable(RuntimeError):
+    """A transient GPU admission failure. The next voice job can retry."""
+
+
 class VoiceEngine(Protocol):
     """Return nonempty signed 16-bit little-endian mono PCM at the configured rate."""
 
@@ -32,13 +36,16 @@ class VoiceEngine(Protocol):
 
 
 def reserve_voice_gpu(vram_mb: int, *, gpu: int):
-    held = lease(
-        vram_mb=vram_mb, owner="cyrano", purpose="resident voice synthesis",
-        gpu=gpu, autostart=False, timeout_s=2,
-    ).acquire()
+    try:
+        held = lease(
+            vram_mb=vram_mb, owner="cyrano", purpose="resident voice synthesis",
+            gpu=gpu, autostart=False, timeout_s=2,
+        ).acquire()
+    except LeaseTimeout as exc:
+        raise VoiceLeaseUnavailable(f"Resident voice GPU{gpu} lease timed out") from exc
     if held.via != "hub" or held.gpu != gpu or held.state != "granted":
         held.release()
-        raise RuntimeError(f"Resident voice GPU{gpu} lease was not granted")
+        raise VoiceLeaseUnavailable(f"Resident voice GPU{gpu} lease was not granted")
     return held
 
 

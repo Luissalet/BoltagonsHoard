@@ -59,9 +59,11 @@ class VoiceCancelArguments(WireModel):
 
 
 def as_app_error(error: VoiceError) -> AppError:
-    return AppError(error.code, str(error), status=error.status, details={
-        "details": {"message_es": error.wire()["message_es"], "version": VERSION},
-    })
+    wire = error.wire()
+    details = {"version": VERSION, "message_es": wire["message_es"]}
+    if "cause" in wire:
+        details["cause"] = wire["cause"]
+    return AppError(error.code, str(error), status=error.status, details={"details": details})
 
 
 def job_links(view: dict) -> dict:
@@ -98,6 +100,8 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
             assert isinstance(value, Clip)
             block_frames = max(1, voice.sample_rate // 2)
             for offset in range(0, value.frames, block_frames):
+                if job.stop.is_set():
+                    break
                 frames = min(block_frames, value.frames - offset)
                 pcm = await run_in_threadpool(value.pcm, offset, frames)
                 yield line({"type": "audio", "offset_frames": frame_offset, "frames": frames,
@@ -163,6 +167,6 @@ def voice_entry_points(voice: ResidentVoice) -> tuple[APIRouter, tuple[Tool, ...
              VoiceArguments, ann(draft_safe=True), lambda _, args: speak(args), timeout_s=65, capped=False),
         Tool("voice_status", "Read voice health or job status / Consultar el motor o una solicitud de voz.",
              VoiceStatusArguments, ann(read_only=True), lambda _, args: status(args.job_id), capped=False),
-        Tool("voice_cancel", "Cancel pending speech with its undo token / Cancelar una locución pendiente con su token.",
+        Tool("voice_cancel", "Cancel a voice job with its undo token / Cancelar una locución con su token.",
              VoiceCancelArguments, ann(idempotent=True), lambda _, args: cancel(args.undo_token), capped=False),
     )
