@@ -11,8 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
-from .hoard_link.lease import lease
-from .voice_engine import VoiceSettings, VoiceStopped
+from .voice_engine import VoiceSettings, VoiceStopped, pcm16le, reserve_voice_gpu, resample_pcm16
 
 GPU_INDEX = 2
 
@@ -52,14 +51,7 @@ class VoxConfig:
 
 
 def reserve_gpu2(vram_mb: int):
-    held = lease(
-        vram_mb=vram_mb, owner="cyrano", purpose="resident voice synthesis",
-        gpu=GPU_INDEX, autostart=False, timeout_s=2,
-    ).acquire()
-    if held.via != "hub" or held.gpu != GPU_INDEX or held.state != "granted":
-        held.release()
-        raise RuntimeError("Resident voice GPU2 lease was not granted")
-    return held
+    return reserve_voice_gpu(vram_mb, gpu=GPU_INDEX)
 
 
 class VoxVoiceEngine:
@@ -108,8 +100,6 @@ class VoxVoiceEngine:
         )
 
     def pcm_chunks(self, text: str, stop: Event, *, steps: int | None = None) -> Iterator[bytes]:
-        import numpy as np
-
         if stop.is_set():
             raise VoiceStopped()
         assert self._model is not None and self._prompt is not None
@@ -121,21 +111,14 @@ class VoxVoiceEngine:
             for tensor, _, _ in audio:
                 if stop.is_set():
                     raise VoiceStopped()
-                wave = tensor.detach().cpu().float().numpy().reshape(-1)
-                if wave.size:
-                    yield np.clip(np.rint(wave * 32768.0), -32768, 32767).astype("<i2").tobytes()
+                pcm = pcm16le(tensor.detach().cpu().float().numpy())
+                if pcm:
+                    yield pcm
         finally:
             audio.close()
 
     def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes:
-        pcm = b"".join(self.pcm_chunks(text, stop))
-        if settings.speed == 1.0 or not pcm:
-            return pcm
-        import numpy as np
-
-        samples = np.frombuffer(pcm, dtype="<i2")
-        positions = np.arange(max(1, round(len(samples) / settings.speed))) * settings.speed
-        return np.rint(np.interp(positions, np.arange(len(samples)), samples)).astype("<i2").tobytes()
+        return resample_pcm16(b"".join(self.pcm_chunks(text, stop)), settings.speed)
 
     def close(self) -> None:
         self._prompt = self._model = None

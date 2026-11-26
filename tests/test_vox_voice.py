@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cyrano_hoard import vox_voice
+from cyrano_hoard import voice_engine, vox_voice
 from cyrano_hoard.voice import ResidentVoice, VoiceError
 from cyrano_hoard.voice_engine import VoiceSettings, VoiceStopped
 from cyrano_hoard.vox_voice import VoxConfig, VoxVoiceEngine
@@ -73,7 +73,7 @@ def test_production_reservation_is_gpu2_only_and_releases_refusal(monkeypatch):
         options.append(kwargs)
         return SimpleNamespace(acquire=lambda: held)
 
-    monkeypatch.setattr(vox_voice, "lease", request)
+    monkeypatch.setattr(voice_engine, "lease", request)
     with pytest.raises(RuntimeError, match="GPU2 lease"):
         vox_voice.reserve_gpu2(8192)
     assert options[0]["gpu"] == 2 and options[0]["autostart"] is False

@@ -1,4 +1,4 @@
-"""The PCM engine interface and an explicitly selected CPU-only test double."""
+"""Shared resident voice engine operations and a CPU-only test double."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from math import pi, sin
 from sys import byteorder
 from threading import Event
 from typing import Protocol
+
+from .hoard_link.lease import lease
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,35 @@ class VoiceEngine(Protocol):
     def load(self, stop: Event) -> None: ...
     def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes: ...
     def close(self) -> None: ...
+
+
+def reserve_voice_gpu(vram_mb: int, *, gpu: int):
+    held = lease(
+        vram_mb=vram_mb, owner="cyrano", purpose="resident voice synthesis",
+        gpu=gpu, autostart=False, timeout_s=2,
+    ).acquire()
+    if held.via != "hub" or held.gpu != gpu or held.state != "granted":
+        held.release()
+        raise RuntimeError(f"Resident voice GPU{gpu} lease was not granted")
+    return held
+
+
+def pcm16le(samples) -> bytes:
+    import numpy as np
+
+    wave = np.asarray(samples, dtype=np.float32).reshape(-1)
+    return np.clip(np.rint(wave * 32768.0), -32768, 32767).astype("<i2").tobytes()
+
+
+def resample_pcm16(pcm: bytes, speed: float) -> bytes:
+    if speed == 1.0 or not pcm:
+        return pcm
+
+    import numpy as np
+
+    samples = np.frombuffer(pcm, dtype="<i2")
+    positions = np.arange(max(1, round(len(samples) / speed))) * speed
+    return np.rint(np.interp(positions, np.arange(len(samples)), samples)).astype("<i2").tobytes()
 
 
 class ToneVoiceEngine:

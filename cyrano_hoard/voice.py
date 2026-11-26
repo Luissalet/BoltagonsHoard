@@ -204,29 +204,31 @@ class ResidentVoice:
             return cls(folder)
         common = {
             "queue_limit": int(os.getenv("CYRANO_TTS_QUEUE_LIMIT", "8")),
-            "prewarm": os.getenv("CYRANO_TTS_PREWARM") == "1",
+            "prewarm": os.getenv("CYRANO_TTS_PREWARM", "1" if engine == "qwen3-tts" else "0") == "1",
             "preload": PRELOAD if os.getenv("CYRANO_TTS_PRELOAD") == "1" else (),
         }
-        if engine == "voxcpm2":
-            from .vox_voice import VoxConfig, VoxVoiceEngine
-
-            config = VoxConfig.from_env()
+        if engine == ToneVoiceEngine.engine_id:
+            rtf = float(os.getenv("CYRANO_TTS_DOUBLE_RTF", "0"))
+            delay = float(os.getenv("CYRANO_TTS_DOUBLE_DELAY_S", "0"))
+            if not (0 <= rtf <= 20 and 0 <= delay <= 60):
+                raise ValueError("Invalid tone-double timing settings")
+            silence = os.getenv("CYRANO_TTS_DOUBLE_SILENCE") == "1"
             return cls(
-                folder, factory=lambda: VoxVoiceEngine(config), engine_id=engine,
-                sample_rate=VoxVoiceEngine.sample_rate, cache_revision=config.cache_revision(),
-                voices=("default",), **common,
+                folder, factory=lambda: ToneVoiceEngine(rtf=rtf, delay_s=delay, silence=silence),
+                engine_id=engine, cache_revision="1-silence" if silence else "1-tone",
+                sample_rate=ToneVoiceEngine.sample_rate, **common,
             )
-        if engine != ToneVoiceEngine.engine_id:
-            raise ValueError("CYRANO_TTS_ENGINE must be off, tone-double or voxcpm2")
-        rtf = float(os.getenv("CYRANO_TTS_DOUBLE_RTF", "0"))
-        delay = float(os.getenv("CYRANO_TTS_DOUBLE_DELAY_S", "0"))
-        if not (0 <= rtf <= 20 and 0 <= delay <= 60):
-            raise ValueError("Invalid tone-double timing settings")
-        silence = os.getenv("CYRANO_TTS_DOUBLE_SILENCE") == "1"
+        if engine == "voxcpm2":
+            from .vox_voice import VoxConfig as Config, VoxVoiceEngine as Backend
+        elif engine == "qwen3-tts":
+            from .qwen_voice import QwenConfig as Config, QwenVoiceEngine as Backend
+        else:
+            raise ValueError("CYRANO_TTS_ENGINE must be off, tone-double, voxcpm2 or qwen3-tts")
+        config = Config.from_env()
         return cls(
-            folder, factory=lambda: ToneVoiceEngine(rtf=rtf, delay_s=delay, silence=silence),
-            engine_id=engine, cache_revision="1-silence" if silence else "1-tone",
-            sample_rate=ToneVoiceEngine.sample_rate, **common,
+            folder, factory=lambda: Backend(config), engine_id=Backend.engine_id,
+            sample_rate=Backend.sample_rate, cache_revision=config.cache_revision(),
+            voices=("default",), **common,
         )
 
     def _start_locked(self) -> None:
