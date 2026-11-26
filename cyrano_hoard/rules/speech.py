@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from ..hoard_link.idcheck import _IBAN_LENGTHS
+from ..hoard_link.idcheck import _IBAN_LENGTHS, luhn_ok
 from .speech_numbers import cardinal, digits, number_parts, ordinal, say_number, signed
 
 VERSION = "cyrano.speech-normalize/v1"
@@ -34,9 +34,10 @@ _NAMED_MONTHS = {
 }
 _NAMED_MONTHS.update({"sept": 9, "set": 9, "setiembre": 9})
 _ACRONYMS = (
-    "AI API ASR BBC CPU DNI DNA FAQ FPS FTP GPU HDMI HTML HTTP HTTPS IA IBAN IPC ISBN ISO JSON LED "
-    "LLM MCP NASA NIE NFC PDF PIN RAM ROM RTX SDK SSD STT TCP TTS UI USB UTC UX VAT VGA VPN VRAM WAV XML"
+    "AI API ASR BBC CPU DGT DNI DNA FAQ FBI FPS FTP GPS GPU HDMI HTML HTTP HTTPS IA IBAN IPC IRPF ISBN ISO JSON LED "
+    "LLM MCP NASA NATO NIE NFC ONU OTAN PDF PIN RAM ROM RTX SDK SSD STT TCP TTS UE UI USA USB UTC UX VAT VGA VPN VRAM WAV XML"
 ).split()
+_ACRONYM_WORDS = frozenset(("NASA", "NATO", "ONU", "OTAN"))
 _MODELS = ("GTX", "RTX", "RX")
 _ES_CURRENCIES = {
     "EUR": ("euro", "euros", "céntimo", "céntimos", "m"),
@@ -71,7 +72,7 @@ _CURRENCY_ALIASES = {
 _SYMBOLS = {
     "+": ("más", "plus"), "-": ("menos", "minus"), "−": ("menos", "minus"),
     "=": ("igual a", "equals"), "×": ("por", "times"), "÷": ("entre", "divided by"),
-    "*": ("por", "times"),
+    "*": ("por", "times"), "/": ("entre", "divided by"),
     "±": ("más o menos", "plus or minus"), "≤": ("menor o igual que", "less than or equal to"),
     "≥": ("mayor o igual que", "greater than or equal to"), "<": ("menor que", "less than"),
     ">": ("mayor que", "greater than"), "&": ("y", "and"), "@": ("arroba", "at"),
@@ -120,13 +121,24 @@ _UNITS = {
     "GiB": ("gibibyte", "gibibytes", "m", "gibibyte", "gibibytes"),
 }
 _UNITS.update({"L": _UNITS["l"], "mL": _UNITS["ml"]})
+_RATE_UNITS = {key: (unit[0], unit[3]) for key, unit in _UNITS.items() if key not in {"°", "°C", "°F"}}
+_RATE_UNITS.update({
+    "kg": ("kilo", "kilogram"),
+    "lb": ("libra", "pound"), "hour": ("hora", "hour"),
+    "ud": ("unidad", "unit"), "unidad": ("unidad", "unit"), "unit": ("unidad", "unit"),
+    "pieza": ("pieza", "piece"), "piece": ("pieza", "piece"),
+    "día": ("día", "day"), "d": ("día", "day"), "day": ("día", "day"),
+    "mes": ("mes", "month"), "month": ("mes", "month"),
+    "semana": ("semana", "week"), "week": ("semana", "week"),
+    "año": ("año", "year"), "year": ("año", "year"),
+})
 _GENDER = {
     "f": "cuenta cuentas persona personas página páginas planta plantas unidad unidades entrada entradas salida salidas "
          "vez veces semana semanas tarjeta tarjetas pieza piezas hora horas peseta pesetas libra libras factura facturas "
          "palabra palabras bolsa bolsas foto fotos",
     "m": "euro euros céntimo céntimos dólar dólares peso pesos yen yenes yuan yuanes franco francos metro metros "
          "kilo kilos minuto minutos segundo segundos vatio vatios voltio voltios litro litros kilómetro kilómetros "
-         "punto puntos día días año años archivo archivos caso casos",
+         "punto puntos día días año años archivo archivos caso casos perro perros gato gatos libro libros",
 }
 
 
@@ -136,29 +148,61 @@ def _alternatives(values) -> str:
 
 _H = r"[ \t\u00a0\u202f]"
 _NUMBER = r"[-+−]?(?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+(?:[.,]+[0-9]+)*|[0-9]+(?:[.,]+[0-9]+)*)"
+_RANGE_NUMBER = r"[0-9]+(?:[.,][0-9]+)*"
 _MATH_MARK = r"(?:[+−=×÷*±≤≥<>]|(?<=\s)-(?=\s))"
 _MATH_TERM = rf"{_H}*(?P<operator>{_MATH_MARK}){_H}*(?P<operand>{_NUMBER})"
 _MONEY = rf"(?i:{_alternatives((*_ES_CURRENCIES, *_CURRENCY_ALIASES))})"
 _UNIT = _alternatives(unit for unit in _UNITS if unit != "B")
+_RATE_UNIT = _alternatives(unit for unit in _RATE_UNITS if unit != "ud") + rf"|ud(?:\.(?={_H}+[a-záéíóúüñ]))?"
 _ACRONYM = _alternatives((*_ACRONYMS, *(".".join(name) for name in _ACRONYMS)))
 _MODEL = _alternatives(_MODELS)
 _MONTH = _alternatives(_NAMED_MONTHS)
 _END = r"(?!\w|[./-]\w|[\ufe0e\ufe0f\u20e3\u200d])"
 _NUMBER_END = _END + r"(?!,[0-9])"
-_PHONE_CUE = re.compile(r"\b(?:tel(?:éfono)?|phone|mobile|móvil|llama(?:r)?(?: al)?|call)"
-                        r"(?:[.:\s]+)$", re.IGNORECASE)
+_PHONE_CUE_TEXT = r"\b(?:tel(?:éfono)?|phone|mobile|móvil|fax|fijo|whatsapp|contacto|ll[aá]ma(?:me|r)?(?: al)?|call|dial)"
+_NAME_PART = r"[A-ZÁÉÍÓÚÜÑ][^\W\d_]+"
+_PHONE_OWNER = rf"(?-i:{_NAME_PART}(?:{_H}+{_NAME_PART}){{0,2}})(?={_H}+es\b)"
+_PHONE_LABEL = (
+    rf"(?i:{_PHONE_CUE_TEXT}\.?(?:{_H}+m[oó]vil)?(?:{_H}+de{_H}+(?:contacto|{_PHONE_OWNER}))?"
+    rf"(?:{_H}+(?:es|is)(?:{_H}+(?:el|the))?)?)[.:\s]+"
+)
+_PHONE_CUE = re.compile(rf"{_PHONE_LABEL}$")
+_COMPACT_ES_PHONE = re.compile(r"[6789][0-9]{8}")
 _DOTTED_PHONE = re.compile(
     r"(?:\+34\.)?[6789][0-9]{2}\.(?:[0-9]{3}\.[0-9]{3}|[0-9]{2}\.[0-9]{2}\.[0-9]{2})"
 )
 _DOTTED_NANP = re.compile(r"(?:\+1\.)?[0-9]{3}\.[0-9]{3}\.[0-9]{4}")
+_CARD_CUE = re.compile(r"\b(?:tarjeta|card)(?:[.:\s]+)$", re.IGNORECASE)
 _TIME_CUE = re.compile(r"\b(?:la|las)\s+$", re.IGNORECASE)
+_TIME_VALUE = re.compile(r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?")
 _CALENDAR_CUE = re.compile(r"\b(?:fecha|día|dia)(?:\s*:\s*|\s+)$", re.IGNORECASE)
 _CALENDAR_TIME = re.compile(r"\s+a\s+las?\s+[0-9]{1,2}:[0-9]{2}(?:\s*h)?\b", re.IGNORECASE)
+_BETWEEN = re.compile(r"\b(?:entre|between)\s+$", re.IGNORECASE)
+_SPANISH_FROM = re.compile(r"\bdel\s+$", re.IGNORECASE)
+_FRACTIONS = {2: ("medio", "half", "halves"), 3: ("tercio", "third", "thirds"),
+              4: ("cuarto", "quarter", "quarters"), 8: ("octavo", "eighth", "eighths")}
+_HALF_UNIT = re.compile(rf"{_H}+(?:litro|kilo|metro|minuto|segundo)\b", re.IGNORECASE)
 _MASC_NEXT = re.compile(rf"{_H}+(?:{_alternatives(_GENDER['m'].split())})\b", re.IGNORECASE)
 _FEM_NEXT = re.compile(rf"{_H}+(?:{_alternatives(_GENDER['f'].split())})\b", re.IGNORECASE)
 _ORDINAL_MASC_NEXT = re.compile(
     rf"{_H}+(?:acto|aniversario|capítulo|día|grado|intento|lugar|piso|puesto|trimestre|volumen)\b",
     re.IGNORECASE,
+)
+_DEGREE_CUE = re.compile(
+    r"\b(?:hace|hacía|temperatura|m[ií]nima|m[aá]xima|term[oó]metro)"
+    r"(?:\s+(?:es|era|fue|será|marca|marcó|de|a))?\s*(?:de|a)?\s*[:,]?\s+$",
+    re.IGNORECASE,
+)
+_ORDINAL_ARTICLE = re.compile(r"\b(?:el|al|del)\s+$", re.IGNORECASE)
+_ORDINAL_WORD = re.compile(rf"{_H}+(?!(?:a|al|con|de|desde|en|o|por|sin|y)\b)[^\W\d_]", re.IGNORECASE)
+_EXPLICIT_DEGREES = re.compile(rf"{_H}+grados?\b", re.IGNORECASE)
+_ROMAN_VALUES = dict(zip("IVXLCDM", (1, 5, 10, 50, 100, 500, 1000)))
+_ROMAN_CANONICAL = re.compile(r"M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})")
+_ROMAN_SECTION = re.compile(r"\b(?:siglo|cap[ií]tulo|acto|tomo|volumen|libro|secci[oó]n|chapter|volume|act|book)\s+$",
+                            re.IGNORECASE)
+_ROMAN_NAME = re.compile(
+    r"\b(?:Alfonso|Benedicto|Carlos|Catalina|Charles|Eduardo|Edward|Elizabeth|Enrique|Felipe|Fernando|Francisco|"
+    r"George|Henry|Isabel|Jaime|Jorge|Juan(?: Pablo)?|Le[oó]n|Louis|Luis|Mar[ií]a|Paul|Pedro|P[ií]o|William)\s+$"
 )
 _EMOJI = r"(?:[0-9#*][\ufe0e\ufe0f]?\u20e3|[^\s][\ufe0e\ufe0f](?:\u200d[^\s][\ufe0e\ufe0f]?)*)"
 _OPAQUE = (
@@ -177,9 +221,20 @@ _IBAN = "|".join(
     + (rf"{_H}?[-]?[A-Z0-9]{{{(length - 4) % 4}}}" if (length - 4) % 4 else "")
     for country, length in _IBAN_LENGTHS.items()
 )
+_IBAN_COUNTRY = _alternatives(_IBAN_LENGTHS)
+_ACCOUNT_GAP = rf"(?:{_H}*:{_H}*|{_H}+(?:(?i:mal{_H}+agrupado|corto|es|is){_H}*(?::{_H}*)?)?)"
+_LOOSE_IBAN = (
+    rf"(?i:ES)[0-9]{{2,32}}(?:(?:{_H}+|-)[0-9]{{1,12}}){{0,8}}"
+    rf"|(?i:{_IBAN_COUNTRY})[0-9]{{2}}[A-Z0-9]{{0,30}}(?:(?:{_H}+|-)[A-Z0-9]{{1,12}}){{0,8}}"
+)
 _STRUCTURED_TOKENS = (
     rf"(?P<opaque>{_OPAQUE})"
+    rf"|(?P<labeled_iban>(?P<iban_label>(?i:\bIBAN\b))(?P<iban_gap>{_ACCOUNT_GAP})"
+    rf"(?P<iban_body>(?ai:{_IBAN}){_END}|{_LOOSE_IBAN}){_END})"
     rf"|(?<![\w./\\@])(?P<iban>(?ai:{_IBAN})){_END}"
+    rf"|(?P<dni>(?P<dni_label>(?i:\b(?:DNI\b|D\.N\.I\b\.?)))(?P<dni_gap>{_ACCOUNT_GAP})"
+    rf"(?P<dni_body>[0-9]{{8}}{_H}*(?ai:[A-Z]))){_END}"
+    rf"|(?<![\w./\\@+-])(?P<division>{_NUMBER}{_H}*/{_H}*{_NUMBER}{_H}*={_H}*{_NUMBER}){_NUMBER_END}"
     rf"|(?<![\w./\\@])(?P<date>(?:[0-9]{{4}}-[0-9]{{1,2}}-[0-9]{{1,2}}"
     rf"|[0-9]{{1,2}}(?P<date_sep>[/.-])[0-9]{{1,2}}(?P=date_sep)[0-9]{{4}}"
     rf"|[0-9]{{1,2}}-(?i:{_MONTH})|(?P<short_date>[0-9]{{1,2}}/[0-9]{{1,2}}))){_END}"
@@ -190,17 +245,27 @@ _STRUCTURED_TOKENS = (
     rf"[0-9]{{3}}(?P=tel_sep)[0-9]{{3}}"
     rf"|(?:\+34{_H}?)?[6789][0-9]{{2}}(?P<tel_pair>{_H}|-)[0-9]{{2}}(?P=tel_pair)"
     rf"[0-9]{{2}}(?P=tel_pair)[0-9]{{2}}"
-    rf"|(?:\+1{_H})?(?:\([0-9]{{3}}\){_H}*|[0-9]{{3}}-)[0-9]{{3}}-[0-9]{{4}}"
+    rf"|(?:\+34(?:{_H}|[.-]))?[89][0-9](?P<tel_fixed>{_H}|[.-])[0-9]{{3}}(?P=tel_fixed)"
+    rf"[0-9]{{2}}(?P=tel_fixed)[0-9]{{2}}"
+    rf"|(?:\+1{_H}+)?(?:\([0-9]{{3}}\){_H}*|[0-9]{{3}}-)[0-9]{{3}}(?:{_H}+|-)[0-9]{{4}}"
     rf"|\+[1-9][0-9]{{0,2}}{_H}?(?:[0-9]{{2,5}}(?:{_H}|-)){{1,4}}[0-9]{{2,5}}"
     rf"|\+34{_H}?[6789][0-9]{{8}}){_END}"
+    rf"|(?P<short_phone>(?P<short_phone_label>{_PHONE_LABEL})"
+    rf"(?P<short_phone_digits>[89][0-9]{_H}+[0-9]{{7}})){_END}"
+    rf"|(?<![\w./\\@+-])(?P<card>[0-9]{{4}}(?P<card_sep>{_H}|-)[0-9]{{4}}(?P=card_sep)"
+    rf"[0-9]{{4}}(?P=card_sep)[0-9]{{4}}){_END}"
     rf"|(?<![\w./\\@+-])(?P<math>{_NUMBER}(?:{_MATH_TERM})+){_NUMBER_END}"
     rf"|(?<![\w./\\@+-])(?P<model>(?P<model_name>{_MODEL}){_H}*(?P<model_num>[0-9]{{3,4}})"
     rf"(?:{_H}*(?P<model_suffix>Ti|XT|XTX|SUPER))?){_END}"
     rf"|(?<![\w./\\@+-])(?P<model_size>(?P<family>Qwen(?:3(?:-TTS)?)?){_H}+"
     rf"(?P<parameters>{_NUMBER})(?P<scale>[BM])){_END}"
-    rf"|(?<![\w./\\@+-])(?P<money>(?P<outer_sign>[-+−]?)(?P<prefix>{_MONEY}){_H}*(?P<after_prefix>{_NUMBER})"
-    rf"|(?P<before_suffix>{_NUMBER}){_H}*(?P<suffix>{_MONEY})){_END}"
+    rf"|(?<![\w.,/\\@+-])(?P<range>(?P<range_low>{_RANGE_NUMBER}){_H}*[-–]{_H}*"
+    rf"(?P<range_high>{_RANGE_NUMBER})(?:{_H}*(?:(?P<range_currency>{_MONEY})|(?P<range_unit>{_UNIT})))?){_NUMBER_END}"
+    rf"|(?<![\w./\\@+-])(?P<money>(?:(?P<outer_sign>[-+−]?)(?P<prefix>{_MONEY}){_H}*(?P<after_prefix>{_NUMBER})"
+    rf"|(?P<before_suffix>{_NUMBER}){_H}*(?P<suffix>{_MONEY}))(?:{_H}*/{_H}*(?P<rate>{_RATE_UNIT}))?){_END}"
     rf"|(?<![\w./\\@+-])(?P<measure>(?P<quantity>{_NUMBER})(?:{_H}*(?P<unit>{_UNIT}|[%‰])|{_H}+(?P<byte>B))){_END}"
+    rf"|(?<![\w./\\@+-])(?<![0-9],)(?P<degree_or_ordinal>(?P<degree_value>{_NUMBER})"
+    rf"{_H}*º(?P<degree_unit>[CF])?){_END}"
     rf"|(?<![\w./\\@+-])(?<![0-9],)(?P<ordinal>(?P<order>[0-9]+)(?:\.?(?P<es_order>º|ª|er|ᵉʳ)"
     rf"|(?P<en_order>st|nd|rd|th))){_END}"
 )
@@ -211,12 +276,13 @@ _OTHER_TOKENS = (
     rf"|[+-]?(?=[\w]*[0-9])(?=[\w]*[^\W\d])\w+"
     rf"|[0-9]+(?:[/–—:-][0-9]+)+){_END}"
     rf"|(?<![\w./\\@+-])(?P<number>{_NUMBER}){_NUMBER_END}"
+    rf"|(?<![\w./\\@-])(?P<roman>[IVXLCDM]+){_END}"
     rf"|(?<![\w./\\@-])(?P<acronym>{_ACRONYM}){_END}"
-    rf"|(?<![\w&+<=>€$£¥])(?P<symbol>{_alternatives(mark for mark in _SYMBOLS if mark not in '-*')})"
+    rf"|(?<![\w&+<=>€$£¥])(?P<symbol>{_alternatives(mark for mark in _SYMBOLS if mark not in '-*/')})"
     rf"(?![\w&+<=>€$£¥])"
 )
 _FIRST_OPERAND = re.compile(_NUMBER)
-_EXPRESSION_TERMS = re.compile(_MATH_TERM)
+_EXPRESSION_TERMS = re.compile(rf"{_H}*(?P<operator>{_MATH_MARK}|/){_H}*(?P<operand>{_NUMBER})")
 _RESIDUAL_DIGITS = re.compile(rf"{_EMOJI}|(?P<figures>(?:(?!{_EMOJI})\d)+)")
 
 
@@ -233,12 +299,21 @@ def _spell_letters(value: str, language: Language) -> str:
                     for char in value.upper())
 
 
-def _read_iban(raw: str, language: Language) -> str:
-    tidy = re.sub(r"[\s-]", "", raw).upper()
-    groups = [tidy[index:index + 4] for index in range(0, len(tidy), 4)]
+def _read_acronym(value: str, language: Language, pronunciations: dict[str, str]) -> str:
+    letters = value.replace(".", "")
+    if spoken := pronunciations.get(letters):
+        return spoken
+    return letters.lower() if letters in _ACRONYM_WORDS else _spell_letters(letters, language)
+
+
+def _spell_identifier(value: str, language: Language) -> str:
     spanish = language == "es-ES"
-    return ", ".join(" ".join(digits(char, spanish) if char.isdigit() else _spell_letters(char, language)
-                              for char in group) for group in groups)
+    return " ".join(digits(char, spanish) if char.isdigit() else _spell_letters(char, language) for char in value)
+
+
+def _read_grouped_identifier(raw: str, language: Language) -> str:
+    tidy = re.sub(r"[\s-]", "", raw).upper()
+    return ", ".join(_spell_identifier(tidy[index:index + 4], language) for index in range(0, len(tidy), 4))
 
 
 def _read_phone(raw: str, spanish: bool) -> str | None:
@@ -282,15 +357,22 @@ def _read_date(raw: str, language: Language) -> str | None:
 
 
 def _read_time(raw: str, spanish: bool, after_article: bool) -> str | None:
-    if not re.fullmatch(r"[0-9]{1,2}:[0-9]{2}", raw):
+    if not _TIME_VALUE.fullmatch(raw):
         return None
-    hours, minutes = map(int, raw.split(":"))
-    if hours > 23 or minutes > 59:
+    hours, minutes, *seconds = map(int, raw.split(":"))
+    if hours > 23 or minutes > 59 or (seconds and seconds[0] > 59):
         return None
     hour = cardinal(hours, spanish, "f")
     minute = cardinal(minutes, spanish)
+    article = ("la " if hours == 1 else "las ") if spanish and not after_article else ""
+    if seconds:
+        second = seconds[0]
+        minute_unit = ("minuto" if spanish else "minute") + ("" if minutes == 1 else "s")
+        second_unit = ("segundo" if spanish else "second") + ("" if second == 1 else "s")
+        link = "y" if spanish else "and"
+        return (f"{article}{hour}, {cardinal(minutes, spanish, 'm')} {minute_unit} "
+                f"{link} {cardinal(second, spanish, 'm')} {second_unit}")
     if spanish:
-        article = "" if after_article else ("la " if hours == 1 else "las ")
         minute_words = ("cero " if minutes < 10 else "") + minute if minutes else "en punto"
         return f"{article}{hour} {minute_words}"
     return f"{hour} " + (("oh " if minutes < 10 else "") + minute if minutes else "hundred")
@@ -341,6 +423,94 @@ def _read_measure(raw: str, unit: str, spanish: bool) -> str | None:
     return f"{spoken} {one if singular else many}"
 
 
+def _read_range(match: re.Match[str], spanish: bool) -> str | None:
+    low, high, currency, unit = match.group("range_low", "range_high", "range_currency", "range_unit")
+    if spanish and not (currency or unit) and _CALENDAR_CUE.search(match.string, 0, match.start()):
+        if low.isdigit() and high.isdigit() and max(len(low), len(high)) <= 2:
+            return _read_date(f"{low}/{high}", "es-ES")
+        return None
+    left, right = number_parts(low, spanish), number_parts(high, spanish)
+    if left is None or right is None or max(len(left[1]), len(right[1])) > 18:
+        return None
+    if not (currency or unit) and not (low.isdigit() and high.isdigit() and max(len(low), len(high)) <= 3):
+        return None
+    if (int(left[1]), left[2].rstrip("0")) >= (int(right[1]), right[2].rstrip("0")):
+        return None
+    if any(len(whole) > 1 and whole.startswith("0") for _, whole, _ in (left, right)):
+        return None
+    between = _BETWEEN.search(match.string, 0, match.start())
+    if spanish:
+        link = "y" if between else "al" if _SPANISH_FROM.search(match.string, 0, match.start()) else "a"
+    else:
+        link = "and" if between else "to"
+    if currency:
+        code = _CURRENCY_ALIASES.get(currency.upper(), currency.upper())
+        gender = _ES_CURRENCIES[code][4] if spanish else ""
+        low_words = _read_money(low, currency, spanish) if left[2] or right[2] else say_number(left, spanish, gender)
+        high_words = _read_money(high, currency, spanish)
+    elif unit:
+        low_words = say_number(left, spanish, _UNITS[unit][2])
+        high_words = _read_measure(high, unit, spanish)
+    else:
+        low_words, high_words = say_number(left, spanish), say_number(right, spanish)
+    return f"{low_words} {link} {high_words}" if low_words and high_words else None
+
+
+def _read_fraction(match: re.Match[str], spanish: bool) -> str | None:
+    top, bottom = match["short_date"].split("/")
+    numerator, denominator = int(top), int(bottom)
+    if (top.startswith("0") or bottom.startswith("0")
+            or denominator not in _FRACTIONS or not 0 < numerator < denominator
+            or (spanish and _ORDINAL_ARTICLE.search(match.string, 0, match.start()))):
+        return None
+    es_unit, en_one, en_many = _FRACTIONS[denominator]
+    if spanish and numerator == 1 and denominator == 2 and _HALF_UNIT.match(match.string, match.end()):
+        return es_unit
+    unit = (es_unit + ("" if numerator == 1 else "s")) if spanish else (en_one if numerator == 1 else en_many)
+    return f"{cardinal(numerator, spanish, 'm')} {unit}"
+
+
+def _read_ordinal(raw: str, ending: str, spanish: bool, source: str, end: int) -> str | None:
+    if len(raw) > 18 or raw.startswith("0"):
+        return None
+    spoken = ordinal(int(raw), spanish, ending)
+    if spanish and spoken and spoken.endswith(("primero", "tercero")) and _ORDINAL_MASC_NEXT.match(source, end):
+        return spoken[:-1]
+    return spoken
+
+
+def _read_degree_or_ordinal(match: re.Match[str], spanish: bool) -> str | None:
+    raw, suffix = match["degree_value"], match["degree_unit"]
+    source, start, end = match.string, *match.span()
+    if spanish and not suffix and _EXPLICIT_DEGREES.match(source, end):
+        parts = number_parts(raw, spanish)
+        return say_number(parts, spanish, "m") if parts else None
+    if suffix or not raw.isdigit() or _DEGREE_CUE.search(source, 0, start):
+        return _read_measure(raw, "°" + (suffix or ""), spanish)
+    if not (_ORDINAL_WORD.match(source, end) or _ORDINAL_ARTICLE.search(source, 0, start)):
+        return _read_measure(raw, "°", spanish)
+    return _read_ordinal(raw, "º", True, source, end) if spanish else None
+
+
+def _read_roman(value: str, language: Language, source: str, start: int) -> str | None:
+    if not _ROMAN_CANONICAL.fullmatch(value):
+        return None
+    section = _ROMAN_SECTION.search(source, 0, start)
+    if not (section or _ROMAN_NAME.search(source, 0, start)):
+        return None
+    numbers = [_ROMAN_VALUES[letter] for letter in value]
+    number = sum(-left if left < right else left for left, right in zip(numbers, numbers[1:] + [0]))
+    spanish = language == "es-ES"
+    if section or (spanish and 10 < number <= 30):
+        return cardinal(number, spanish)
+    if number > 30:
+        return None
+    if spanish:
+        return ordinal(number, True, "º")
+    ending = {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th") if not 11 <= number <= 13 else "th"
+    return "the " + ordinal(number, False, ending)
+
+
 def _read_model(match: re.Match[str], language: Language, pronunciations: dict[str, str]) -> str:
     name, number, suffix = match.group("model_name", "model_num", "model_suffix")
     spanish = language == "es-ES"
@@ -379,12 +549,25 @@ def _rewrite(match: re.Match[str], language: Language, pronunciations: dict[str,
     kind = match.lastgroup
     result = None
     if kind == "iban":
-        result = _read_iban(original, language)
+        result = _read_grouped_identifier(original, language)
+    elif kind in {"labeled_iban", "dni"}:
+        label, gap, body = (match["iban_label"], match["iban_gap"], match["iban_body"]) if kind == "labeled_iban" else (
+            match["dni_label"], match["dni_gap"], match["dni_body"],
+        )
+        if label.isupper():
+            label = _read_acronym(label, language, pronunciations) + ("." if label.endswith(".") else "")
+        if kind == "labeled_iban":
+            spoken_body = _read_grouped_identifier(body, language)
+        else:
+            spoken_body = _spell_identifier(re.sub(r"\s", "", body), language)
+        result = f"{label}{gap}{spoken_body}"
     elif kind == "date":
         if not match["short_date"] or (spanish and (
             _CALENDAR_CUE.search(source, 0, match.start()) or _CALENDAR_TIME.match(source, match.end())
         )):
             result = _read_date(original, language)
+        else:
+            result = _read_fraction(match, spanish)
     elif kind == "time":
         result = _read_time(match["clock"], spanish, bool(_TIME_CUE.search(source, 0, match.start())))
     elif kind == "plate":
@@ -392,8 +575,16 @@ def _rewrite(match: re.Match[str], language: Language, pronunciations: dict[str,
                   f"{_spell_letters(match['plate_letters'], language)}")
     elif kind == "phone":
         result = _read_phone(original, spanish)
-    elif kind == "math":
+    elif kind == "short_phone":
+        result = match["short_phone_label"] + _read_phone(match["short_phone_digits"], spanish)
+    elif kind == "card":
+        card = re.sub(r"[\s-]", "", original)
+        if _CARD_CUE.search(source, 0, match.start()) or luhn_ok(card):
+            result = _read_grouped_identifier(card, language)
+    elif kind in {"math", "division"}:
         result = _read_math(original, spanish)
+    elif kind == "range":
+        result = _read_range(match, spanish)
     elif kind == "model":
         result = _read_model(match, language, pronunciations)
     elif kind == "model_size":
@@ -412,39 +603,46 @@ def _rewrite(match: re.Match[str], language: Language, pronunciations: dict[str,
             "€", "$", "£", "¥", "₧",
         }:
             result = _read_money(outer + body if prefix else amount, prefix or suffix, spanish)
+            if result is not None and match["rate"]:
+                unit = _RATE_UNITS[match["rate"].rstrip(".")][0 if spanish else 1]
+                result += (" por " if spanish else " per ") + unit
     elif kind == "measure":
         result = _read_measure(match["quantity"], match["unit"] or match["byte"], spanish)
+    elif kind == "degree_or_ordinal":
+        result = _read_degree_or_ordinal(match, spanish)
     elif kind == "ordinal":
         order, es_order, en_order = match.group("order", "es_order", "en_order")
         ending = es_order if spanish else en_order
-        if ending and len(order) <= 18 and not order.startswith("0"):
-            result = ordinal(int(order), spanish, ending)
-            if spanish and result and _ORDINAL_MASC_NEXT.match(source, match.end()):
-                if result.endswith(("primero", "tercero")):
-                    result = result[:-1]
+        if ending:
+            result = _read_ordinal(order, ending, spanish, source, match.end())
     elif kind == "number":
         telephone_shape = (
             (original.isdigit() and len(original) in ({9} if spanish else {9, 10}))
             or _DOTTED_PHONE.fullmatch(original)
             or (not spanish and _DOTTED_NANP.fullmatch(original))
         )
-        if telephone_shape and _PHONE_CUE.search(source, 0, match.start()):
+        gender = ""
+        if spanish:
+            if _MASC_NEXT.match(source, match.end()):
+                gender = "m"
+            elif _FEM_NEXT.match(source, match.end()):
+                gender = "f"
+        labelled_phone = telephone_shape and _PHONE_CUE.search(source, 0, match.start())
+        compact_phone = spanish and not gender and _COMPACT_ES_PHONE.fullmatch(original)
+        if labelled_phone or compact_phone:
             result = _read_phone(original, spanish)
+        elif original.isdigit() and 13 <= len(original) <= 19 and _CARD_CUE.search(source, 0, match.start()):
+            result = _read_grouped_identifier(original, language)
         elif parts := number_parts(original, spanish):
-            gender = ""
-            if spanish:
-                if _MASC_NEXT.match(source, match.end()):
-                    gender = "m"
-                elif _FEM_NEXT.match(source, match.end()):
-                    gender = "f"
             result = say_number(parts, spanish, gender)
             if gender:
                 result = _scale_link(result, spanish)
     elif kind == "alias":
         result = pronunciations[original]
+    elif kind == "roman":
+        result = _read_roman(original, language, source, match.start())
     elif kind == "acronym":
-        letters = original.replace(".", "")
-        result = pronunciations.get(letters) or _spell_letters(letters, language)
+        result = _read_acronym(original, language, pronunciations)
     elif kind == "symbol":
         result = _SYMBOLS[original][0 if spanish else 1]
     return original if result is None else result

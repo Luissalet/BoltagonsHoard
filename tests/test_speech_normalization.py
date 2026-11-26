@@ -20,6 +20,8 @@ _CASES = json.loads(Path(__file__).with_name("speech_normalization_cases.json").
 def test_written_speech_bank(language, text, expected):
     assert normalize_for_speech(text, language=language) == expected
     assert normalize_for_speech(expected, language=language) == expected
+    prepared = prepare_for_synthesis(text, language=language)
+    assert prepare_for_synthesis(prepared, language=language) == prepared
 
 
 @pytest.mark.parametrize("text", [
