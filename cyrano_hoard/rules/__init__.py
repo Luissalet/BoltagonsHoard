@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date
 from difflib import SequenceMatcher
 import re
@@ -13,6 +14,7 @@ from .quantities import fold
 
 
 _FIELD_ROLES = {"amount", "destination", "concept", "source"}
+_NUMERIC_KINDS = {"amount", "integer", "number"}
 _WORD = re.compile(r"[^\W_]+(?:[\u0300-\u036f]+[^\W_]*)*")
 
 
@@ -70,7 +72,7 @@ def _analyze(
 
     specs = [Field(name, spec) for name, spec in properties.items() if isinstance(spec, dict)]
     requested = context.get("field")
-    if not isinstance(requested, str):
+    if not isinstance(requested, str) or requested not in {*_FIELD_ROLES, *(spec.name for spec in specs)}:
         requested = "auto"
     pivot = context.get("reference_date")
     try:
@@ -80,10 +82,14 @@ def _analyze(
 
     requested_role = next((spec.role for spec in specs if spec.name == requested), requested)
     clauses = split_turn(cleaned, specs, requested_role)
+    groups = {spec.name: ("numeric" if spec.kind in _NUMERIC_KINDS else spec.kind) for spec in specs}
+    counts = Counter(groups.values())
     for spec in specs:
         expected = requested == spec.name or (requested in _FIELD_ROLES and requested == spec.role)
+        implicit = counts[groups[spec.name]] == 1
         matches, warning = extract(
-            spec, clauses, expected=expected, reference=reference, context=context, vocabulary=vocabulary or [],
+            spec, clauses, expected=expected, implicit=implicit, auto=requested == "auto", reference=reference,
+            context=context, vocabulary=vocabulary or [],
         )
         if len(matches) == 1:
             output["fields"][spec.name] = _candidate(text, matches[0])

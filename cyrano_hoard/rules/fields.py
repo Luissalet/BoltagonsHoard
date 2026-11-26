@@ -39,6 +39,7 @@ _FORMATS = {
     "amount_cents": "amount", "iban": "iban", "contact": "contact", "account": "account", "date": "date",
 }
 _TYPES = {"integer": "integer", "number": "number", "boolean": "boolean", "string": "text"}
+_ROLES = {"amount", "destination", "iban", "source", "concept"}
 _AMOUNT_MENTION = re.compile(rf"(?<![\w.,/:])(?:menos\s+|[-−+]\s*)?{AMOUNT}")
 _AMOUNT_UNIT = re.compile(r"\b(?:euros?|eur|centimos?|con|coma|punto)\b|€")
 _LITERAL_IBAN = re.compile(r"[a-z]{2}(?:\d{2}|\s+\d{2})(?=[a-z0-9 ,.-])")
@@ -71,6 +72,9 @@ class Field:
 
     @property
     def role(self) -> str:
+        explicit = self.spec.get("x-cyrano-role")
+        if isinstance(explicit, str) and explicit in _ROLES:
+            return explicit
         if self.name in _BUSINESS_FIELDS:
             return _BUSINESS_FIELDS[self.name][1]
         return {"amount": "amount", "iban": "iban"}.get(self.kind, self.name)
@@ -91,6 +95,7 @@ def _trim(value: str) -> str:
 
 def split_turn(text: str, specs: list[Field], requested: str) -> list[tuple[str, str]]:
     roles = {field.role for field in specs}
+    concept_roles = {"concept", *(field.name for field in specs if field.role == "concept")}
     cues = {}
     for index, field in enumerate(specs):
         if field.aliases:
@@ -109,13 +114,14 @@ def split_turn(text: str, specs: list[Field], requested: str) -> list[tuple[str,
         new_role = cues[match.lastgroup][0]
         # Concepts may contain ordinary prepositions. A following explicitly
         # introduced field can still follow the concept.
-        if role == "concept" and new_role in {"destination_weak", "iban"}:
+        concept_body = role in concept_roles or (not role and requested == "concept" and _trim(text[:match.start()]))
+        if concept_body and (new_role in {"destination_weak", "iban"} or match[0] in {"por", "desde"}):
             continue
-        if new_role == "destination_weak" and (
-            (not role and requested == "concept" and _trim(text[:match.start()]))
-            or (role == "source" and match[0] in {"a", "al"})
-        ):
-            continue
+        if role == "source" and new_role == "destination_weak" and match[0] == "a":
+            before = re.search(r"\b(\w+)\s*$", fold(text[start:match.start()]))
+            after = re.match(r"\s*(\w+)\b", fold(text[match.end():]))
+            if before and after and before[1] == after[1]:
+                continue
         if role in {"destination", "destination_weak"} and new_role == "iban":
             # Keep the label in the candidate so failures can be reported.
             continue
@@ -128,7 +134,7 @@ def split_turn(text: str, specs: list[Field], requested: str) -> list[tuple[str,
         start = match.end()
     value = _trim(text[start:])
     if value:
-        clauses.append((role, value))
+        clauses.append((role or ("concept_reply" if requested == "concept" and not clauses else ""), value))
     return clauses
 
 
@@ -215,24 +221,32 @@ def _choices(phrase: str, catalog: list[tuple[str, str]], kind: str) -> list[Mat
             if (score == 1.0 if strongest == 1.0 else strongest - score <= 0.08)]
 
 
-def _targets(field: Field, clauses: list[tuple[str, str]], expected: bool) -> list[tuple[str, str]]:
-    names = {field.name, field.role}
-    if field.kind == "iban":
-        names.add("iban")
+def _targets(
+    field: Field, clauses: list[tuple[str, str]], expected: bool, implicit: bool, auto: bool,
+) -> list[tuple[str, str]]:
+    names = {field.name}
+    if field.role == "concept":
+        names.add("concept_reply")
+    if expected or implicit or field.role not in {"amount", "iban"}:
+        names.add(field.role)
+        if field.kind == "iban":
+            names.add("iban")
     if len(clauses) == 1 and clauses[0][0] == "" and (
-        expected or field.kind in {"amount", "iban", "boolean", "number", "integer", "choice"}
-        or (field.kind == "contact" and len(_label(clauses[0][1]).split()) <= 4)
+        expected or auto and implicit and (
+            field.kind in {"amount", "iban", "boolean", "number", "integer", "choice"}
+            or field.kind == "contact" and len(_label(clauses[0][1]).split()) <= 4
+        )
     ):
         names.add("")
     return [(role, value) for role, value in clauses if role in names]
 
 
 def extract(
-    field: Field, clauses: list[tuple[str, str]], *, expected: bool, reference: date | None,
-    context: dict, vocabulary: list[str],
+    field: Field, clauses: list[tuple[str, str]], *, expected: bool, implicit: bool, auto: bool,
+    reference: date | None, context: dict, vocabulary: list[str],
 ) -> tuple[list[Match], str | None]:
     kind = field.kind
-    targets = _targets(field, clauses, expected)
+    targets = _targets(field, clauses, expected, implicit, auto)
     matches: dict[Any, Match] = {}
     invalid_iban = False
 
@@ -245,10 +259,11 @@ def extract(
             for alternative in re.split(r"\s+o\s+", value):
                 if (cents := cents_value(alternative)) is not None:
                     add(Match(cents, alternative))
-        for role, value in clauses:
-            if role not in {"iban", "concept"} and not _is_iban(value):
-                for _, match in _currency_mentions(value):
-                    add(match)
+        if implicit:
+            for role, value in clauses:
+                if role in {"", "amount", "source", "destination", field.name} and not _is_iban(value):
+                    for _, match in _currency_mentions(value):
+                        add(match)
     elif kind in {"contact", "account", "choice"}:
         catalog = _catalog(field, context, vocabulary)
         for _, value in targets:
@@ -268,10 +283,11 @@ def extract(
             elif explicit:
                 invalid_iban = True
     elif kind == "date":
-        for role, value in clauses:
-            if role != "concept":
-                for found, quote in date_mentions(mask_quotes(value), reference):
-                    add(Match(found, quote))
+        if implicit:
+            for role, value in clauses:
+                if role in {"", field.name}:
+                    for found, quote in date_mentions(mask_quotes(value), reference):
+                        add(Match(found, quote))
         for _, value in targets:
             if parsed := date_value(value, reference):
                 add(Match(parsed, value))
@@ -288,7 +304,7 @@ def extract(
                 add(Match(boolean, value))
     elif kind == "text":
         for role, value in targets:
-            if role or not _NEGATIVE_OR_CONTROL.fullmatch(fold(value)):
+            if role not in {"", "concept_reply"} or not _NEGATIVE_OR_CONTROL.fullmatch(fold(value)):
                 add(Match(unquote(value), value))
     if len(matches) > 1:
         return list(matches.values()), f"ambiguous_{kind}"

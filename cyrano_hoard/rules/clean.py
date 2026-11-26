@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .identifiers import SPOKEN_DATE
 from .quantities import AMOUNT, NUMBER_WORDS, cents_value, fold
 
 
@@ -18,12 +19,26 @@ _DESTINATION_REPAIR = re.compile(
     rf"(?<!\w){_DESTINATION}\s+(?P<before>{_NAME}(?:\s+{_NAME}){{0,5}}?)"
     rf"(?:\s+no\s*,?\s+|{_REPAIR})(?P<after>{_DESTINATION}\s+\w)"
 )
-_DAY = r"(?:el\s+)?(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|hoy|mañana|pasado mañana)"
-_DAY_REPAIR = re.compile(rf"\b{_DAY}{_REPAIR}(?P<after>{_DAY})\b")
+_SOURCE = r"(?:desde(?:\s+(?:la\s+)?cuenta)?|con cargo a)"
+_SOURCE_REPAIR = re.compile(
+    rf"(?<!\w){_SOURCE}\s+(?P<before>{_NAME}(?:\s+{_NAME}){{0,5}}?)"
+    rf"(?:\s+no\s*,?\s+|{_REPAIR})(?P<after>{_SOURCE}\s+\w)"
+)
+_LABELED_AMOUNT_REPAIR = re.compile(
+    rf"\b(?:cambia|corrige|ajusta)\s+(?P<label>(?:(?:el|la)\s+)?(?:importe|cantidad))"
+    rf"\s+de\s+(?P<before>{AMOUNT})\s+a\s+(?P<after>{AMOUNT})"
+)
+_DAY = r"(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|hoy|mañana|pasado mañana)"
+_DATE = rf"(?:el\s+)?(?:{SPOKEN_DATE}|{_DAY})"
+_DATE_REPAIR = re.compile(rf"\b{_DATE}{_REPAIR}(?P<after>{_DATE})\b")
 _SPOKEN_FORMAT = re.compile(r"\b(?:punto y aparte|punto y seguido|nueva linea|punto final)\b")
 _FORMAT = {"punto y aparte": ".\n\n", "punto y seguido": ". ", "nueva linea": "\n", "punto final": "."}
 _CANCEL = re.compile(r"^(?:no[, ]+)?(?:cancel(?:a|ar|alo|ala)(?:\s+(?:esto|todo|la\s+transferencia|la\s+operacion))?|olvidalo|dejalo)[.!?]?$")
-_NEGATIVE_REQUEST = re.compile(r"^(?:no\s+(?:quiero\s+)?(?:hacer|transfier\w*|transfer\w*|envier?\w*|enviar|hagas|mandes)|nunca\s+)\b")
+_NEGATIVE_REQUEST = re.compile(
+    r"\b(?:no\s+(?:quiero\s+)?|nunca\s+)"
+    r"(?:hacer(?:\s+una)?\s+transferencia|transfier\w*|transfer\w*|envi(?:ar|es|eis)|hagas|mandes)\b"
+)
+_CONCEPT = re.compile(r"\bconcepto\b")
 
 
 def _replace(text: str, pattern: re.Pattern, replacement) -> str:
@@ -49,7 +64,9 @@ def _amount_repair(match: re.Match, source: str) -> str:
     repaired = _group(source, match, "after")
     # The currency carries over when only the number is repaired.
     if re.search(r"(?:\beuros?\b|€)", before) and not re.search(r"(?:\beuros?\b|€|centimos?)", after):
-        return repaired + " euros"
+        repaired += " euros"
+    if "label" in match.groupdict():
+        return _group(source, match, "label") + " " + repaired
     return repaired
 
 
@@ -65,10 +82,12 @@ def _clean_part(part: str) -> str:
     part = re.sub(r"(?<!\w)(?:o\s+sea|digamos)\s*,\s*(?=\w)", "", part, flags=re.I)
     part = re.sub(r"\A\s*(?:bueno|pues)\s*,\s*(?=quiero\b|haz\b|env[ií]a\b|transfiere\b|vamos\b)",
                   "", part, flags=re.I)
+    part = _replace(part, _LABELED_AMOUNT_REPAIR, _amount_repair)
     while True:
         repaired = _replace(part, _DESTINATION_REPAIR, _destination_repair)
+        repaired = _replace(repaired, _SOURCE_REPAIR, _destination_repair)
         repaired = _replace(repaired, _AMOUNT_REPAIR, _amount_repair)
-        repaired = _replace(repaired, _DAY_REPAIR, lambda m, t: _group(t, m, "after"))
+        repaired = _replace(repaired, _DATE_REPAIR, lambda m, t: _group(t, m, "after"))
         if repaired == part:
             break
         part = repaired
@@ -101,7 +120,8 @@ def cancelled(text: str) -> bool:
 
 
 def negated_request(text: str) -> bool:
-    return bool(_NEGATIVE_REQUEST.match(fold(text).lstrip("¡¿ ")))
+    head = _CONCEPT.split(fold(mask_quotes(text)), maxsplit=1)[0]
+    return bool(_NEGATIVE_REQUEST.search(head))
 
 
 def strip_repair_prefix(text: str) -> str:

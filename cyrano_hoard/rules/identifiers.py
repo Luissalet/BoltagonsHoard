@@ -18,6 +18,7 @@ _MONTHS["setiembre"] = 9
 _WEEKDAYS = dict(zip("lunes martes miercoles jueves viernes sabado domingo".split(), range(7)))
 _RELATIVE = {"hoy": 0, "mañana": 1, "pasado mañana": 2, "ayer": -1}
 _MONTH = "|".join(_MONTHS)
+SPOKEN_DATE = rf"(?:primero|{NUMBER})\s+de\s+(?:{_MONTH})(?:\s+(?:de|del)\s+{NUMBER})?"
 _SPOKEN_DATE = re.compile(
     rf"(?P<day>primero|{NUMBER})\s+de\s+(?P<month>{_MONTH})"
     rf"(?:\s+(?:de|del)\s+(?P<year>{NUMBER}))?"
