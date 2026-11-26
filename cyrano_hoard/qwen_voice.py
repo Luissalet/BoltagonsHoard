@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
-from .voice_engine import VoiceSettings, VoiceStopped, pcm16le, reserve_voice_gpu, resample_pcm16
+from .hub_client import NO_HUB, HubClient
+from .voice_engine import VoiceHubUnavailable, VoiceSettings, VoiceStopped, pcm16le, reserve_voice_gpu, resample_pcm16
 
 WARM_TEXT = "Vale, lo apunto."
 CHUNK_SIZE = 4
@@ -64,9 +65,9 @@ class QwenVoiceEngine:
     engine_id = "qwen3-tts"
     sample_rate = 24_000
 
-    def __init__(self, config: QwenConfig, *, reserve=reserve_voice_gpu):
+    def __init__(self, config: QwenConfig, *, hub_client: HubClient = NO_HUB):
         self.config = config
-        self._reserve = reserve
+        self._hub_client = hub_client
         self._held = None
         self._torch = None
         self._model = None
@@ -74,9 +75,11 @@ class QwenVoiceEngine:
     def load(self, stop: Event) -> None:
         if stop.is_set():
             raise VoiceStopped()
+        if not self._hub_client.available:
+            raise VoiceHubUnavailable("No Hub client configured for voice synthesis")
         visible = os.getenv("CUDA_VISIBLE_DEVICES")
         device = cuda_ordinal(self.config.gpu, visible)
-        self._held = self._reserve(self.config.vram_mb, gpu=self.config.gpu)
+        self._held = reserve_voice_gpu(self.config.vram_mb, gpu=self.config.gpu, hub_client=self._hub_client)
         if stop.is_set():
             raise VoiceStopped()
 

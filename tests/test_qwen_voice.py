@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import voice_engine
+from cyrano_hoard import hub_client
+from cyrano_hoard.hub_client import HubClient
 from cyrano_hoard.main import create_app
 from cyrano_hoard.qwen_voice import QwenConfig, QwenVoiceEngine, WARM_TEXT, cuda_ordinal
 from cyrano_hoard.voice import ResidentVoice
@@ -44,7 +45,8 @@ def profile(tmp_path, monkeypatch):
 def test_selection_and_voice_cache_are_shared_but_outputs_have_engine_namespaces(profile, tmp_path, monkeypatch):
     monkeypatch.setenv("CYRANO_TTS_PREWARM", "0")
     monkeypatch.setitem(sys.modules, "torch", None)
-    qwen = ResidentVoice.from_env(tmp_path)
+    hub = SimpleNamespace(available=True)
+    qwen = ResidentVoice.from_env(tmp_path, hub_client=hub)
     opts = VoiceSettings("default", "es-ES", 1.0)
     try:
         qwen.start()
@@ -54,7 +56,7 @@ def test_selection_and_voice_cache_are_shared_but_outputs_have_engine_namespaces
         monkeypatch.setenv("CYRANO_TTS_VOX_MODEL_DIR", str(profile.model_dir))
         monkeypatch.setenv("CYRANO_TTS_VOX_REFERENCE_WAV", str(profile.reference_wav))
         monkeypatch.setenv("CYRANO_TTS_VOX_REFERENCE_TEXT", profile.reference_text)
-        vox = ResidentVoice.from_env(tmp_path)
+        vox = ResidentVoice.from_env(tmp_path, hub_client=hub)
         try:
             assert vox.cache.folder == qwen.cache.folder
             assert vox.engine_id == "voxcpm2"
@@ -74,7 +76,8 @@ def test_configured_gpu_is_mapped_to_cuda_ordinal(gpu, mask, ordinal):
 @pytest.mark.parametrize("mask", ["0", "1", "2,2", "", "GPU-uuid"])
 def test_mask_mismatch_fails_before_reservation_or_torch(profile, mask, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
-    voice = QwenVoiceEngine(profile, reserve=lambda *args, **kwargs: pytest.fail("GPU admission reached"))
+    hub = SimpleNamespace(available=True, reserve=lambda **kwargs: pytest.fail("GPU admission reached"))
+    voice = QwenVoiceEngine(profile, hub_client=hub)
     with pytest.raises(RuntimeError, match="CUDA_VISIBLE_DEVICES"):
         voice.load(Event())
 
@@ -111,14 +114,16 @@ def test_default_prewarm_executes_one_request_and_shared_routes_serve_qwen_pcm(p
         device_count=lambda: 1, set_device=lambda ordinal: events.append(("device", ordinal)),
         is_initialized=lambda: True, empty_cache=lambda: events.append(("empty",)),
     )
-    monkeypatch.setattr(voice_engine, "lease", admit)
+    monkeypatch.setattr(hub_client, "lease", admit)
+    hub = HubClient("http://127.0.0.1:9")
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda, bfloat16="bf16"))
     monkeypatch.setitem(sys.modules, "faster_qwen3_tts", SimpleNamespace(
         FasterQwen3TTS=SimpleNamespace(from_pretrained=load),
     ))
 
     folder = tmp_path / "app"
-    with TestClient(create_app(port=59446, data_dir=folder), base_url="http://127.0.0.1:59446") as client:
+    app = create_app(port=59446, data_dir=folder, hub_client=hub, transcriber=lambda *args, **kwargs: None)
+    with TestClient(app, base_url="http://127.0.0.1:59446") as client:
         assert warm_started.wait(2)
         assert client.get("/api/voice/status").json()["state"] == "loading"
         warm_allowed.set()
@@ -147,6 +152,7 @@ def test_default_prewarm_executes_one_request_and_shared_routes_serve_qwen_pcm(p
     assert all(call["ref_text"] == profile.reference_text and call["chunk_size"] == 4 for call in calls)
     assert len(set(threads)) == 1
     assert events[0][1]["gpu"] == 2 and events[0][1]["vram_mb"] == 4096
+    assert events[0][1]["hub_url"] == hub.url and events[0][1]["autostart"] is False
     assert events[1] == ("device", 0)
     assert events[2] == ("load", str(profile.model_dir), {
         "device": "cuda:0", "dtype": "bf16", "attn_implementation": "sdpa", "local_files_only": True,

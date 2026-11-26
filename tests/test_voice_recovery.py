@@ -1,10 +1,11 @@
 import json
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import VERSION, voice as voice_service, voice_engine
+from cyrano_hoard import VERSION, hub_client, voice as voice_service, voice_engine
 from cyrano_hoard.main import create_app
 from cyrano_hoard.voice import ResidentVoice
 from cyrano_hoard.voice_engine import VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
@@ -31,20 +32,21 @@ class EngineDouble:
         self.closed = True
 
 
-def isolated_client(folder, *, voice=None):
+def isolated_client(folder, *, voice=None, hub=hub_client.NO_HUB):
     # The typed dictation endpoint exercises the app without a live recognizer.
-    app = create_app(port=59446, data_dir=folder, transcriber=lambda *args, **kwargs: None, resident_voice=voice)
+    app = create_app(port=59446, data_dir=folder, transcriber=lambda *args, **kwargs: None,
+                     resident_voice=voice, hub_client=hub)
     return TestClient(app, base_url="http://127.0.0.1:59446")
 
 
-def test_reservation_timeout_becomes_retryable_admission_error(monkeypatch):
+def test_reservation_timeout_becomes_retryable_admission_error():
     class Queue:
         def acquire(self):
             raise voice_engine.LeaseTimeout("Test reservation timeout")
 
-    monkeypatch.setattr(voice_engine, "lease", lambda **kwargs: Queue())
+    hub = SimpleNamespace(reserve=lambda **kwargs: Queue())
     with pytest.raises(VoiceLeaseUnavailable, match="GPU2 lease timed out"):
-        voice_engine.reserve_voice_gpu(8192, gpu=2)
+        voice_engine.reserve_voice_gpu(8192, gpu=2, hub_client=hub)
 
 
 def test_next_uncached_job_retries_denied_reservation_and_restores_health(tmp_path):
@@ -108,7 +110,8 @@ def test_bad_voice_configuration_preserves_dictation(tmp_path, monkeypatch, bad_
         monkeypatch.setenv("CYRANO_TTS_VOX_MODEL_DIR", str(tmp_path / "missing"))
         monkeypatch.setenv("CYRANO_TTS_VOX_REFERENCE_WAV", str(tmp_path / "reference.wav"))
         monkeypatch.setenv("CYRANO_TTS_VOX_REFERENCE_TEXT", "Hola.")
-    with isolated_client(tmp_path / "app") as client:
+    hub = hub_client.HubClient("http://127.0.0.1:9")
+    with isolated_client(tmp_path / "app", hub=hub) as client:
         status = client.get("/api/voice/status").json()
         assert status["state"] == "error" and status["error"]["code"] == "voice_config_invalid"
         assert status["error"]["cause"]["code"] == ("assets_missing" if bad_setting == "weights" else "invalid_settings")
@@ -288,13 +291,15 @@ def test_vox_warmup_is_opt_in_and_does_not_enter_cache(tmp_path, monkeypatch, en
         engine_id = "voxcpm2"
         sample_rate = 8_000
 
-        def __init__(self, config):
+        def __init__(self, config, *, hub_client):
+            assert hub_client is hub
             super().__init__(load=load, synthesize=synthesize)
     monkeypatch.setenv("CYRANO_TTS_ENGINE", "voxcpm2")
     monkeypatch.setenv("CYRANO_TTS_PREWARM", str(int(enabled)))
     monkeypatch.setattr(vox_voice.VoxConfig, "from_env", ConfigDouble)
     monkeypatch.setattr(vox_voice, "VoxVoiceEngine", VoxDouble)
-    voice = ResidentVoice.from_env(tmp_path)
+    hub = SimpleNamespace(available=True)
+    voice = ResidentVoice.from_env(tmp_path, hub_client=hub)
     try:
         voice.start()
         if not enabled:

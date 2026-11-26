@@ -110,7 +110,7 @@ def create_app(
     speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common)
     store = sessions if sessions is not None else SessionStore()
     name = display_name()
-    voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(folder)
+    voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(folder, hub_client=hub_client)
     drain_voice = os.getenv("CYRANO_TTS_DRAIN_ON_CLOSE") == "1"
 
     @asynccontextmanager

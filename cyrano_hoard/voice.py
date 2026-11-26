@@ -19,9 +19,10 @@ from unicodedata import normalize
 from uuid import uuid4
 
 from .hoard_link.lease import LeaseError
+from .hub_client import NO_HUB, HubClient
 from .rules.speech import VERSION as SPEECH_VERSION
 from .rules.speech import normalize_for_speech
-from .voice_engine import ToneVoiceEngine, VoiceEngine, VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
+from .voice_engine import ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
 
 VERSION = "cyrano.voice/v0"
 PRELOAD = (("Vale.", "es-ES"), ("Un momento.", "es-ES"), ("Okay.", "en"), ("One moment.", "en"))
@@ -35,6 +36,7 @@ ERRORS = {
     "invalid_voice_text": ("Voice text must contain at least one non-whitespace character.", "El texto de voz debe contener algún carácter que no sea un espacio."),
     "voice_internal_error": ("The voice job failed.", "La solicitud de voz ha fallado."),
     "voice_disabled": ("No voice engine is configured.", "No hay un motor de voz configurado."),
+    "no_hub": ("Voice synthesis is unavailable without a Hub client.", "La síntesis de voz no está disponible sin Hub."),
     "voice_unknown": ("The requested voice is unavailable.", "La voz solicitada no está disponible."),
     "voice_engine_unavailable": ("The requested voice engine is unavailable.", "El motor de voz solicitado no está disponible."),
     "voice_load_failed": ("The voice engine could not load.", "No se ha podido cargar el motor de voz."),
@@ -202,7 +204,7 @@ class ResidentVoice:
         self, cache_dir: Path, *, factory: Callable[[], VoiceEngine] | None = None,
         engine_id: str = "", cache_revision: str = "1", sample_rate: int = 8_000, queue_limit: int = 8,
         prewarm: bool = False, preload: tuple[tuple[str, str], ...] = (),
-        voices: tuple[str, ...] | None = None, configuration_error: VoiceError | None = None,
+        voices: tuple[str, ...] | None = None, startup_error: VoiceError | None = None,
         normalize_speech: bool = True, warmup: str | None = None,
     ):
         if queue_limit < 1:
@@ -217,7 +219,7 @@ class ResidentVoice:
         self.warmup = warmup
         self.normalize_speech = normalize_speech
         self.voices = voices
-        self._configuration_error = configuration_error
+        self._startup_error = startup_error
         self._factory = factory
         self._condition = Condition()
         self._stop = Event()
@@ -236,21 +238,21 @@ class ResidentVoice:
         self._rtf: float | None = None
 
     @classmethod
-    def from_env(cls, data_dir: Path) -> ResidentVoice:
+    def from_env(cls, data_dir: Path, *, hub_client: HubClient = NO_HUB) -> ResidentVoice:
         engine = os.getenv("CYRANO_TTS_ENGINE", "off").strip().lower()
         fallback = data_dir / "voice-cache"
         if engine == "off":
             return cls(fallback)
         try:
             folder = Path(os.environ.get("CYRANO_TTS_CACHE_DIR") or fallback)
-            return cls._configured(engine, folder)
+            return cls._configured(engine, folder, hub_client)
         except (OSError, ValueError, OverflowError) as exc:
             LOG.exception("Voice engine configuration failed")
             error = VoiceError("voice_config_invalid", cause=failure_cause(exc), error=exc)
-            return cls(fallback, engine_id=engine, configuration_error=error)
+            return cls(fallback, engine_id=engine, startup_error=error)
 
     @classmethod
-    def _configured(cls, engine: str, folder: Path) -> ResidentVoice:
+    def _configured(cls, engine: str, folder: Path, hub_client: HubClient) -> ResidentVoice:
         speech_mode = os.getenv("CYRANO_TTS_NORMALIZE", "1")
         if speech_mode not in ("0", "1"):
             raise ValueError("CYRANO_TTS_NORMALIZE must be 0 or 1")
@@ -284,9 +286,12 @@ class ResidentVoice:
             warmup = WARM_TEXT
         else:
             raise ValueError("CYRANO_TTS_ENGINE must be off, tone-double, voxcpm2 or qwen3-tts")
+        if not hub_client.available:
+            return cls(folder, engine_id=Backend.engine_id, sample_rate=Backend.sample_rate,
+                       startup_error=VoiceError("no_hub"), **common)
         config = Config.from_env()
         return cls(
-            folder, factory=lambda: Backend(config), engine_id=Backend.engine_id,
+            folder, factory=lambda: Backend(config, hub_client=hub_client), engine_id=Backend.engine_id,
             sample_rate=Backend.sample_rate, cache_revision=config.cache_revision(),
             voices=("default",), warmup=warmup, **common,
         )
@@ -318,8 +323,8 @@ class ResidentVoice:
         with self._condition:
             if self._closing or self._closed:
                 raise VoiceError("voice_stopping")
-            if self._configuration_error is not None:
-                raise self._configuration_error
+            if self._startup_error is not None:
+                raise self._startup_error
             if not self._factory:
                 raise VoiceError("voice_disabled")
             if engine_id and engine_id != self.engine_id:
@@ -406,6 +411,11 @@ class ResidentVoice:
             self._release(engine)
             if isinstance(exc, VoiceStopped):
                 raise
+            if isinstance(exc, VoiceHubUnavailable):
+                error = VoiceError("no_hub")
+                with self._condition:
+                    self._load_error = error
+                raise error from exc
             if isinstance(exc, VoiceLeaseUnavailable):
                 LOG.info("Voice engine admission unavailable: %s", exc)
                 code = "voice_lease_unavailable"
@@ -586,12 +596,14 @@ class ResidentVoice:
 
     def health(self) -> dict:
         with self._condition:
-            error = self._configuration_error or self._load_error or self._error
+            error = self._startup_error or self._load_error or self._error
             if self._closed:
                 state = "closed"
             elif self._closing:
                 state = "stopping"
-            elif self._configuration_error is not None:
+            elif error and error.code == "no_hub":
+                state = "no_hub"
+            elif self._startup_error is not None:
                 state = "error"
             elif not self._factory:
                 state = "disabled"

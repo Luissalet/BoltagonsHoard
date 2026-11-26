@@ -7,9 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from cyrano_hoard import voice_engine, vox_voice
+from cyrano_hoard import hub_client
+from cyrano_hoard.hoard_link.lease import LeaseTimeout
+from cyrano_hoard.hub_client import HubClient
 from cyrano_hoard.voice import ResidentVoice, VoiceError
-from cyrano_hoard.voice_engine import VoiceSettings, VoiceStopped
+from cyrano_hoard.voice_engine import VoiceSettings, VoiceStopped, reserve_voice_gpu
 from cyrano_hoard.vox_voice import VoxConfig, VoxVoiceEngine
 
 
@@ -31,7 +33,7 @@ def test_explicit_engine_selection_starts_cold(config, monkeypatch):
     monkeypatch.setenv("CYRANO_TTS_PREWARM", "0")
     monkeypatch.setenv("CYRANO_TTS_PRELOAD", "0")
     monkeypatch.setitem(sys.modules, "torch", None)
-    voice = ResidentVoice.from_env(config.model_dir.parent)
+    voice = ResidentVoice.from_env(config.model_dir.parent, hub_client=SimpleNamespace(available=True))
     try:
         voice.start()
         assert voice.health()["state"] == "cold"
@@ -59,7 +61,8 @@ def test_gpu_mask_checked_before_lease_or_torch(config, monkeypatch, mask):
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     else:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
-    engine = VoxVoiceEngine(config, reserve=lambda _: pytest.fail("Must check CUDA mask first"))
+    hub = SimpleNamespace(available=True, reserve=lambda **kwargs: pytest.fail("Must check CUDA mask first"))
+    engine = VoxVoiceEngine(config, hub_client=hub)
     with pytest.raises(RuntimeError, match="CUDA_VISIBLE_DEVICES=2"):
         engine.load(Event())
 
@@ -73,16 +76,17 @@ def test_production_reservation_is_gpu2_only_and_releases_refusal(monkeypatch):
         options.append(kwargs)
         return SimpleNamespace(acquire=lambda: held)
 
-    monkeypatch.setattr(voice_engine, "lease", request)
+    monkeypatch.setattr(hub_client, "lease", request)
+    hub = HubClient("http://127.0.0.1:9")
     with pytest.raises(RuntimeError, match="GPU2 lease"):
-        vox_voice.reserve_gpu2(8192)
+        reserve_voice_gpu(8192, gpu=2, hub_client=hub)
     assert options[0]["gpu"] == 2 and options[0]["autostart"] is False
-    assert options[0]["vram_mb"] == 8192
+    assert options[0]["vram_mb"] == 8192 and options[0]["hub_url"] == hub.url
     assert released == [True]
 
 
-@pytest.mark.parametrize("compiled", [False, True])
-def test_model_and_prompt_load_once_and_native_pcm_stays_ordered(config, monkeypatch, compiled):
+@pytest.mark.parametrize(("compiled", "denied_first"), [(False, False), (True, False), (False, True)])
+def test_model_and_prompt_load_once_and_native_pcm_stays_ordered(config, monkeypatch, compiled, denied_first):
     config = replace(config, compile_model=compiled)
     np = pytest.importorskip("numpy")
     events = []
@@ -128,15 +132,28 @@ def test_model_and_prompt_load_once_and_native_pcm_stays_ordered(config, monkeyp
     monkeypatch.setitem(sys.modules, "voxcpm", SimpleNamespace(VoxCPM=SimpleNamespace(from_pretrained=load)))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
 
-    def admit(budget):
-        events.append(("admit", budget))
-        return SimpleNamespace(release=lambda: events.append(("release",)))
+    def admit(**options):
+        events.append(("admit", options))
+        if denied_first and len(events) == 1:
+            def deny():
+                raise LeaseTimeout("synthetic GPU reservation timeout")
 
+            return SimpleNamespace(acquire=deny)
+        return SimpleNamespace(acquire=lambda: SimpleNamespace(
+            via="hub", gpu=2, state="granted", release=lambda: events.append(("release",)),
+        ))
+
+    hub = SimpleNamespace(available=True, reserve=admit)
     voice = ResidentVoice(
-        config.model_dir.parent / "cache", factory=lambda: VoxVoiceEngine(config, reserve=admit),
+        config.model_dir.parent / "cache", factory=lambda: VoxVoiceEngine(config, hub_client=hub),
         engine_id="voxcpm2", sample_rate=48_000,
     )
     try:
+        if denied_first:
+            denied = voice.view(voice.submit("Hola.", settings), wait_s=2)
+            assert denied["error"]["code"] == "voice_lease_unavailable"
+            assert voice.health()["state"] == "error"
+            assert [name for name, *_ in events] == ["admit"]
         with ThreadPoolExecutor(max_workers=2) as pool:
             queued = list(pool.map(lambda text: voice.submit(text, settings), ["Hola.", "Adiós."]))
         for job in queued:
@@ -150,10 +167,14 @@ def test_model_and_prompt_load_once_and_native_pcm_stays_ordered(config, monkeyp
     finally:
         voice.close()
 
+    if denied_first:
+        assert events[0] == events[1]
+        events.pop(0)
     compiled_teardown = ["reset"] if compiled else []
     assert [event[0] for event in events] == [
         "admit", "load", "prepare", "synthesize", "synthesize", *compiled_teardown, "empty", "release",
     ]
+    assert events[0][1]["gpu"] == 2 and events[0][1]["vram_mb"] == config.vram_mb
     assert events[1][2] == {"load_denoiser": False, "local_files_only": True, "optimize": compiled, "device": "cuda"}
     assert events[2][1] == {"prompt_text": "Hola.", "prompt_wav_path": str(config.reference_wav),
                             "reference_wav_path": str(config.reference_wav)}
@@ -164,6 +185,7 @@ def test_model_and_prompt_load_once_and_native_pcm_stays_ordered(config, monkeyp
 def test_cancelled_load_never_acquires_resources(config):
     cancelled = Event()
     cancelled.set()
-    engine = VoxVoiceEngine(config, reserve=lambda _: pytest.fail("Cancelled load reached admission"))
+    hub = SimpleNamespace(available=True, reserve=lambda **kwargs: pytest.fail("Cancelled load reached admission"))
+    engine = VoxVoiceEngine(config, hub_client=hub)
     with pytest.raises(VoiceStopped):
         engine.load(cancelled)

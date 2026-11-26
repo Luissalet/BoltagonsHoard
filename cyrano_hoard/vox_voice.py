@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
-from .voice_engine import VoiceSettings, VoiceStopped, pcm16le, reserve_voice_gpu, resample_pcm16
+from .hub_client import NO_HUB, HubClient
+from .voice_engine import VoiceHubUnavailable, VoiceSettings, VoiceStopped, pcm16le, reserve_voice_gpu, resample_pcm16
 
 GPU_INDEX = 2
 
@@ -50,17 +51,13 @@ class VoxConfig:
         return "1-" + hashlib.sha256(json.dumps(key, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def reserve_gpu2(vram_mb: int):
-    return reserve_voice_gpu(vram_mb, gpu=GPU_INDEX)
-
-
 class VoxVoiceEngine:
     engine_id = "voxcpm2"
     sample_rate = 48_000
 
-    def __init__(self, config: VoxConfig, *, reserve=reserve_gpu2):
+    def __init__(self, config: VoxConfig, *, hub_client: HubClient = NO_HUB):
         self.config = config
-        self._reserve = reserve
+        self._hub_client = hub_client
         self._held = None
         self._torch = None
         self._model = None
@@ -69,11 +66,13 @@ class VoxVoiceEngine:
     def load(self, stop: Event) -> None:
         if stop.is_set():
             raise VoiceStopped()
+        if not self._hub_client.available:
+            raise VoiceHubUnavailable("No Hub client configured for voice synthesis")
         # Changing a process-wide mask after another CUDA user has started does
         # not remap its devices. Require the caller to set it before launch.
         if os.environ.get("CUDA_VISIBLE_DEVICES") != str(GPU_INDEX):
             raise RuntimeError("VoxCPM2 requires CUDA_VISIBLE_DEVICES=2 before process startup")
-        self._held = self._reserve(self.config.vram_mb)
+        self._held = reserve_voice_gpu(self.config.vram_mb, gpu=GPU_INDEX, hub_client=self._hub_client)
         if stop.is_set():
             raise VoiceStopped()
 

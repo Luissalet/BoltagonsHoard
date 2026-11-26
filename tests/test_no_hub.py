@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import socket
+from threading import Event
 
 import httpx
 import pytest
@@ -79,6 +80,87 @@ def test_default_app_and_stt_lifecycle_never_open_a_socket(tmp_path, monkeypatch
 
     asyncio.run(check())
     assert attempts == []
+
+
+@pytest.mark.parametrize("engine_id", ["qwen3-tts", "voxcpm2"])
+def test_voice_without_hub_uses_no_sockets_or_gpu_on_startup(engine_id, tmp_path, monkeypatch, configured_stt):
+    from cyrano_hoard.qwen_voice import QwenConfig, QwenVoiceEngine
+    from cyrano_hoard.voice import ResidentVoice, VoiceError
+    from cyrano_hoard.voice_engine import VoiceHubUnavailable, VoiceSettings
+    from cyrano_hoard.vox_voice import VoxConfig, VoxVoiceEngine
+
+    config, backend = (QwenConfig, QwenVoiceEngine) if engine_id == "qwen3-tts" else (VoxConfig, VoxVoiceEngine)
+    monkeypatch.setenv("CYRANO_TTS_ENGINE", engine_id)
+    monkeypatch.setenv("CYRANO_TTS_PREWARM", "1")
+    monkeypatch.setenv("CYRANO_TTS_PRELOAD", "1")
+    monkeypatch.setenv("HOARD_EVENTS", "1")
+    model_path = tmp_path / "missing-model"
+    reference = tmp_path / "missing-reference.wav"
+    attempts = []
+
+    class ForbiddenSocket(socket.socket):
+        def __init__(self, *args, **kwargs):
+            attempts.append((args, kwargs))
+            raise AssertionError("Voice synthesis without a Hub attempted to open a socket")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Voice synthesis without a Hub tried to resolve a model or reserve a GPU")
+
+    monkeypatch.setattr(config, "from_env", forbidden)
+    monkeypatch.setattr(hub_client.HubClient, "reserve", forbidden)
+
+    async def check():
+        # Start asyncio's own local socket pair before guarding the app and tools.
+        with monkeypatch.context() as guard:
+            guard.setattr(socket, "socket", ForbiddenSocket)
+            engine = backend(config(model_path, reference, "Referencia."))
+            try:
+                with pytest.raises(VoiceHubUnavailable, match="No Hub client configured"):
+                    engine.load(Event())
+            finally:
+                engine.close()
+            guard.setattr(backend, "load", forbidden)
+
+            resident = ResidentVoice.from_env(tmp_path)
+            try:
+                resident.start()
+                status = resident.health()
+                assert status["state"] == "no_hub" and status["loaded"] is False
+                assert status["queue_length"] == 0 and status["load_ms"] is None
+                with pytest.raises(VoiceError) as rejected:
+                    resident.submit("Confirma 25 €.", VoiceSettings("default", "es-ES", 1.0))
+                assert rejected.value.code == "no_hub"
+            finally:
+                resident.close()
+
+            app = main.create_app(PORT, data_dir=tmp_path)
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client:
+                    health = (await client.get("/api/health")).json()
+                    voice = (await client.get("/api/voice/status")).json()
+                    assert health["stt"]["state"] == voice["state"] == "no_hub"
+                    assert health["tts"] == voice
+                    assert voice["engine_id"] == engine_id and voice["loaded"] is False
+                    assert voice["error"]["code"] == "no_hub" and "sin Hub" in voice["error"]["message_es"]
+
+                    http_reply = await client.post("/api/voice/speak", json={"text": "Hola.", "wait": True})
+                    assert http_reply.status_code == 503
+                    assert http_reply.json()["detail"]["code"] == "no_hub"
+
+                    token = (tmp_path / "mcp-token").read_text().strip()
+                    headers = {"Authorization": f"Bearer {token}"}
+                    status_reply = await client.post("/api/agent/call", headers=headers, json={
+                        "name": "voice_status", "arguments": {},
+                    })
+                    assert status_reply.status_code == 200 and status_reply.json() == voice
+                    denied = await client.post("/api/agent/call", headers=headers, json={
+                        "name": "voice_speak", "arguments": {"text": "Hola.", "wait": True},
+                    })
+                    assert denied.status_code == 503 and denied.json()["code"] == "no_hub"
+
+    asyncio.run(check())
+    assert attempts == []
+    assert not (tmp_path / "voice-cache").exists()
 
 
 def test_only_cli_wires_the_resolved_hub_and_its_common_fallback(tmp_path, monkeypatch, configured_stt):

@@ -9,7 +9,8 @@ from sys import byteorder
 from threading import Event
 from typing import Protocol
 
-from .hoard_link.lease import LeaseTimeout, lease
+from .hoard_link.lease import LeaseTimeout
+from .hub_client import HubClient
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,10 @@ class VoiceSettings:
 
 class VoiceStopped(Exception):
     """Cooperative shutdown between or during engine calls."""
+
+
+class VoiceHubUnavailable(RuntimeError):
+    """A GPU voice engine has no explicit Hub client."""
 
 
 class VoiceLeaseUnavailable(RuntimeError):
@@ -35,9 +40,9 @@ class VoiceEngine(Protocol):
     def close(self) -> None: ...
 
 
-def reserve_voice_gpu(vram_mb: int, *, gpu: int):
+def reserve_voice_gpu(vram_mb: int, *, gpu: int, hub_client: HubClient):
     try:
-        held = lease(
+        held = hub_client.reserve(
             vram_mb=vram_mb, owner="cyrano", purpose="resident voice synthesis",
             gpu=gpu, autostart=False, timeout_s=2,
         ).acquire()
