@@ -70,6 +70,9 @@ _ABBREVIATION = re.compile(
         rf"(?P<{kind}>(?i:{forms}))" for kind, forms in _ABBREVIATION_FORMS.items()
     ) + rf"|(?P<initials>{_INITIALS}))(?![\w.])"
 )
+_TITLE_REPLY = re.compile(
+    rf"(?<![\w.])(?:{_ABBREVIATION_FORMS['title']})\s+(?:excelente|awesome)\b", _FLAGS
+)
 # A standalone I could be a Roman numeral or the English personal pronoun.
 _REFERENCE_VALUE = re.compile(r"(?:\d|(?:I[IVXLCDM]+|[VXLCDM][IVXLCDM]*)\b)")
 _TITLE_NAME = re.compile(r"[^\W\d_]+(?=[.!?,;:]|$)")
@@ -386,6 +389,9 @@ def _change_in_view(
 def _delete_sentence(draft: str, view: str, separator: int) -> tuple[Edit | None, str | None]:
     if not 0 <= separator < len(view):
         return None, "edit_target_ambiguous"
+    target = view[separator:].strip().rstrip("。")
+    if "\x85" in target or "。" in target or _TITLE_REPLY.search(target):
+        return None, "edit_target_ambiguous"
     edit, warning = _change_in_view(draft, view, separator, len(view), "")
     if edit is None:
         return edit, warning
@@ -427,8 +433,16 @@ def _direct_edit(command: Command, draft: str) -> tuple[Edit | None, str | None]
     return _change_in_view(draft, view, start, end, replacement)
 
 
+def _sentence_delete_policy(mode: str) -> Literal["disabled", "dictation", "enabled"]:
+    if os.getenv("CYRANO_DELETE_SENTENCE") != "1":
+        return "disabled"
+    if mode == "auto" and os.getenv("CYRANO_AUTO_DELETE_SENTENCE", "1") == "0":
+        return "dictation"
+    return "enabled"
+
+
 def _history_edit(
-    kind: str, draft: str, history: object, *, allow_sentence_delete: bool,
+    kind: str, draft: str, history: object, *, mode: str,
 ) -> tuple[Edit | None, str | None] | None:
     if history is None:
         return None, "edit_history_missing"
@@ -451,8 +465,10 @@ def _history_edit(
         return _change(draft, len(draft), len(draft), after[len(before):])
     if not isinstance(previous, str) or not (command := _classify(previous)) or command.kind in {"undo", "repeat"}:
         return None, "edit_history_invalid"
-    if command.kind == "delete_sentence" and not allow_sentence_delete:
-        return None
+    if command.kind == "delete_sentence":
+        policy = _sentence_delete_policy(mode)
+        if policy != "enabled":
+            return (None, "edit_sentence_delete_disabled") if policy == "disabled" else None
     edit, _ = _direct_edit(command, before)
     if edit is None or before[:edit.start] + edit.text + before[edit.end:] != after:
         return None, "edit_history_invalid"
@@ -465,19 +481,19 @@ def propose(text: str, context: dict) -> tuple[Edit | None, str | None] | None:
     draft = context.get("draft")
     if mode not in ("auto", "command", "dictation"):
         return None, "edit_mode_invalid"
-    if mode == "dictation" or (mode == "auto" and not isinstance(draft, str)):
+    if mode == "dictation":
         return None
     command = _classify(text, automatic=mode == "auto")
     if command is None:
         return None
-    allow_sentence_delete = mode == "command" or os.getenv("CYRANO_AUTO_DELETE_SENTENCE", "1") != "0"
-    if command.kind == "delete_sentence" and not allow_sentence_delete:
-        return None
+    if command.kind == "delete_sentence":
+        policy = _sentence_delete_policy(mode)
+        if policy != "enabled":
+            return (None, "edit_sentence_delete_disabled") if policy == "disabled" else None
     if not isinstance(draft, str):
-        return None, "edit_draft_missing"
+        return None if mode == "auto" else (None, "edit_draft_missing")
     if command.kind in {"undo", "repeat"}:
-        return _history_edit(command.kind, draft, context.get("edit_history"),
-                             allow_sentence_delete=allow_sentence_delete)
+        return _history_edit(command.kind, draft, context.get("edit_history"), mode=mode)
     edit, warning = _direct_edit(command, draft)
     if (mode == "auto" and command.kind in {"replace", "uppercase_literal"}
             and warning in {"edit_target_missing", "edit_target_ambiguous"}):

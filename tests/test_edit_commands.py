@@ -32,6 +32,12 @@ def response_schema():
     return Draft202012Validator(json.loads((DOCS / "dictation-v0.schema.json").read_text(encoding="utf-8")))
 
 
+@pytest.fixture(autouse=True)
+def enable_deletion_for_historical_and_opt_in_cases(monkeypatch):
+    monkeypatch.setenv("CYRANO_DELETE_SENTENCE", "1")
+    monkeypatch.delenv("CYRANO_AUTO_DELETE_SENTENCE", raising=False)
+
+
 @pytest.mark.parametrize("case", BANK, ids=lambda case: case["id"])
 def test_spanish_edit_bank(client, response_schema, case):
     request = {key: value for key, value in case.items() if key not in {"id", "expected"}}
@@ -300,3 +306,62 @@ def test_config_can_require_command_mode_for_direct_and_repeated_sentence_deleti
         assert explicit["edits"] == [{"op": "replace", "start": 8 if text == delete else 7,
                                      "end": expected_end, "text": ""}]
         assert explicit["warnings"] == []
+
+
+@pytest.mark.parametrize("global_flag", (None, "0"))
+@pytest.mark.parametrize("mode", (None, "auto", "command"))
+@pytest.mark.parametrize("auto_flag", (None, "0", "1"))
+def test_global_disable_blocks_direct_deletion_and_replay(client, monkeypatch, global_flag, mode, auto_flag):
+    for key, value in (("CYRANO_DELETE_SENTENCE", global_flag), ("CYRANO_AUTO_DELETE_SENTENCE", auto_flag)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+
+    def reject_selection(*args):
+        pytest.fail("A disabled sentence deletion reached the selector")
+
+    monkeypatch.setattr(edits, "_last_sentence", reject_selection)
+    delete = "Borra la última frase"
+    before, after = "Marco. Cabecera. Fin.", "Marco. Cabecera."
+    history = {"before": before, "after": after, "command": delete}
+    for text, context in (
+        (delete, {"draft": before}),
+        (delete, {"draft": "Una sola frase."}),
+        (delete, {}),
+        ("Repite lo anterior", {"draft": after, "edit_history": history}),
+    ):
+        if mode is not None:
+            context["edit_mode"] = mode
+        response = client.post("/api/dictation/understand", json={
+            "version": VERSION, "text": text, "context": context,
+        })
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["raw_transcript"] == text
+        assert result["text_clean"] == ""
+        assert result["edits"] == []
+        assert result["warnings"] == ["edit_sentence_delete_disabled"]
+
+
+@pytest.mark.parametrize("mode", ("auto", "command"))
+@pytest.mark.parametrize(("text", "draft", "history", "expected"), (
+    ("Pon la última frase en mayúsculas", "Primera. Segunda.", None, "Primera. SEGUNDA."),
+    ("Cambia lunes por martes", "Se lee el lunes.", None, "Se lee el martes."),
+    ("Deshaz", "Marco. Fin.", {"before": "Marco.", "after": "Marco. Fin."}, "Marco."),
+    ("Repite lo anterior", "Marco. Fin.", {"before": "Marco.", "after": "Marco. Fin."}, "Marco. Fin. Fin."),
+))
+def test_default_keeps_other_orders_enabled(client, monkeypatch, mode, text, draft, history, expected):
+    monkeypatch.delenv("CYRANO_DELETE_SENTENCE", raising=False)
+    context = {"draft": draft, "edit_mode": mode}
+    if history is not None:
+        context["edit_history"] = history
+    response = client.post("/api/dictation/understand", json={"version": VERSION, "text": text, "context": context})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["text_clean"] == ""
+    assert result["warnings"] == []
+    assert result["edits"]
+    for edit in reversed(result["edits"]):
+        draft = draft[:edit["start"]] + edit["text"] + draft[edit["end"]:]
+    assert draft == expected
