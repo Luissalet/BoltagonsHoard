@@ -1,0 +1,361 @@
+"""Extract only values supported by a caller's field schema and this turn."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from difflib import SequenceMatcher
+import re
+from typing import Any
+
+from .clean import has_amount_correction, mask_quotes, strip_amount_repair_prefix, unquote
+from .identifiers import date_mentions, date_value, iban_candidate, valid_iban
+from .quantities import AMOUNT, CURRENCY_UNIT, EURO_UNIT, NUMBER, cents_value, fold, number_value
+
+
+_CUES = {
+    "concept": (
+        r"(?:con\s+(?:(?:el|este)\s+)?|(?:como|de)\s+)?concepto"
+        r"(?:\s+(?:es|de|a)(?=\s))?"
+    ),
+    "source": r"desde(?:\s+(?:la\s+)?cuenta)?|con cargo a|cuenta de origen|origen",
+    "amount": (
+        rf"(?:por\s+)?(?:un\s+|el\s+|este\s+)?importe(?:\s+(?:de|es|a))?"
+        rf"|(?:la\s+)?cantidad(?:\s+(?:de|es|a))?|por(?!\s+ciento\b)(?=\s+(?:menos\s+|[-−+]?\s*){NUMBER})"
+    ),
+    "iban": r"(?:el\s+|un\s+)?iban",
+    "destination": r"(?:el\s+|la\s+)?destinatari[oa](?:\s+es)?|a favor de",
+    "destination_weak": r"para|al|a|hacia",
+}
+_BUSINESS_FIELDS = {
+    "amount_cents": ("amount", "amount"),
+    "destination_contact_id": ("contact", "destination"),
+    "destination_account_id": ("account", "destination"),
+    "destination_iban": ("iban", "destination"),
+    "source_account_id": ("account", "source"),
+    "concept": ("text", "concept"),
+}
+_FORMATS = {
+    "amount_cents": "amount", "iban": "iban", "contact": "contact", "account": "account", "date": "date",
+}
+_TYPES = {"integer": "integer", "number": "number", "boolean": "boolean", "string": "text"}
+_ROLES = {"amount", "destination", "iban", "source", "concept"}
+_AMOUNT_MENTION = re.compile(rf"(?<![\w.,/:\-−+]){AMOUNT}")
+_AMOUNT_UNIT = re.compile(rf"{CURRENCY_UNIT}|\b(?:con|coma|punto)\b")
+_EURO_WITH_SUFFIX = re.compile(rf"{EURO_UNIT}\s+\w")
+_AMOUNT_PENDING = re.compile(r"\s+(?:con|y)[\s.…]*$")
+_LITERAL_IBAN = re.compile(r"[a-z]{2}(?:\d{2}|\s+\d{2})(?=[a-z0-9 ,.-])")
+_NEGATIVE_OR_CONTROL = re.compile(r"(?:no|si|vale|de acuerdo|confirmo|correcto|adelante|cancela|cancelar)$")
+_BOOL = {"si": True, "vale": True, "de acuerdo": True, "verdadero": True, "no": False, "falso": False}
+
+
+@dataclass(frozen=True)
+class Match:
+    value: int | float | str | bool
+    quote: str
+    confidence: float = 1.0
+
+
+@dataclass(frozen=True)
+class Field:
+    name: str
+    spec: dict[str, Any]
+
+    @property
+    def kind(self) -> str:
+        typ, fmt = self.spec.get("type"), self.spec.get("format")
+        if isinstance(fmt, str) and fmt in _FORMATS:
+            return _FORMATS[fmt]
+        if self.name in _BUSINESS_FIELDS:
+            return _BUSINESS_FIELDS[self.name][0]
+        if isinstance(self.spec.get("enum"), list) and typ == "string":
+            return "choice"
+        return _TYPES.get(typ, "") if isinstance(typ, str) else ""
+
+    @property
+    def role(self) -> str:
+        explicit = self.spec.get("x-cyrano-role")
+        if isinstance(explicit, str) and explicit in _ROLES:
+            return explicit
+        if self.name in _BUSINESS_FIELDS:
+            return _BUSINESS_FIELDS[self.name][1]
+        return {"amount": "amount", "iban": "iban"}.get(self.kind, self.name)
+
+    @property
+    def aliases(self) -> list[str]:
+        aliases = self.spec.get("aliases", [])
+        custom = [phrase.strip() for phrase in aliases if isinstance(phrase, str) and phrase.strip()][:16] if isinstance(aliases, list) else []
+        label = self.spec.get("title")
+        if isinstance(label, str) and label.strip():
+            custom.append(label.strip())
+        return custom
+
+
+def _trim(value: str) -> str:
+    return value.strip(" \r\n\t,;:¡¿.?!")
+
+
+def split_turn(text: str, specs: list[Field], requested: str) -> list[tuple[str, str]]:
+    roles = {field.role for field in specs}
+    concept_roles = {"concept", *(field.name for field in specs if field.role == "concept")}
+    cues = {}
+    for index, field in enumerate(specs):
+        if field.aliases:
+            cues[f"f{index}"] = (field.name, "|".join(re.escape(fold(alias)) for alias in field.aliases))
+    for index, (role, pattern) in enumerate(_CUES.items()):
+        required = "destination" if role.startswith("destination") else role
+        if required in roles or (role == "iban" and any(field.kind == "iban" for field in specs)):
+            cues[f"r{index}"] = (role, pattern)
+    if not cues:
+        return [("", _trim(text))]
+    patterns = "|".join(fr"(?P<{name}>{pattern})" for name, (_, pattern) in cues.items())
+    matches = re.finditer(rf"(?<!\w)(?:{patterns})(?!\w)", fold(mask_quotes(text)))
+    clauses = []
+    role, start = "", 0
+    for match in matches:
+        new_role = cues[match.lastgroup][0]
+        # Concepts may contain ordinary prepositions. A following explicitly
+        # introduced field can still follow the concept.
+        concept_body = role in concept_roles or (not role and requested == "concept" and _trim(text[:match.start()]))
+        if concept_body and (new_role in {"destination_weak", "iban"} or match[0] in {"por", "desde"}):
+            continue
+        if role == "source" and new_role == "destination_weak" and match[0] == "a":
+            before = re.search(r"\b(\w+)\s*$", fold(text[start:match.start()]))
+            after = re.match(r"\s*(\w+)\b", fold(text[match.end():]))
+            if before and after and before[1] == after[1]:
+                continue
+        if role in {"destination", "destination_weak"} and new_role == "iban":
+            # Keep the label in the candidate so failures can be reported.
+            continue
+        value = _trim(text[start:match.start()])
+        # A coordinating "y" immediately before a field is outside its value.
+        value = re.sub(r"\s+[yo]$", "", value, flags=re.I)
+        if value:
+            clauses.append((role, value))
+        role = "destination" if new_role == "destination_weak" else new_role
+        start = match.end()
+    value = _trim(text[start:])
+    if value:
+        clauses.append((role or ("concept_reply" if requested == "concept" and not clauses else ""), value))
+    return clauses
+
+
+def _is_iban(text: str) -> bool:
+    normal = fold(text)
+    return bool(re.search(r"\biban\b", normal) or _LITERAL_IBAN.match(normal))
+
+
+def _currency_mentions(text: str) -> tuple[int | None, list[Match], bool]:
+    """Report the first monetary span, plausible values and unresolved material."""
+    first = None
+    monetary_spans = 0
+    candidates = []
+    unresolved = False
+    # A literal quote separates adjacent amount fragments.
+    search = fold(mask_quotes(text, fill="|"))
+    for span in _AMOUNT_MENTION.finditer(search):
+        phrase = span[0]
+        remaining = search[span.end():]
+        if re.match(r"\s*(?:[%‰]|por ciento\b)", remaining):
+            continue
+        value = cents_value(phrase)
+        if _AMOUNT_UNIT.search(phrase):
+            monetary_spans += 1
+            if first is None:
+                first = span.start()
+            if _AMOUNT_PENDING.fullmatch(remaining) or (value is None and _EURO_WITH_SUFFIX.search(phrase)):
+                # An unfinished, approximate or invalid fractional suffix
+                # cannot stand for the exact integer part.
+                unresolved = True
+                continue
+        elif first is None or (phrase in {"un", "una"} and re.match(r"\s+\w", remaining)):
+            continue
+        else:
+            # With an explicit amount already present, a second unbound
+            # numeral can be a correction. The words between the two did
+            # not establish which figure to use.
+            unresolved = True
+        if value is not None:
+            candidates.append(Match(value, text[span.start():span.end()]))
+
+    return first, candidates, unresolved or monetary_spans > 1
+
+
+def _catalog(field: Field, context: dict, vocabulary: list[str]) -> list[tuple[str, str]]:
+    kind = field.kind
+    enum = field.spec.get("enum")
+    allowed = {value for value in enum if isinstance(value, str)} if isinstance(enum, list) else None
+    key = "contacts" if kind == "contact" else "accounts" if kind == "account" else ""
+    candidates = context.get(key, [])
+    catalog = []
+    if kind == "choice" and allowed is not None:
+        return [(value, value) for value in enum if isinstance(value, str)]
+    if isinstance(candidates, list):
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            ident, name = candidate.get("id"), candidate.get("name")
+            if not isinstance(ident, str) or not isinstance(name, str) or (allowed is not None and ident not in allowed):
+                continue
+            catalog.extend(((ident, name), (ident, ident)))
+            aliases = candidate.get("aliases")
+            if isinstance(aliases, list):
+                catalog.extend((ident, alias) for alias in aliases if isinstance(alias, str))
+    if kind == "contact" and not catalog and allowed is None:
+        catalog.extend((word, word) for word in vocabulary if isinstance(word, str))
+    return catalog
+
+
+def _label(text: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", fold(text)))
+
+
+def _account_label(value: str) -> str:
+    return re.sub(r"^(?:(?:el|la|mi|una)\s+)?cuenta\s+", "", value)
+
+
+def _choices(phrase: str, catalog: list[tuple[str, str]], kind: str) -> list[Match]:
+    key = _label(phrase)
+    if kind == "account":
+        key = _account_label(key)
+    scores: dict[str, float] = {}
+    for ident, spelling in catalog:
+        candidate = _label(spelling)
+        if kind == "account":
+            candidate = _account_label(candidate)
+        if not candidate or not key:
+            continue
+        if key == candidate:
+            score = 1.0
+        elif kind == "contact" and len(key) >= 3 and candidate.startswith(key + " "):
+            score = 0.92
+        elif kind in {"contact", "account"} and len(key.replace(" ", "")) >= 5 and not re.search(r"\d", key):
+            compared = candidate.split()[0] if kind == "contact" and " " not in key else candidate
+            if len(compared.replace(" ", "")) < 5:
+                continue
+            score = SequenceMatcher(None, key, compared, autojunk=False).ratio()
+            if score < 0.83:
+                continue
+        else:
+            continue
+        scores[ident] = max(score, scores.get(ident, 0))
+    if not scores:
+        return []
+    strongest = max(scores.values())
+    # Prefer a full exact match to approximate matches. A spoken first name
+    # with several catalog entries remains explicitly ambiguous.
+    return [Match(ident, phrase, score) for ident, score in scores.items()
+            if (score == 1.0 if strongest == 1.0 else strongest - score <= 0.08)]
+
+
+def _targets(
+    field: Field, clauses: list[tuple[str, str]], expected: bool, implicit: bool, auto: bool,
+) -> list[tuple[str, str]]:
+    names = {field.name}
+    if field.role == "concept":
+        names.add("concept_reply")
+    if expected or implicit or field.role not in {"amount", "iban"}:
+        names.add(field.role)
+        if field.kind == "iban":
+            names.add("iban")
+    if len(clauses) == 1 and clauses[0][0] == "" and (
+        expected or auto and implicit and (
+            field.kind in {"amount", "iban", "boolean", "number", "integer", "choice"}
+            or field.kind == "contact" and len(_label(clauses[0][1]).split()) <= 4
+        )
+    ):
+        names.add("")
+    return [(role, value) for role, value in clauses if role in names]
+
+
+def extract(
+    field: Field, clauses: list[tuple[str, str]], *, expected: bool, implicit: bool, auto: bool,
+    reference: date | None, context: dict, vocabulary: list[str],
+) -> tuple[list[Match], str | None]:
+    kind = field.kind
+    targets = _targets(field, clauses, expected, implicit, auto)
+    matches: dict[Any, Match] = {}
+    invalid_iban = False
+    unresolved_amount = False
+    correction_pending = False
+
+    def add(match: Match) -> None:
+        previous = matches.get(match.value)
+        if previous is None or previous.confidence <= match.confidence:
+            matches[match.value] = match
+    if kind == "amount":
+        scoped = {(role, value): strip_amount_repair_prefix(value) for role, value in targets}
+        for value in scoped.values():
+            for alternative in re.split(r"\s+o\s+", value):
+                if (cents := cents_value(alternative)) is not None:
+                    add(Match(cents, alternative))
+        saw_currency = False
+        for role, original in clauses:
+            target = (role, original)
+            value = scoped.get(target, original)
+            inferred = implicit and role in {"", "amount", "source", "destination", field.name}
+            if (target in scoped or inferred) and not _is_iban(value):
+                offset, amounts, unresolved = _currency_mentions(value)
+                amount_reply = target in scoped and (expected or bool(role))
+                if (offset is not None or amount_reply) and has_amount_correction(value):
+                    correction_pending = True
+                if offset is not None:
+                    saw_currency = True
+                elif saw_currency and role == "destination" and (number := cents_value(value)) is not None:
+                    # A weak destination cue can also introduce the replacement
+                    # number in an unfamiliar correction, such as “rectifico a”.
+                    amounts.append(Match(number, value))
+                    unresolved = True
+                for match in amounts:
+                    add(match)
+                unresolved_amount |= unresolved
+    elif kind in {"contact", "account", "choice"}:
+        catalog = _catalog(field, context, vocabulary)
+        for _, value in targets:
+            offset, _, _ = _currency_mentions(value)
+            if offset is not None:
+                value = _trim(value[:offset])
+            if _is_iban(value):
+                continue
+            for alternative in re.split(r"\s+o\s+", value):
+                for match in _choices(alternative, catalog, kind):
+                    add(match)
+    elif kind == "iban":
+        for role, value in targets:
+            candidate = iban_candidate(value)
+            explicit = role == "iban" or _is_iban(value) or (expected and candidate is not None)
+            if candidate and valid_iban(candidate):
+                add(Match(candidate, value))
+            elif explicit:
+                invalid_iban = True
+    elif kind == "date":
+        if implicit:
+            for role, value in clauses:
+                if role in {"", field.name}:
+                    for found, quote in date_mentions(mask_quotes(value), reference):
+                        add(Match(found, quote))
+        for _, value in targets:
+            if parsed := date_value(value, reference):
+                add(Match(parsed, value))
+    elif kind in {"number", "integer"}:
+        for _, value in targets:
+            if (number := number_value(value)) is not None:
+                if number == number.to_integral_value():
+                    add(Match(int(number), value))
+                elif kind == "number":
+                    add(Match(float(number), value))
+    elif kind == "boolean":
+        for _, value in targets:
+            if (boolean := _BOOL.get(fold(value))) is not None:
+                add(Match(boolean, value))
+    elif kind == "text":
+        for role, value in targets:
+            if role not in {"", "concept_reply"} or not _NEGATIVE_OR_CONTROL.fullmatch(fold(value)):
+                add(Match(unquote(value), value))
+    if correction_pending and len(matches) <= 1:
+        return [], "ambiguous_amount"
+    if len(matches) > 1 or unresolved_amount:
+        return list(matches.values()), f"ambiguous_{kind}"
+    if invalid_iban:
+        return [], "invalid_iban"
+    return list(matches.values()), None

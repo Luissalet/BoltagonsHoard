@@ -62,18 +62,19 @@ def _understand(
             )
     ambiguous = []
     for name, choices in output.ambiguities.items():
+        if name in fields or name not in schema.get("properties", {}):
+            continue
         candidates: list[Any] = []
         for candidate in choices:
             if candidate not in candidates and checked_fields({name: candidate}, schema):
                 candidates.append(candidate)
-        if candidates and name not in fields:
-            ambiguous.append(Ambiguity(field=name, candidates=candidates))
+        ambiguous.append(Ambiguity(field=name, candidates=candidates))
     edits = checked_operations(output.operations, options.context.get("draft"))
     end = perf_counter()
     return DictationResult(
         raw_transcript=text, text_clean=output.text, edits=edits, fields=fields,
         missing=[name for name in schema.get("required", []) if name not in fields],
-        ambiguous=ambiguous, changed=list(fields), is_final=is_final,
+        ambiguous=ambiguous, changed=list(fields), is_final=is_final, warnings=output.warnings,
         timings_ms=Timings(
             transcription=transcription, rules=(validation_start - rules_start) * 1000,
             validation=(end - validation_start) * 1000, total=(end - start) * 1000,

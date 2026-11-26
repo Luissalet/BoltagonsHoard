@@ -1,0 +1,272 @@
+"""Exercise the Spanish phrase bank through its API and rules entry points."""
+
+import base64
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
+import pytest
+
+from cyrano_hoard.main import create_app
+from cyrano_hoard.rules import understand
+from cyrano_hoard.rules.benchmark import compare, evaluate, open_session
+from cyrano_hoard.rules import phrases
+
+
+@pytest.fixture(scope="module")
+def app_data(tmp_path_factory):
+    return tmp_path_factory.mktemp("dictation")
+
+
+@pytest.fixture(scope="module")
+def client(app_data):
+    def unexpected_audio(*args, **kwargs):
+        raise AssertionError("The text benchmark must never start a transcription provider")
+
+    port = 59424
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("HOARD_EVENTS", "0")
+        env.setenv("HOARD_SKILLS", "0")
+        env.setenv("HOARD_HUB_URL", "http://127.0.0.1:1")
+        app = create_app(port=port, data_dir=app_data, transcriber=unexpected_audio)
+        with TestClient(app, base_url=f"http://127.0.0.1:{port}") as test_client:
+            yield test_client
+
+
+@pytest.fixture(scope="module")
+def response_schema():
+    path = Path(__file__).resolve().parents[1] / "docs" / "dictation-v0.schema.json"
+    return Draft202012Validator(json.loads(path.read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize("case", phrases.CASES, ids=[row["case"] for row in phrases.CASES])
+def test_phrase_through_http(client, response_schema, case):
+    response = client.post("/api/dictation/understand", json=case["request"])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    response_schema.validate(result)
+    assert result["raw_transcript"] == case["request"]["text"]
+    assert result["is_final"] is True
+    assert result["timings_ms"]["transcription"] is None
+    assert isinstance(result["warnings"], list)
+    if warning := case["expected"].get("warning"):
+        assert warning in result["warnings"]
+    score = compare(case, result)
+    assert score["exact"], score
+
+
+@pytest.mark.parametrize("case", [row for row in phrases.CASES if row["expected"].get("warning")],
+                         ids=lambda row: row["case"])
+def test_internal_rule_diagnostics(case):
+    request = case["request"]
+    result = understand(
+        request["text"], language=request["language"], vocabulary=request.get("vocabulary"),
+        schema=request.get("schema"), context=request.get("context"),
+    )
+    assert case["expected"]["warning"] in result["warnings"]
+
+
+def test_benchmark_scores_final_transfer_state(client):
+    def post(request):
+        response = client.post("/api/dictation/understand", json=request)
+        response.raise_for_status()
+        return response.json()
+
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    report = evaluate(post, vars(phrases), session_turn=turn)
+    assert report["state"]["source"] == "session_api"
+    assert report["state"]["final_exact"]
+    assert report["state"]["exact"] == report["state"]["total"]
+    assert report["extra_word_deletions"] == report["invented_words"] == 0
+    assert report["rules_ms_p95"] >= report["rules_ms_p50"]
+
+
+def test_native_text_tool_supplies_validated_candidates(client, app_data):
+    case = next(row for row in phrases.CASES if row["case"] == "ambiguous_first_name")
+    token = (app_data / "mcp-token").read_text(encoding="utf-8-sig").strip()
+    catalog = client.get("/api/agent/tools")
+    assert catalog.status_code == 200
+    assert "dictation_understand" in {item["name"] for item in catalog.json()["tools"]}
+    response = client.post(
+        "/api/agent/call", headers={"Authorization": f"Bearer {token}"},
+        json={"name": "dictation_understand", "arguments": case["request"]},
+    )
+    assert response.status_code == 200, response.text
+    assert compare(case, response.json())["exact"]
+
+
+def test_audio_contract_uses_same_rules_with_transcription_double(monkeypatch, tmp_path):
+    case = next(row for row in phrases.CASES if row["case"] == "full_bank_turn")
+    payload = b"transcription-double"
+    received = {}
+
+    def transcribe(path, **options):
+        received.update(path=Path(path), **options)
+        assert received["path"].read_bytes() == payload
+        return {"ok": True, "text": case["request"]["text"]}
+
+    monkeypatch.setenv("HOARD_EVENTS", "0")
+    monkeypatch.setenv("HOARD_SKILLS", "0")
+    monkeypatch.setenv("HOARD_HUB_URL", "http://127.0.0.1:1")
+    app = create_app(port=59424, data_dir=tmp_path, transcriber=transcribe)
+    request = {key: value for key, value in case["request"].items() if key != "text"}
+    request["audio"] = {"mime_type": "audio/webm", "data_base64": base64.b64encode(payload).decode()}
+    with TestClient(app, base_url="http://127.0.0.1:59424") as test_client:
+        response = test_client.post("/api/dictation/understand", json=request)
+    assert response.status_code == 200, response.text
+    assert compare(case, response.json())["exact"]
+    assert response.json()["timings_ms"]["transcription"] >= 0
+    assert received["language"] == "es"
+    assert "María Ortega Ruiz" in received["initial_prompt"]
+    assert received["local_fallback"] is False
+    assert not received["path"].exists()
+
+
+def test_ambiguous_correction_removes_old_spoken_recipient(client):
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    initial = turn("a Marta", "destination")
+    assert initial["fields"]["destination_contact_id"]["value"] == "marta"
+    result = turn("a María", "destination")
+    assert "destination_contact_id" not in result["fields"]
+    assert result["changed"] == ["destination_contact_id"]
+    assert result["ambiguous"] == [
+        {"field": "destination_contact_id", "candidates": ["maria-ortega", "maria-lozano"]},
+    ]
+    resolved = turn("a María Lozano Pérez", "destination")
+    assert resolved["fields"]["destination_contact_id"]["value"] == "maria-lozano"
+    assert resolved["ambiguous"] == []
+
+
+def test_unspecified_cents_clear_a_previous_spoken_amount(client):
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    initial = turn("veinte euros", "amount")
+    assert initial["fields"]["amount_cents"]["value"] == 2000
+    pending = turn("dos euros y pico", "amount")
+    assert "amount_cents" not in pending["fields"]
+    assert "amount_cents" in pending["missing"]
+    assert pending["changed"] == ["amount_cents"]
+    assert pending["ambiguous"] == [{"field": "amount_cents", "candidates": []}]
+    assert "ambiguous_amount" in pending["warnings"]
+    final = turn("veinte euros cincuenta", "amount")
+    assert final["fields"]["amount_cents"]["value"] == 2050
+    assert final["ambiguous"] == []
+    assert final["warnings"] == []
+
+
+@pytest.mark.parametrize(("text", "candidates"), [
+    ("cincuenta euros «literal» sesenta", [5000, 6000]),
+    ("cincuenta euros, rectifico a sesenta", [5000, 6000]),
+    ("diez euros y diez euros", [1000]),
+    ("veinte euros con…", []),
+    ("veinte euros con cien", []),
+])
+def test_unbound_amount_fragments_never_select_a_value(text, candidates):
+    result = understand(text, schema=phrases.BANK)
+    assert result["fields"] == {}
+    assert result["ambiguities"] == {"amount_cents": candidates}
+
+
+def test_money_repair_preserves_the_original_unit_and_literal_evidence():
+    result = understand("cincuenta céntimos…, quiero decir, sesenta", schema=phrases.BANK)
+    assert result["fields"] == {"amount_cents": 60}
+    assert result["text"] == "sesenta céntimos"
+    assert result["evidence"] == {"amount_cents": "sesenta"}
+
+
+@pytest.mark.parametrize("text", ["a Anna", "a Hana"])
+def test_short_approximate_name_needs_clarification(text):
+    result = understand(text, schema=phrases.BANK, context={"contacts": phrases.CONTACTS})
+    assert "destination_contact_id" not in result["fields"]
+
+
+def test_incomplete_and_invalid_repairs_do_not_keep_a_spoken_amount(client):
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    for correction in ("no, mejor", "perdón, menos trece", "perdón, en realidad no sé"):
+        assert turn("doce euros y medio", "amount")["fields"]["amount_cents"]["value"] == 1250
+        result = turn(correction, "amount")
+        assert "amount_cents" not in result["fields"]
+        assert result["changed"] == ["amount_cents"]
+        assert result["ambiguous"] == [{"field": "amount_cents", "candidates": []}]
+        assert "ambiguous_amount" in result["warnings"]
+
+
+def test_retraction_with_a_single_numeric_reply_replaces_spoken_amount(client):
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    turn("cincuenta euros", "amount")
+    result = turn("perdón, rectifico, cuarenta", "amount")
+    assert result["fields"]["amount_cents"]["value"] == 4000
+    assert result["fields"]["amount_cents"]["quote"] == "cuarenta"
+    assert result["ambiguous"] == []
+
+
+def test_recipient_correction_preserves_existing_amount(client):
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    turn("cincuenta euros", "amount")
+    result = turn("no, mejor a Lucía", "destination")
+    assert result["fields"]["amount_cents"]["value"] == 5000
+    assert result["fields"]["destination_contact_id"]["value"] == "lucia"
+
+
+def test_deterministic_confidence_and_quotes_in_mixed_turn(client):
+    utterance = "Transfiere cien euros a Marhta Ríos con concepto regalo"
+    result = understand(
+        utterance, schema=phrases.BANK, context={"contacts": phrases.CONTACTS, "accounts": phrases.ACCOUNTS},
+    )
+    assert result == understand(
+        utterance, schema=phrases.BANK, context={"contacts": phrases.CONTACTS, "accounts": phrases.ACCOUNTS},
+    )
+    assert result["fields"] == {"destination_contact_id": "marta", "amount_cents": 10000, "concept": "regalo"}
+    assert 0.83 <= result["confidence"] < 1.0
+    assert result["field_confidence"]["amount_cents"] == result["field_confidence"]["concept"] == 1.0
+    assert result["field_confidence"]["destination_contact_id"] == result["confidence"]
+    response = client.post("/api/dictation/understand", json={
+        "version": phrases.VERSION, "text": utterance, "schema": phrases.BANK,
+        "context": {"contacts": phrases.CONTACTS, "accounts": phrases.ACCOUNTS},
+    })
+    assert response.status_code == 200
+    assert {name: field["confidence"] for name, field in response.json()["fields"].items()} == result["field_confidence"]
+    assert result["evidence"] == {
+        "destination_contact_id": "Marhta Ríos", "amount_cents": "cien euros", "concept": "regalo",
+    }
+
+
+def test_unlabeled_number_does_not_fill_two_numeric_properties():
+    schema = {"type": "object", "properties": {
+        "units": {"type": "integer", "aliases": ["unidades"]},
+        "fee": {"type": "integer", "format": "amount_cents", "aliases": ["tarifa"]},
+    }}
+    assert understand("tres", schema=schema)["fields"] == {}
+    assert understand("tres", schema=schema, context={"field": "units"})["fields"] == {"units": 3}
+    assert understand("unidades tres, tarifa veinte euros", schema=schema)["fields"] == {"units": 3, "fee": 2000}
+
+
+def test_explicit_concept_reply_can_contain_a_quantity():
+    result = understand("veinte euros por una cena", schema=phrases.BANK, context={"field": "concept"})
+    assert result["fields"] == {"concept": "veinte euros por una cena"}
+
+
+def test_declared_roles_work_with_the_application_property_names():
+    schema = {"type": "object", "properties": {
+        "origen": {"type": "string", "format": "account", "x-cyrano-role": "source"},
+        "contacto": {"type": "string", "format": "contact", "x-cyrano-role": "destination"},
+        "importe_cent": {"type": "integer", "format": "amount_cents"},
+        "concepto": {"type": "string", "x-cyrano-role": "concept", "aliases": ["concepto"]},
+        "fecha": {"type": "string", "format": "date", "aliases": ["fecha"]},
+    }}
+    result = understand(
+        "desde la cuenta diaria a Marta por sesenta euros, concepto reserva por dos noches, fecha mañana",
+        schema=schema, context={
+            "accounts": phrases.ACCOUNTS, "contacts": phrases.CONTACTS, "reference_date": "2026-11-26",
+        },
+    )
+    assert result["fields"] == {
+        "origen": "daily", "contacto": "marta", "importe_cent": 6000,
+        "concepto": "reserva por dos noches", "fecha": "2026-11-27",
+    }
