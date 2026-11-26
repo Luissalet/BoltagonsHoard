@@ -115,8 +115,8 @@ def create_app(
         resident = ResidentSpeech.from_env(folder, hub_client=hub_client)
     cancel_common = None
     if transcriber is None and hub_client.available:
-        transcriber = hub_client.transcribe
-        cancel_common = hub_client.cancel_transcription
+        transcriber = partial(hub_client.transcribe, token=token)
+        cancel_common = partial(hub_client.cancel_transcription, token=token)
     speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common)
     store = sessions if sessions is not None else SessionStore()
     model = rewrite_model if rewrite_model is not None else HubRewriteModel(token)

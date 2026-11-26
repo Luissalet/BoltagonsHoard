@@ -181,15 +181,20 @@ def test_only_cli_wires_the_resolved_hub_and_its_common_fallback(tmp_path, monke
         calls.append("reserve")
         raise RuntimeError("test lease denied")
 
-    def common(path, **options):
-        assert family.status()["hub_url"] == resolved
-        assert options["local_fallback"] is False
-        calls.append("transcribe")
-        return {"ok": False, "kind": "timeout", "job_id": "fixture-job"}
-
-    def cancel(job_id):
-        assert job_id == "fixture-job"
-        calls.append("cancel")
+    def call_provider(url, body, *, headers, timeout):
+        assert url == f"{resolved}/api/apps/funes/call"
+        assert headers == {"Authorization": "Bearer " + (tmp_path / "mcp-token").read_text().strip()}
+        tool = body["tool"]
+        calls.append(tool)
+        args = body["arguments"]
+        if tool == "transcribe_file":
+            assert args["wait_s"] == 0 and args["word_timestamps"] is False
+            return 200, {"ok": True, "result": {"job_id": "fixture-job", "status": "running"}}, ""
+        assert args["job_id"] == "fixture-job"
+        if tool == "transcribe_status":
+            return None, None, "timeout"
+        assert tool == "transcribe_cancel"
+        return 200, {"ok": True, "result": {"job_id": "fixture-job", "status": "cancelled"}}, ""
 
     def run_main(*, app_factory, **_options):
         assert calls == []
@@ -205,8 +210,7 @@ def test_only_cli_wires_the_resolved_hub_and_its_common_fallback(tmp_path, monke
     monkeypatch.setattr(cli, "hub_url", resolve)
     monkeypatch.setattr(cli, "run_main", run_main)
     monkeypatch.setattr(hub_client, "lease", reserve)
-    monkeypatch.setattr(hub_client.fam_media, "transcribe", common)
-    monkeypatch.setattr(hub_client.fam_media, "transcribe_cancel", cancel)
+    monkeypatch.setattr(hub_client, "fetch_detailed", call_provider)
 
     assert cli.main() == 0
-    assert calls == ["resolve", "reserve", "reserve", "transcribe", "cancel"]
+    assert calls == ["resolve", "reserve", "reserve", "transcribe_file", "transcribe_status", "transcribe_cancel"]
