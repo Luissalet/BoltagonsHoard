@@ -11,7 +11,6 @@ from time import perf_counter
 from typing import Any
 
 from .contract import Audio, SpeechOptions, SpeechResult
-from .hoard_link import fam_media
 from .hoard_link.agentkit import AppError
 from .hoard_link.paths import unsafe_file
 from .resident_stt import ResidentSpeech, ResidentUnavailable
@@ -91,9 +90,13 @@ def require_text(result: SpeechResult) -> str:
 
 
 class SpeechTranscription:
-    def __init__(self, resident: ResidentSpeech | None, common: Transcriber):
+    def __init__(
+        self, resident: ResidentSpeech | None, common: Transcriber | None,
+        *, cancel_common: Callable[[str], Any] | None = None,
+    ):
         self.resident = resident
         self.common = common
+        self.cancel_common = cancel_common
 
     def upload(self, audio: Audio, options: SpeechOptions, **settings) -> SpeechResult:
         content, suffix = _decode_upload(audio)
@@ -104,9 +107,10 @@ class SpeechTranscription:
         return self._recognize(file, file.suffix, options, **settings)
 
     def _common(self, path, arguments):
+        assert self.common is not None
         result = self.common(str(path), **arguments)
-        if (result.get("kind") == "timeout" or result.get("still_running")) and result.get("job_id") and self.common is fam_media.transcribe:
-            fam_media.transcribe_cancel(result["job_id"])
+        if self.cancel_common and result.get("job_id") and (result.get("kind") == "timeout" or result.get("still_running")):
+            self.cancel_common(result["job_id"])
         return result
 
     def _recognize(self, source, suffix, options, *, initial_prompt="", vad=True, fallback=True, timeout_s=TIMEOUT_S):
@@ -133,7 +137,7 @@ class SpeechTranscription:
                 raise _invalid_audio("The audio file cannot be read.") from exc
             except ResidentUnavailable as exc:
                 cause = str(exc)
-        if fallback:
+        if fallback and self.common is not None:
             remaining = max(0.5, timeout_s - (perf_counter() - start))
             arguments = dict(language=language, initial_prompt=prompt, word_timestamps=False,
                              timeout_s=remaining, local_fallback=False)

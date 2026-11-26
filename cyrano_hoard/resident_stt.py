@@ -11,8 +11,8 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 
-from .hoard_link.lease import lease
 from .hoard_link.media.stt import cuda_dll_dirs, whisper_vram_mb
+from .hub_client import NO_HUB, HubClient
 
 log = logging.getLogger(__name__)
 GPU_INDEX = 1
@@ -55,13 +55,16 @@ def _check_deadline(deadline: float | None) -> None:
 
 
 class ResidentSpeech:
-    def __init__(self, model, models_dir, gpu=GPU_INDEX, *, fallback_model=None, enabled=True, loader=None, reserve=None):
+    def __init__(
+        self, model, models_dir, gpu=GPU_INDEX, *, fallback_model=None, enabled=True,
+        loader=None, hub_client: HubClient = NO_HUB,
+    ):
         self.models = tuple(dict.fromkeys(name for name in (model, fallback_model) if name))
         self.models_dir = Path(models_dir)
         self.gpu = gpu
         self.enabled = enabled and gpu == GPU_INDEX
         self.loader = loader if loader is not None else load_model
-        self.reserve = reserve if reserve is not None else lease
+        self.hub_client = hub_client
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cyrano-stt")
         self._model = None
         self._active_name = None
@@ -69,9 +72,11 @@ class ResidentSpeech:
         self._retry_at = 0.0
         self._candidate_index = 0
         self._state = "cold" if self.enabled else "disabled"
+        if self.enabled and not self.hub_client.available:
+            self._state = "no_hub"
 
     @classmethod
-    def from_env(cls, data_dir: Path):
+    def from_env(cls, data_dir: Path, *, hub_client: HubClient = NO_HUB):
         gpu = os.getenv("CYRANO_STT_GPU", str(GPU_INDEX)).strip()
         return cls(
             os.getenv("CYRANO_STT_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
@@ -79,6 +84,7 @@ class ResidentSpeech:
             GPU_INDEX if gpu == str(GPU_INDEX) else None,
             fallback_model=os.getenv("CYRANO_STT_FALLBACK_MODEL", DEFAULT_FALLBACK_MODEL).strip(),
             enabled=os.getenv("CYRANO_STT_ENABLED", "1") != "0",
+            hub_client=hub_client,
         )
 
     def health(self):
@@ -86,12 +92,14 @@ class ResidentSpeech:
                 "warm": self._state == "ready", "state": self._state}
 
     def warm(self):
-        if self.enabled:
+        if self._state not in ("disabled", "no_hub"):
             self.executor.submit(self._infer, _warmup_audio(), "es", "", "", False, None)
 
     def recognize(self, audio: bytes, *, language, prompt, hotwords, vad, timeout):
         if self._state == "disabled":
             raise ResidentUnavailable("resident_disabled")
+        if self._state == "no_hub":
+            raise ResidentUnavailable("no_hub")
         deadline = monotonic() + timeout
         future = self.executor.submit(self._infer, audio, language, prompt, hotwords, vad, deadline)
         try:
@@ -103,7 +111,8 @@ class ResidentSpeech:
     def close(self):
         self.executor.shutdown(wait=True, cancel_futures=True)
         self._release()
-        self._state = "disabled"
+        if self._state != "no_hub":
+            self._state = "disabled"
 
     def _release(self):
         model, self._model = self._model, None
@@ -121,7 +130,7 @@ class ResidentSpeech:
 
     def _load(self, name):
         self._state = "loading"
-        self._lease = self.reserve(
+        self._lease = self.hub_client.reserve(
             vram_mb=whisper_vram_mb(name), owner="cyrano", purpose="resident speech recognition",
             gpu=GPU_INDEX, autostart=False, timeout_s=2,
         ).acquire()

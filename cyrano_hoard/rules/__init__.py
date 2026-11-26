@@ -8,7 +8,6 @@ from difflib import SequenceMatcher
 import re
 from typing import Any
 
-from ..contract import checked_fields
 from .clean import (
     amount_repair_tail, cancelled, clean_text, has_amount_correction, is_edit_command, negated_request,
     strip_amount_repair_prefix,
@@ -89,6 +88,8 @@ def _analyze(
     if not properties:
         output["text_clean"] = strip_repair_prefix(cleaned)
         return output
+
+    from ..contract import checked_fields
 
     specs = [Field(name, spec) for name, spec in properties.items() if isinstance(spec, dict)]
     requested = context.get("field")

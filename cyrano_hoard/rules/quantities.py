@@ -45,14 +45,15 @@ EURO_UNIT = r"(?:euros?|eur|€)(?!\w)"
 CENT_UNIT = r"centimos?\b"
 CURRENCY_UNIT = rf"(?:{EURO_UNIT}|{CENT_UNIT})"
 _AMOUNT_FRACTION = rf"{NUMBER}(?:\s+{CENT_UNIT})?"
+_EURO_GAP = r"(?:(?:(?<=millon)|(?<=millones))\s+de\s+|\s*)"
 # A second quantity with its own euro unit is a separate amount.
 _EURO_TAIL = (
-    rf"(?:(?!\s+(?:(?:con|y)\s+)?{NUMBER}\s*{EURO_UNIT})"
+    rf"(?:(?!\s+(?:(?:con|y)\s+)?{NUMBER}{_EURO_GAP}{EURO_UNIT})"
     rf"\s+(?:(?:con|y)\s+(?:medio|pico)\b|(?:(?:con|y)\s+)?{_AMOUNT_FRACTION}))?"
 )
 AMOUNT = (
     rf"(?<!\w)(?:menos\s+|mas\s+|[-−+]\s*)?{NUMBER}"
-    rf"(?:\s*{EURO_UNIT}{_EURO_TAIL}|\s+{CENT_UNIT}"
+    rf"(?:{_EURO_GAP}{EURO_UNIT}{_EURO_TAIL}|\s+{CENT_UNIT}"
     rf"|\s+(?:con|coma|punto)\s+{NUMBER}(?:\s*{CURRENCY_UNIT})?)?"
 )
 _EURO = re.compile(EURO_UNIT)
@@ -156,6 +157,8 @@ def cents_value(text: str) -> int | None:
     text = " ".join(fold(text).split())
     if euro := _EURO.search(text):
         left = text[:euro.start()].strip()
+        if re.search(r"\b(?:millon|millones) de$", left):
+            left = left.removesuffix(" de")
         tail = text[euro.end():].strip()
         if tail:
             # A suffix after an explicit euro unit is in cents, except when

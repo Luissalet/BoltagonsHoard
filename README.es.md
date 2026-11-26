@@ -2,12 +2,14 @@
 
 [English](README.md)
 
-Cyrano es el servicio de entrada por voz de la familia Hoard. Convierte el dictado hablado o escrito en texto limpio y, si una aplicación indica un esquema, en campos validados con citas literales.
+Cyrano ofrece servicios locales de entrada por voz y dictado para la familia Hoard. Convierte el dictado hablado o escrito en texto limpio y, si una aplicación indica un esquema, en campos validados con citas literales.
 
 ## Qué hace
 
 - Procesa texto escrito y audio con el mismo contrato versionado. Las reglas de dictado cubren el castellano de España.
+- [Prepara texto escrito para la voz](docs/SPEECH-NORMALIZATION.md) en castellano de España e inglés. Las reglas deterministas desarrollan importes, fechas, horas, teléfonos, unidades y otras formas reconocidas.
 - Comparte el reconocedor de transcripción y dictado. `large-v3-turbo` se calienta en la GPU 1 al arrancar, con `small` y la transcripción común como reservas. La aplicación aporta el vocabulario.
+- Encola texto a voz con un trabajador residente, caché de frases y audio en flujo con búfer. Qwen3-TTS 0,6B es el motor predeterminado y se calienta al arrancar. VoxCPM2 se puede elegir por configuración. Cada motor usa una sola voz de referencia y siempre prepara el texto en castellano de España o en inglés antes de trocearlo y guardarlo en caché. El motor de prueba genera tonos o silencio.
 - Acumula campos a lo largo de varias intervenciones. Las sesiones admiten correcciones a mano, cancelación y deshacer.
 - Ofrece cliente Python, módulo JavaScript, API HTTP local y herramientas MCP. La aplicación decide qué preguntar y cuándo confirmar.
 
@@ -17,6 +19,6 @@ Instala el paquete en el entorno de Python de la aplicación e iníciala bajo de
 
 Desde Python, usa `cyrano_hoard.client.DictationClient`. Una página local puede importar `/cyrano-client.js` o servir ese módulo con la aplicación y configurar una dirección local. Para otro puerto del mismo equipo, usa un proxy local o indica el origen exacto en `CYRANO_WEB_ORIGINS`.
 
-El [contrato](docs/CONTRACT.md) documenta los dos modos, las rutas de sesión y los esquemas. [FAUSTUS.md](FAUSTUS.md) recoge la configuración y las herramientas para agentes.
+El [contrato](docs/CONTRACT.md) documenta los dos modos, las rutas de sesión y los esquemas. El [contrato de voz](docs/VOICE.md) explica la configuración de texto a voz y el reproductor web. [FAUSTUS.md](FAUSTUS.md) recoge la configuración y las herramientas para agentes.
 
 `cyrano_hoard/` contiene el servicio y los clientes. `docs/` recoge el contrato y `tests/` contiene las comprobaciones ejecutables. [Licencia MIT](LICENSE).

@@ -1,4 +1,4 @@
-"""HTTP and agent entry points for local dictation."""
+"""HTTP and agent entry points for local voice services."""
 
 from __future__ import annotations
 
@@ -25,15 +25,19 @@ from .contract import (
     SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments, Timings, UploadTurn,
     checked_fields, checked_operations,
 )
-from .hoard_link import fam_media, family
+from .hoard_link import family
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool, make_agent_router, tool_catalog
 from .hoard_link.guard import install_guard
 from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
+from .hub_client import NO_HUB, HubClient
 from .resident_stt import ResidentSpeech
 from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
 from .sessions import SessionStore
+from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .transcription import SpeechTranscription, Transcriber, require_text
+from .voice import VERSION as VOICE_VERSION, ResidentVoice
+from .voice_api import voice_entry_points
 
 PACKAGE = Path(__file__).resolve().parent
 STATIC = PACKAGE / "static"
@@ -98,31 +102,45 @@ def create_app(
     port: int = DEFAULT_PORT, *, data_dir: Path | None = None, transcriber: Transcriber | None = None,
     sessions: SessionStore | None = None, resident_stt: ResidentSpeech | None = None,
     rewrite_model: RewriteModel | None = None,
+    resident_voice: ResidentVoice | None = None, hub_client: HubClient = NO_HUB,
 ) -> FastAPI:
     folder = data_dir or Path(os.environ.get("CYRANO_DATA_DIR") or PACKAGE.parent / "data")
     token_path = folder / "mcp-token"
     token = read_or_create_token(token_path)
-    family.configure(APP_ID, str(folder), token_file=str(token_path))
+    # A non-address also prevents the shared health block from discovering the default Hub.
+    family.configure(APP_ID, str(folder), token_file=str(token_path), hub=hub_client.url if hub_client.available else "no_hub",
+                     enabled=None if hub_client.available else False)
     resident = resident_stt
     if resident is None and transcriber is None:
-        resident = ResidentSpeech.from_env(folder)
-    speech = SpeechTranscription(resident, transcriber if transcriber is not None else fam_media.transcribe)
+        resident = ResidentSpeech.from_env(folder, hub_client=hub_client)
+    cancel_common = None
+    if transcriber is None and hub_client.available:
+        transcriber = hub_client.transcribe
+        cancel_common = hub_client.cancel_transcription
+    speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common)
     store = sessions if sessions is not None else SessionStore()
     model = rewrite_model if rewrite_model is not None else HubRewriteModel(token)
     understand_turn = partial(_understand, rewrite_model=model)
     name = display_name()
+    voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(folder, hub_client=hub_client)
+    drain_voice = os.getenv("CYRANO_TTS_DRAIN_ON_CLOSE") == "1"
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        if resident is not None and os.getenv("CYRANO_STT_PREWARM", "1") != "0":
-            resident.warm()
         try:
+            if resident is not None and os.getenv("CYRANO_STT_PREWARM", "1") != "0":
+                resident.warm()
+            voice.start()
             yield
         finally:
-            if resident is not None:
-                await run_in_threadpool(resident.close)
+            try:
+                await run_in_threadpool(voice.close, drain=drain_voice)
+            finally:
+                if resident is not None:
+                    await run_in_threadpool(resident.close)
 
     app = FastAPI(title=name, version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.state.request_voice_close = lambda force=False: voice.request_close(drain=drain_voice and not force)
 
     origins = [origin.strip() for origin in os.environ.get("CYRANO_WEB_ORIGINS", "").split(",") if origin.strip()]
     if "*" in origins or "null" in origins:
@@ -142,8 +160,13 @@ def create_app(
         )
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         issues = [{"location": issue["loc"], "message": issue["msg"]} for issue in exc.errors()]
+        if request.url.path.startswith("/api/voice/"):
+            return JSONResponse({"detail": {
+                "code": "invalid_arguments", "message": "Invalid voice request.", "issues": issues,
+                "details": {"message_es": "Solicitud de voz no válida.", "version": VOICE_VERSION},
+            }}, status_code=422)
         return JSONResponse(
             {"detail": {"code": "invalid_arguments", "message": "Invalid dictation request.", "issues": issues}},
             status_code=422,
@@ -215,8 +238,12 @@ def create_app(
             result = understand_turn(args.text, options, perf_counter(), None, args.is_final)
         return store.turn(args.session_id, revision, result)
 
+    voice_router, voice_tools = voice_entry_points(voice)
+    app.include_router(voice_router)
     tools = (
         probar.PHRASE_BANK_TOOL,
+        Tool("speech_normalize", "Prepare text for speech / Preparar texto para voz.",
+             SpeechNormalizeArguments, ann(read_only=True), lambda _, args: speech_normalize(args), capped=False),
         Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
         Tool("dictation_understand",
@@ -239,11 +266,12 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    )
+    ) + voice_tools
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "name": name, "dictation_version": VERSION, "transcription": "resident-then-family" if resident else "family",
         "rules_ready": rules_ready,
+        "tts": voice.health(),
         "stt": resident.health() if resident else {
             "engine": "family", "model": None, "gpu": None, "warm": False, "state": "disabled",
         },
@@ -251,7 +279,10 @@ def create_app(
     app.include_router(make_agent_router(
         tools_fn=lambda: tool_catalog(tools), token_fn=lambda: token, app_name=name,
         call_fn=lambda tool, args: call_tool(tools, None, tool, args),
-        instructions="Use the versioned dictation result. Session changes return undo_token. The caller owns dialogue and actions.",
+        instructions=(
+            "Use the versioned dictation result. Session changes return undo_token. The caller owns dialogue and actions. "
+            "Use voice_status to follow voice jobs and voice_cancel to cancel queued or active speech."
+        ),
     ))
 
     @app.get("/app-icon.png", include_in_schema=False)
@@ -259,5 +290,5 @@ def create_app(
         return FileResponse(manifest_path().with_name("app-icon.png"), media_type="image/png")
 
     app.include_router(probar.router)
-    install_spa(app, STATIC)
+    install_spa(app, STATIC, copilot=None if hub_client.available else False)
     return app

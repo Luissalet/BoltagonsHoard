@@ -1,0 +1,130 @@
+"""Local Qwen3-TTS 0.6B voice cloning on the resident inference thread."""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Event
+
+from .hub_client import NO_HUB, HubClient
+from .voice_engine import VoiceHubUnavailable, VoiceSettings, VoiceStopped, pcm16le, reserve_voice_gpu, resample_pcm16
+
+WARM_TEXT = "Vale, lo apunto."
+CHUNK_SIZE = 4
+
+
+@dataclass(frozen=True)
+class QwenConfig:
+    model_dir: Path
+    reference_wav: Path
+    reference_text: str
+    gpu: int = 2
+    vram_mb: int = 4_096
+
+    @classmethod
+    def from_env(cls) -> QwenConfig:
+        model = os.getenv("CYRANO_TTS_QWEN_MODEL_DIR", "").strip()
+        wav = os.getenv("CYRANO_TTS_QWEN_REFERENCE_WAV", "").strip()
+        text = os.getenv("CYRANO_TTS_QWEN_REFERENCE_TEXT", "").strip()
+        if not (model and wav and text):
+            raise ValueError("Qwen3-TTS needs a local model directory, a reference WAV and its transcript")
+        gpu = int(os.getenv("CYRANO_TTS_QWEN_GPU", "2"))
+        vram_mb = int(os.getenv("CYRANO_TTS_QWEN_VRAM_MB", "4096"))
+        if gpu not in (1, 2) or vram_mb <= 0:
+            raise ValueError("Qwen3-TTS requires GPU 1 or 2 and a positive VRAM budget")
+        return cls(Path(model).resolve(), Path(wav).resolve(), text, gpu, vram_mb)
+
+    def cache_revision(self) -> str:
+        files = ("model.safetensors", "speech_tokenizer/model.safetensors")
+        weights = [(self.model_dir / file).stat() for file in files]
+        sizes = [(meta.st_size, meta.st_mtime_ns) for meta in weights]
+        reference = hashlib.sha256(self.reference_wav.read_bytes()).hexdigest()
+        key = [str(self.model_dir), sizes, reference, self.reference_text, CHUNK_SIZE]
+        return "1-" + hashlib.sha256(json.dumps(key, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def cuda_ordinal(gpu: int, visible: str | None) -> int:
+    if gpu not in (1, 2):
+        raise ValueError("Qwen3-TTS requires GPU 1 or 2")
+    if visible is None:
+        return gpu
+    devices = visible.split(",")
+    if (not all(device.isascii() and device.isdecimal() for device in devices)
+            or len(devices) != len(set(devices))):
+        raise RuntimeError("Qwen3-TTS requires a numeric CUDA_VISIBLE_DEVICES mapping")
+    if str(gpu) not in devices:
+        raise RuntimeError(f"Qwen3-TTS GPU {gpu} is outside CUDA_VISIBLE_DEVICES")
+    return devices.index(str(gpu))
+
+
+class QwenVoiceEngine:
+    engine_id = "qwen3-tts"
+    sample_rate = 24_000
+
+    def __init__(self, config: QwenConfig, *, hub_client: HubClient = NO_HUB):
+        self.config = config
+        self._hub_client = hub_client
+        self._held = None
+        self._torch = None
+        self._model = None
+
+    def load(self, stop: Event) -> None:
+        if stop.is_set():
+            raise VoiceStopped()
+        if not self._hub_client.available:
+            raise VoiceHubUnavailable("No Hub client configured for voice synthesis")
+        visible = os.getenv("CUDA_VISIBLE_DEVICES")
+        device = cuda_ordinal(self.config.gpu, visible)
+        self._held = reserve_voice_gpu(self.config.vram_mb, gpu=self.config.gpu, hub_client=self._hub_client)
+        if stop.is_set():
+            raise VoiceStopped()
+
+        import torch
+        from faster_qwen3_tts import FasterQwen3TTS
+
+        self._torch = torch
+        count = torch.cuda.device_count()
+        if count <= device or (visible is not None and count != len(visible.split(","))):
+            raise RuntimeError("Qwen3-TTS cannot resolve its reserved CUDA device")
+        torch.cuda.set_device(device)
+        self._model = FasterQwen3TTS.from_pretrained(
+            str(self.config.model_dir), device=f"cuda:{device}", dtype=torch.bfloat16,
+            attn_implementation="sdpa", local_files_only=True,
+        )
+
+    def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes:
+        if stop.is_set():
+            raise VoiceStopped()
+        assert self._model is not None
+        language = "Spanish" if settings.lang.lower().split("-")[0] == "es" else "English"
+        blocks = self._model.generate_voice_clone_streaming(
+            text=text, language=language, ref_audio=str(self.config.reference_wav),
+            ref_text=self.config.reference_text, xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE,
+        )
+        pcm = bytearray()
+        try:
+            for samples, rate, _ in blocks:
+                if stop.is_set():
+                    raise VoiceStopped()
+                if rate != self.sample_rate:
+                    raise RuntimeError(f"Expected {self.sample_rate} Hz audio from Qwen3-TTS")
+                pcm.extend(pcm16le(samples))
+        finally:
+            blocks.close()
+        return resample_pcm16(bytes(pcm), settings.speed)
+
+    def close(self) -> None:
+        self._model = None
+        torch, self._torch = self._torch, None
+        held, self._held = self._held, None
+        try:
+            if torch is not None and torch.cuda.is_initialized():
+                gc.collect()
+                torch.cuda.empty_cache()
+        finally:
+            if held is not None:
+                held.release()
