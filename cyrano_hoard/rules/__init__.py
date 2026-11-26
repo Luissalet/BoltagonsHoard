@@ -123,7 +123,8 @@ def understand(text: str, **options) -> dict[str, Any]:
         "operations": [],
         "warnings": result["warnings"],
         "confidence": min((field["confidence"] for field in fields.values()), default=None),
-        **({"evidence": {name: field["quote"] for name, field in fields.items()}} if fields else {}),
+        "evidence": {name: field["quote"] for name, field in fields.items()},
+        "field_confidence": {name: field["confidence"] for name, field in fields.items()},
         **({"ambiguities": {
             item["field"]: [candidate["value"] for candidate in item["candidates"]]
             for item in result["ambiguous"]
