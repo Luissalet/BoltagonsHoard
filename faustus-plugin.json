@@ -6,6 +6,7 @@
   "capabilities": [
     "dictation",
     "voice-input",
+    "speech-to-text",
     "structured-dictation"
   ],
   "x-family": {"copilot": true},
@@ -67,5 +68,5 @@
       "CYRANO_DATA_DIR"
     ]
   },
-  "notes": "Use dictation_understand for text, dictation_audio for an absolute shared audio path, or dictation_session_open for incremental state. You choose follow-up questions and application actions."
+  "notes": "Use speech_transcribe for raw speech. Use dictation_understand for text, dictation_audio for an absolute shared audio path, or dictation_session_open for incremental state. You choose follow-up questions and application actions."
 }

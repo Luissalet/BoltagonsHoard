@@ -7,7 +7,7 @@ Cyrano es el servicio de entrada por voz de la familia Hoard. Convierte el dicta
 ## Qué hace
 
 - Procesa texto escrito y audio con el mismo contrato versionado. Las reglas de dictado cubren el castellano de España.
-- Delega el reconocimiento de audio al servicio común de transcripción y le aporta vocabulario de la aplicación.
+- Comparte un reconocedor residente en GPU para la transcripción y el dictado. La aplicación aporta el vocabulario. Si el reconocedor queda indisponible, se usa la transcripción común.
 - Acumula campos a lo largo de varias intervenciones. Las sesiones admiten correcciones a mano, cancelación y deshacer.
 - Ofrece cliente Python, módulo JavaScript, API HTTP local y herramientas MCP. La aplicación decide qué preguntar y cuándo confirmar.
 
