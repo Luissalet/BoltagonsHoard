@@ -1,13 +1,13 @@
 # Resident text to speech
 
-The resident worker serves a FIFO queue, WAV cache and buffered PCM stream. It supports VoxCPM2 with local model weights and an explicitly configured voice reference. The CPU-only tone or silence double simulates synthesis time for automated tests. TTS starts disabled.
+The resident worker serves a FIFO queue, WAV cache and buffered PCM stream. Choose Qwen3-TTS 0.6B or VoxCPM2 with local weights and a configured reference voice. Restart with the selected engine to share the same tools, cache directory, and playback protocol. Each engine and PCM format has its own cache namespace. The CPU-only tone or silence double simulates synthesis time for automated tests. TTS starts disabled.
 
 ## Configure the worker
 
 | Environment variable | Default | Effect |
 |---|---|---|
-| `CYRANO_TTS_ENGINE` | `off` | Use `voxcpm2` for local speech synthesis or `tone-double` for synthetic audio checks |
-| `CYRANO_TTS_PREWARM` | `0` | Set `1` to load the engine on startup. Otherwise the first cache miss loads it |
+| `CYRANO_TTS_ENGINE` | `off` | Use `qwen3-tts` or `voxcpm2` for local speech synthesis, or `tone-double` for synthetic audio checks |
+| `CYRANO_TTS_PREWARM` | `1` for `qwen3-tts`, `0` for other engines | Set `1` to prepare the engine on startup. With `0`, the first cache miss prepares it |
 | `CYRANO_TTS_PRELOAD` | `0` | Set `1` to prepare “Vale.”, “Un momento.”, “Okay.” and “One moment.” on startup in the default voice at speed 1 |
 | `CYRANO_TTS_CACHE_DIR` | `<data>/voice-cache` | Directory for reusable mono PCM16 WAV files |
 | `CYRANO_TTS_QUEUE_LIMIT` | `8` | Maximum waiting jobs. The active job is separate |
@@ -16,11 +16,25 @@ The resident worker serves a FIFO queue, WAV cache and buffered PCM stream. It s
 | `CYRANO_TTS_DOUBLE_DELAY_S` | `0` | Fixed delay added to load and each synthesis |
 | `CYRANO_TTS_DOUBLE_SILENCE` | `0` | Set `1` to generate silence |
 
-Load, synthesis and release run on the same worker thread. The service applies its shutdown policy before the web server waits for active streams. After a second stop signal it cancels the queue. A load failure stays visible until the service restarts. Cache hits can succeed without loading the engine, including after a restart. The key includes text normalized to NFC with runs of whitespace collapsed, voice, locale, speed, engine revision and sample rate. Case and punctuation are preserved. Both complete utterances and their constituent chunks are cached. The cache persists independently of the recent in-memory job list. Clear the cache with the service stopped when its files are no longer needed.
+Load, synthesis and release run on the same worker thread. The service applies its shutdown policy before the web server waits for active streams. After a second stop signal it cancels the queue. A load failure stays visible until the service restarts. When startup preparation is disabled, cache hits can succeed without loading the engine, including after a restart. The key includes text normalized to NFC with runs of whitespace collapsed, voice, locale, speed, engine revision and sample rate. Case and punctuation are preserved. Both complete utterances and their constituent chunks are cached. The cache persists independently of the recent in-memory job list. Clear the cache with the service stopped when its files are no longer needed.
 
-## Configure local speech synthesis
+## Configure Qwen3-TTS 0.6B
 
-VoxCPM2 needs a compatible installation of the voice runtime, PyTorch and CUDA. Start the process with `CUDA_VISIBLE_DEVICES=2` and `CYRANO_TTS_ENGINE=voxcpm2`. The adapter requires a GPU 2 lease from the family service before loading the model. The VoxCPM2 worker sees GPU 2 as CUDA ordinal 0. Run recognition that needs GPU 1 in its own process when using these CUDA settings.
+Set `CYRANO_TTS_ENGINE=qwen3-tts` and provision the local Base snapshot, its speech tokenizer, and a compatible `faster-qwen3-tts` PyTorch/CUDA runtime. At startup the worker loads the model and runs one short Spanish utterance to prepare the reference and capture CUDA graphs. Health reports `loading` while that utterance runs. The warm-up runs even if its text already has a cached WAV.
+
+| Environment variable | Default | Effect |
+|---|---|---|
+| `CYRANO_TTS_QWEN_MODEL_DIR` | required | Absolute path to the local 0.6B Base snapshot with its speech tokenizer |
+| `CYRANO_TTS_QWEN_REFERENCE_WAV` | required | WAV of the configured voice |
+| `CYRANO_TTS_QWEN_REFERENCE_TEXT` | required | Exact transcript of the reference WAV |
+| `CYRANO_TTS_QWEN_GPU` | `2` | Physical GPU index, 1 or 2 |
+| `CYRANO_TTS_QWEN_VRAM_MB` | `4096` | GPU reservation in MiB |
+
+The worker reserves the configured GPU through the family service before loading the weights. For a GPU 2-only process, set `CUDA_VISIBLE_DEVICES=2`. A deployment sharing GPU 1 with recognition must preserve CUDA ordinal 1 for the recognizer, for example with the native `0,1` mapping. The adapter emits PCM at 24 kHz and maps the contract's Spanish and English locales to the corresponding model languages. It serves the configured reference under `default`. The weights are Apache-2.0 and the Faster runtime is MIT. [Model snapshot](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) · [Runtime](https://github.com/andimarafioti/faster-qwen3-tts)
+
+## Configure VoxCPM2
+
+VoxCPM2 needs a compatible installation of the voice runtime, PyTorch and CUDA. Start the process with `CUDA_VISIBLE_DEVICES=2` and `CYRANO_TTS_ENGINE=voxcpm2`. The adapter requires a GPU 2 lease from the family service before loading the model. The VoxCPM2 worker sees GPU 2 as CUDA ordinal 0. Run recognition that needs GPU 1 in its own process when using these CUDA settings. On Windows, a Triton installation outside the runtime's site-packages may need explicit `CC` and `CUDA_PATH` pointing to the wheel's TinyCC and CUDA toolchain. `TORCHINDUCTOR_COMPILE_THREADS=1` keeps compilation on one worker.
 
 | Environment variable | Default | Effect |
 |---|---|---|
@@ -53,7 +67,7 @@ Jobs report `queued`, `running`, `succeeded`, `error` or `cancelled`, with queue
 
 The worker splits text at sentence and clause boundaries and at word boundaries when a clause is long. RTF is synthesis time divided by produced audio duration. Above 1, health reports degraded performance, the worker uses shorter chunks and the startup buffer grows to cover the projected production deficit plus the time to receive a complete chunk. It can buffer the full utterance on short requests. Unexpected changes in generation speed, audio duration or transport can cause an underrun. The job reports a server-side estimate separately from the browser's playback observation.
 
-The stream emits one JSON object per line in this order.
+The browser reads the sample rate from the stream header. Native engine time to first PCM and the service's time to a playable buffer are separate measurements. The stream emits one JSON object per line in this order.
 
 1. `start` identifies the job, declares signed little-endian mono PCM16 and provides `sample_rate`, `buffer_frames` and `buffer_ms`.
 2. Each `audio` line carries `offset_frames`, `frames` and `data_base64`. Accumulate at least `buffer_frames` before starting playback and schedule subsequent audio sample-contiguously.

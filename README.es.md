@@ -8,7 +8,7 @@ Cyrano ofrece servicios locales de entrada por voz y dictado para la familia Hoa
 
 - Procesa texto escrito y audio con el mismo contrato versionado. Las reglas de dictado cubren el castellano de España.
 - Comparte el reconocedor de transcripción y dictado. `large-v3-turbo` se calienta en la GPU 1 al arrancar, con `small` y la transcripción común como reservas. La aplicación aporta el vocabulario.
-- Encola texto a voz con un trabajador residente, caché de frases y audio en flujo con búfer. El TTS viene apagado. El motor local VoxCPM2 se activa de forma explícita y clona la voz de una referencia configurada. El motor de prueba genera tonos o silencio.
+- Encola texto a voz con un trabajador residente, caché de frases y audio en flujo con búfer. El TTS viene apagado. Los motores locales Qwen3-TTS 0,6B y VoxCPM2 se eligen por configuración y clonan una voz de referencia. El motor de prueba genera tonos o silencio.
 - Acumula campos a lo largo de varias intervenciones. Las sesiones admiten correcciones a mano, cancelación y deshacer.
 - Ofrece cliente Python, módulo JavaScript, API HTTP local y herramientas MCP. La aplicación decide qué preguntar y cuándo confirmar.
 
