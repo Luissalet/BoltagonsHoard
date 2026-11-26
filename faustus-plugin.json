@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "cyrano",
-  "name": "Cyrano's Hoard",
+  "name": "Boltagon's Hoard",
   "purpose": "Local voice input with natural dictation and structured extraction.",
   "capabilities": [
     "dictation",
