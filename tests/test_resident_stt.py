@@ -13,6 +13,10 @@ ORIGIN = "http://127.0.0.1:59452"
 AUDIO = {"mime_type": "audio/webm;codecs=opus", "data_base64": base64.b64encode(b"synthetic").decode()}
 
 
+def hub_double(reserve):
+    return SimpleNamespace(available=True, reserve=reserve)
+
+
 class LeaseDouble:
     via = "hub"
     gpu = 1
@@ -45,7 +49,7 @@ def test_one_resident_model_drives_http_dictation_and_agent_audio(tmp_path, monk
         decodes.append((get_ident(), options))
         return (SimpleNamespace(text=next(phrases)),), SimpleNamespace(language="es", duration=0.9)
 
-    resident = resident_stt.ResidentSpeech("small", tmp_path, loader=load, reserve=reserve)
+    resident = resident_stt.ResidentSpeech("small", tmp_path, loader=load, hub_client=hub_double(reserve))
     def unexpected(*_args, **_options):
         raise AssertionError("Resident success must not contact fallback")
 
@@ -101,7 +105,7 @@ def test_load_failure_releases_gpu_and_uses_family_with_same_hints(tmp_path, mon
         copied.append((saved, options))
         return {"ok": True, "text": "A Lucía", "language": "es", "duration_s": 1.2}
 
-    resident = resident_stt.ResidentSpeech("small", tmp_path, loader=missing_cuda, reserve=lambda **_: lease)
+    resident = resident_stt.ResidentSpeech("small", tmp_path, loader=missing_cuda, hub_client=hub_double(lambda **_: lease))
     with TestClient(main.create_app(59452, data_dir=tmp_path, transcriber=family_double, resident_stt=resident),
                     base_url=ORIGIN) as client:
         request = {"audio": AUDIO, "initial_prompt": "A Lucía", "vad": False}
@@ -135,7 +139,7 @@ def test_queued_inference_serializes_iteration_not_just_the_model_call(tmp_path,
         return segments(), SimpleNamespace(language="es", duration=1.0)
 
     resident = resident_stt.ResidentSpeech(
-        "small", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=transcribe), reserve=lambda **_: LeaseDouble(),
+        "small", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=transcribe), hub_client=hub_double(lambda **_: LeaseDouble()),
     )
     settings = dict(language="es", prompt="", hotwords="", vad=True, timeout=5)
     try:
@@ -167,7 +171,7 @@ def test_gpu_zero_and_remapped_ordinals_never_start_model(tmp_path, monkeypatch)
     zero.close()
 
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,0")
-    resident = resident_stt.ResidentSpeech("small", tmp_path, reserve=forbidden)
+    resident = resident_stt.ResidentSpeech("small", tmp_path, hub_client=hub_double(forbidden))
     with TestClient(main.create_app(59452, data_dir=tmp_path, transcriber=lambda *_a, **_kw: {"ok": False},
                                     resident_stt=resident), base_url=ORIGIN) as client:
         result = client.post("/api/speech/transcribe", json={"audio": AUDIO, "fallback": False})
@@ -206,7 +210,7 @@ def test_cuda_failure_while_consuming_segments_releases_model(tmp_path, monkeypa
 
     resident = resident_stt.ResidentSpeech(
         "small", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=broken_decode),
-        reserve=lambda **_: lease,
+        hub_client=hub_double(lambda **_: lease),
     )
     common = lambda _path, **_options: {"ok": True, "text": "Concepto cena", "language": "es"}
     with TestClient(main.create_app(59452, data_dir=tmp_path, transcriber=common, resident_stt=resident),
@@ -244,7 +248,7 @@ def test_startup_runs_a_complete_decode_before_reporting_warm(tmp_path, monkeypa
         loads.append((name, path, gpu))
         return SimpleNamespace(transcribe=transcribe)
 
-    resident = resident_stt.ResidentSpeech("large-v3-turbo", tmp_path, loader=load, reserve=lambda **_: held)
+    resident = resident_stt.ResidentSpeech("large-v3-turbo", tmp_path, loader=load, hub_client=hub_double(lambda **_: held))
     app = main.create_app(59452, data_dir=tmp_path, resident_stt=resident)
     with TestClient(app, base_url=ORIGIN) as client:
         try:
@@ -286,9 +290,8 @@ def test_default_model_fallthrough_uses_small_before_common(tmp_path, monkeypatc
     def forbidden(*_args, **_options):
         raise AssertionError("The small model must handle the request")
 
-    monkeypatch.setattr(resident_stt, "lease", reserve)
     monkeypatch.setattr(resident_stt, "load_model", load)
-    resident = resident_stt.ResidentSpeech.from_env(tmp_path)
+    resident = resident_stt.ResidentSpeech.from_env(tmp_path, hub_client=hub_double(reserve))
     app = main.create_app(59452, data_dir=tmp_path, transcriber=forbidden, resident_stt=resident)
     with TestClient(app, base_url=ORIGIN) as client:
         assert client.get("/api/health").json()["stt"]["model"] == "large-v3-turbo"
@@ -323,7 +326,7 @@ def test_both_local_models_can_fail_before_a_single_common_call(tmp_path, monkey
         return {"ok": True, "text": "Concepto cena", "language": "es"}
 
     resident = resident_stt.ResidentSpeech(
-        "large-v3-turbo", tmp_path, fallback_model="small", loader=load, reserve=reserve,
+        "large-v3-turbo", tmp_path, fallback_model="small", loader=load, hub_client=hub_double(reserve),
     )
     with TestClient(main.create_app(59452, data_dir=tmp_path, transcriber=common, resident_stt=resident),
                     base_url=ORIGIN) as client:
@@ -356,7 +359,7 @@ def test_expired_partial_stops_consumption_after_first_native_segment(tmp_path, 
 
     resident = resident_stt.ResidentSpeech(
         "small", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=transcribe),
-        reserve=lambda **_: LeaseDouble(),
+        hub_client=hub_double(lambda **_: LeaseDouble()),
     )
     settings = dict(language="es", prompt="", hotwords="", vad=False)
     try:

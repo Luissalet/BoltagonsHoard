@@ -1,0 +1,130 @@
+import asyncio
+import base64
+import socket
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from cyrano_hoard import __main__ as cli
+from cyrano_hoard import hub_client, main, resident_stt
+from cyrano_hoard.hoard_link import family
+
+PORT = 59478
+ORIGIN = f"http://127.0.0.1:{PORT}"
+AUDIO = {"mime_type": "audio/wav", "data_base64": base64.b64encode(b"fixture").decode()}
+
+
+@pytest.fixture
+def configured_stt(monkeypatch):
+    monkeypatch.setenv("CYRANO_STT_ENABLED", "1")
+    monkeypatch.setenv("CYRANO_STT_PREWARM", "1")
+    monkeypatch.setenv("CYRANO_STT_GPU", "1")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+
+def test_default_app_and_stt_lifecycle_never_open_a_socket(tmp_path, monkeypatch, configured_stt):
+    monkeypatch.setenv("HOARD_EVENTS", "1")
+    attempts = []
+
+    class ForbiddenSocket(socket.socket):
+        def __init__(self, *args, **kwargs):
+            attempts.append((args, kwargs))
+            raise AssertionError("Offline Boltagon attempted to open a socket")
+
+    def forbid_model(*_args):
+        pytest.fail("Offline Boltagon attempted to load a model")
+
+    def forbid_discovery(explicit=None):
+        assert explicit == "no_hub", "Offline Boltagon attempted to resolve an ambient Hub"
+        return explicit
+
+    monkeypatch.setattr(resident_stt, "load_model", forbid_model)
+    monkeypatch.setattr(family, "hub_url", forbid_discovery)
+
+    async def check():
+        # The event loop owns a socket pair. Start it before guarding the app itself.
+        with monkeypatch.context() as guard:
+            guard.setattr(socket, "socket", ForbiddenSocket)
+
+            resident = resident_stt.ResidentSpeech.from_env(tmp_path)
+            try:
+                assert resident.hub_client is hub_client.NO_HUB
+                resident.warm()
+                assert resident.health()["state"] == "no_hub"
+                assert resident.health()["warm"] is False
+                with pytest.raises(resident_stt.ResidentUnavailable, match="^no_hub$"):
+                    resident.recognize(b"fixture", language="es", prompt="", hotwords="", vad=True, timeout=1)
+            finally:
+                resident.close()
+
+            app = main.create_app(PORT, data_dir=tmp_path)
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client:
+                    health = (await client.get("/api/health")).json()
+                    assert health["stt"]["state"] == "no_hub"
+                    assert health["stt"]["warm"] is False
+                    assert health["hoard_link"]["events"] is False
+
+                    audio = await client.post("/api/speech/transcribe", json={"audio": AUDIO})
+                    assert audio.status_code == 503
+                    assert audio.json()["detail"]["cause"] == "no_hub"
+
+                    token = (tmp_path / "mcp-token").read_text().strip()
+                    text = await client.post("/api/agent/call", headers={"Authorization": f"Bearer {token}"}, json={
+                        "name": "dictation_understand", "arguments": {"text": "Concepto cena"},
+                    })
+                    assert text.status_code == 200, text.text
+                    assert text.json()["raw_transcript"] == "Concepto cena"
+
+    asyncio.run(check())
+    assert attempts == []
+
+
+def test_only_cli_wires_the_resolved_hub_and_its_common_fallback(tmp_path, monkeypatch, configured_stt):
+    monkeypatch.setenv("CYRANO_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CYRANO_STT_PREWARM", "0")
+    monkeypatch.setenv("CYRANO_STT_MODEL", "large-v3-turbo")
+    monkeypatch.setenv("CYRANO_STT_FALLBACK_MODEL", "small")
+    resolved = "http://127.0.0.1:9"
+    calls = []
+
+    def resolve():
+        calls.append("resolve")
+        return resolved
+
+    def reserve(**options):
+        assert options["hub_url"] == resolved
+        assert options["gpu"] == 1 and options["autostart"] is False
+        calls.append("reserve")
+        raise RuntimeError("test lease denied")
+
+    def common(path, **options):
+        assert family.status()["hub_url"] == resolved
+        assert options["local_fallback"] is False
+        calls.append("transcribe")
+        return {"ok": False, "kind": "timeout", "job_id": "fixture-job"}
+
+    def cancel(job_id):
+        assert job_id == "fixture-job"
+        calls.append("cancel")
+
+    def run_main(*, app_factory, **_options):
+        assert calls == []
+        app = app_factory(port=PORT)
+        assert calls == ["resolve"]
+        with TestClient(app, base_url=ORIGIN) as client:
+            assert client.get("/api/health").json()["stt"]["state"] == "cold"
+            audio = client.post("/api/speech/transcribe", json={"audio": AUDIO})
+        assert audio.status_code == 503
+        assert audio.json()["detail"]["cause"] == "timeout"
+        return 0
+
+    monkeypatch.setattr(cli, "hub_url", resolve)
+    monkeypatch.setattr(cli, "run_main", run_main)
+    monkeypatch.setattr(hub_client, "lease", reserve)
+    monkeypatch.setattr(hub_client.fam_media, "transcribe", common)
+    monkeypatch.setattr(hub_client.fam_media, "transcribe_cancel", cancel)
+
+    assert cli.main() == 0
+    assert calls == ["resolve", "reserve", "reserve", "transcribe", "cancel"]

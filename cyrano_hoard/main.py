@@ -23,11 +23,12 @@ from .contract import (
     SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments, Timings, UploadTurn,
     checked_fields, checked_operations,
 )
-from .hoard_link import fam_media, family
+from .hoard_link import family
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool, make_agent_router, tool_catalog
 from .hoard_link.guard import install_guard
 from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
+from .hub_client import NO_HUB, HubClient
 from .resident_stt import ResidentSpeech
 from .rules.speech import SpeechNormalizeArguments, speech_normalize
 from .sessions import SessionStore
@@ -91,16 +92,22 @@ def _understand(
 def create_app(
     port: int = DEFAULT_PORT, *, data_dir: Path | None = None, transcriber: Transcriber | None = None,
     sessions: SessionStore | None = None, resident_stt: ResidentSpeech | None = None,
-    resident_voice: ResidentVoice | None = None,
+    resident_voice: ResidentVoice | None = None, hub_client: HubClient = NO_HUB,
 ) -> FastAPI:
     folder = data_dir or Path(os.environ.get("CYRANO_DATA_DIR") or PACKAGE.parent / "data")
     token_path = folder / "mcp-token"
     token = read_or_create_token(token_path)
-    family.configure(APP_ID, str(folder), token_file=str(token_path))
+    # A non-address also prevents the shared health block from discovering the default Hub.
+    family.configure(APP_ID, str(folder), token_file=str(token_path), hub=hub_client.url if hub_client.available else "no_hub",
+                     enabled=None if hub_client.available else False)
     resident = resident_stt
     if resident is None and transcriber is None:
-        resident = ResidentSpeech.from_env(folder)
-    speech = SpeechTranscription(resident, transcriber if transcriber is not None else fam_media.transcribe)
+        resident = ResidentSpeech.from_env(folder, hub_client=hub_client)
+    cancel_common = None
+    if transcriber is None and hub_client.available:
+        transcriber = hub_client.transcribe
+        cancel_common = hub_client.cancel_transcription
+    speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common)
     store = sessions if sessions is not None else SessionStore()
     name = display_name()
     voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(folder)
@@ -267,5 +274,5 @@ def create_app(
     def icon() -> FileResponse:
         return FileResponse(manifest_path().with_name("app-icon.png"), media_type="image/png")
 
-    install_spa(app, STATIC)
+    install_spa(app, STATIC, copilot=None if hub_client.available else False)
     return app
