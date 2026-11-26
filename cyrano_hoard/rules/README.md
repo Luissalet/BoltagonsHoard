@@ -49,8 +49,18 @@ Para sustituir un concepto en una sesión, repite su etiqueta, por ejemplo
 
 El contrato HTTP calcula los campos ausentes y el servicio de sesión conserva
 los campos entre intervenciones. Aquí solo se interpreta cada frase.
-Las órdenes de reescritura sobre un borrador se identifican con el diagnóstico
-interno `edit_not_supported`. El banco deja el borrador intacto.
+En modo libre, un `context.draft` de texto activa la detección de órdenes por
+intervención. Se puede indicar `context.edit_mode` con `auto`, `dictation` o
+`command`. Las reglas proponen parches para borrar la última frase, sustituir
+una coincidencia literal, poner texto en mayúsculas, deshacer y repetir.
+El cliente conserva el borrador y el historial y aplica los parches sobre la
+misma versión del texto. Las peticiones de estilo conservan la vía de
+reescritura. Consulta el [contrato v0](../../docs/CONTRACT.md#draft-edit-commands)
+para ver los ejemplos y los avisos.
+
+El banco `tests/fixtures/edit_commands_es.json` incluye el texto esperado,
+los parches, los avisos y el borrador resultante. Se prueba a través del
+contrato HTTP con `tests/test_edit_commands.py`.
 
 ## Evaluación sin audio
 
@@ -75,4 +85,11 @@ return an ambiguity with available exact candidates and a diagnostic code.
 Relative dates require an ISO reference date.
 The API validates schema constraints and can accumulate proposals in a session.
 Run `python -m cyrano_hoard.rules.benchmark` to evaluate the text-only API.
-Draft rewrites and microphone accuracy are outside this text benchmark.
+Free mode proposes draft edits for deleting the last sentence, replacing a
+unique literal, uppercasing text, undoing and repeating. Set `context.edit_mode`
+to `auto`, `dictation` or `command`. The caller owns the draft and its history.
+The [v0 contract](../../docs/CONTRACT.md#draft-edit-commands) specifies patch
+offsets, history and diagnostics. The Spanish command bank in
+`tests/fixtures/edit_commands_es.json` checks classification, patches and the
+resulting draft through the HTTP contract. Microphone accuracy requires an
+audio benchmark.
