@@ -1,0 +1,544 @@
+"""A resident voice worker, a WAV phrase cache and a buffered PCM stream."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import wave
+from collections import deque
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Condition, Event, Thread
+from time import monotonic
+from unicodedata import normalize
+from uuid import uuid4
+
+from .voice_engine import ToneVoiceEngine, VoiceEngine, VoiceSettings, VoiceStopped
+
+VERSION = "cyrano.voice/v0"
+PRELOAD = (("Vale.", "es-ES"), ("Un momento.", "es-ES"), ("Okay.", "en"), ("One moment.", "en"))
+TERMINAL = {"succeeded", "error", "cancelled"}
+NORMAL_CHARS = 180
+SLOW_CHARS = 80
+BUFFER_MARGIN_S = 0.025
+LOG = logging.getLogger(__name__)
+
+ERRORS = {
+    "invalid_voice_text": ("Voice text must contain at least one non-whitespace character.", "El texto de voz debe contener algún carácter que no sea un espacio."),
+    "voice_internal_error": ("The voice job failed.", "La solicitud de voz ha fallado."),
+    "voice_disabled": ("No voice engine is configured.", "No hay un motor de voz configurado."),
+    "voice_engine_unavailable": ("The requested voice engine is unavailable.", "El motor de voz solicitado no está disponible."),
+    "voice_load_failed": ("The voice engine could not load.", "No se ha podido cargar el motor de voz."),
+    "voice_synthesis_failed": ("The voice engine could not produce audio.", "El motor de voz no ha podido generar audio."),
+    "voice_cache_failed": ("The voice cache could not store audio.", "La caché de voz no ha podido guardar el audio."),
+    "voice_queue_full": ("The voice queue is full.", "La cola de voz está llena."),
+    "voice_stopping": ("The voice service is stopping.", "El servicio de voz se está cerrando."),
+    "voice_job_missing": ("The voice job was not found.", "No se ha encontrado la solicitud de voz."),
+    "voice_not_pending": ("The voice job has already started or finished.", "La solicitud de voz ya se ha iniciado o terminado."),
+    "voice_cancelled": ("The voice job was cancelled.", "La solicitud de voz se ha cancelado."),
+    "voice_audio_pending": ("The WAV is still being generated.", "Todavía se está generando el WAV."),
+}
+
+
+class VoiceError(Exception):
+    def __init__(self, code: str, status: int = 503):
+        super().__init__(ERRORS[code][0])
+        self.code = code
+        self.status = status
+
+    def wire(self) -> dict:
+        en, es = ERRORS[self.code]
+        return {"code": self.code, "message": en, "message_es": es}
+
+
+def normalize_text(text: str) -> str:
+    return " ".join(normalize("NFC", text).split())
+
+
+def take_chunk(text: str, limit: int) -> tuple[str, str]:
+    # Match punctuation only at a word boundary to preserve decimals and abbreviations without spaces.
+    punctuation = r"(?<=[.!?…;:])\s" if limit == NORMAL_CHARS else r"(?<=[.!?…;:,])\s"
+    boundary = re.search(punctuation, text[:limit + 1])
+    if boundary:
+        end = boundary.start()
+    elif len(text) <= limit:
+        return text, ""
+    else:
+        end = text.rfind(" ", 0, limit + 1)
+        if end < 1:
+            end = limit
+    return text[:end], text[end:].lstrip()
+
+
+def split_text(text: str, limit: int) -> deque[tuple[str, int]]:
+    chunks = deque()
+    while text:
+        chunk, tail = take_chunk(text, limit)
+        chunks.append((chunk, len(text) - len(tail)))
+        text = tail
+    return chunks
+
+
+@dataclass(frozen=True)
+class Clip:
+    path: Path
+    frames: int
+    size: int
+
+    def pcm(self, offset: int = 0, frames: int | None = None) -> bytes:
+        with wave.open(str(self.path), "rb") as audio:
+            audio.setpos(offset)
+            return audio.readframes(self.frames if frames is None else frames)
+
+
+class PhraseCache:
+    def __init__(self, folder: Path, namespace: str, sample_rate: int):
+        self.folder = folder
+        self.namespace = namespace
+        self.sample_rate = sample_rate
+
+    def path(self, text: str, settings: VoiceSettings) -> Path:
+        key = json.dumps(
+            [VERSION, self.namespace, self.sample_rate, text, settings.voice, settings.lang, settings.speed],
+            ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")
+        return self.folder / (hashlib.sha256(key).hexdigest() + ".wav")
+
+    def lookup(self, path: Path) -> Clip | None:
+        try:
+            with wave.open(str(path), "rb") as audio:
+                frames = audio.getnframes()
+                if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, self.sample_rate):
+                    if frames:
+                        audio.setpos(frames - 1)
+                        if len(audio.readframes(1)) == 2:
+                            return Clip(path, frames, path.stat().st_size)
+        except (OSError, EOFError, wave.Error):
+            pass
+        return None
+
+    def write(self, path: Path, pieces: Iterator[bytes]) -> Clip:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        frames = 0
+        with NamedTemporaryFile(dir=self.folder, suffix=".part", delete=False) as pending:
+            scratch = Path(pending.name)
+        try:
+            with wave.open(str(scratch), "wb") as audio:
+                audio.setparams((1, 2, self.sample_rate, 0, "NONE", ""))
+                for pcm in pieces:
+                    audio.writeframesraw(pcm)
+                    frames += len(pcm) // 2
+            os.replace(scratch, path)
+        finally:
+            scratch.unlink(missing_ok=True)
+        return Clip(path, frames, frames * 2 + 44)
+
+
+@dataclass
+class VoiceJob:
+    text: str
+    settings: VoiceSettings
+    id: str = field(default_factory=lambda: uuid4().hex)
+    submitted: float = field(default_factory=monotonic)
+    state: str = "queued"
+    started: float | None = None
+    finished: float | None = None
+    first_audio: float | None = None
+    start_buffer_s: float | None = None
+    buffered_s: float = 0.0
+    generation_s: float = 0.0
+    rtf: float | None = None
+    underruns: int = 0
+    cached: bool = False
+    clips: list[Clip] = field(default_factory=list)
+    result: Clip | None = None
+    error: VoiceError | None = None
+
+
+class ResidentVoice:
+    def __init__(
+        self, cache_dir: Path, *, factory: Callable[[], VoiceEngine] | None = None,
+        engine_id: str = "", cache_revision: str = "1", sample_rate: int = 8_000, queue_limit: int = 8,
+        prewarm: bool = False, preload: tuple[tuple[str, str], ...] = (),
+    ):
+        if queue_limit < 1:
+            raise ValueError("voice queue limit must be positive")
+        self.cache = PhraseCache(cache_dir.resolve(), f"{engine_id}/{cache_revision}", sample_rate)
+        self.sample_rate = sample_rate
+        self.engine_id = engine_id
+        self.queue_limit = queue_limit
+        self.prewarm = prewarm
+        self.preload = preload
+        self._factory = factory
+        self._condition = Condition()
+        self._stop = Event()
+        self._thread: Thread | None = None
+        self._closing = False
+        self._closed = False
+        self._engine: VoiceEngine | None = None
+        self._loading = False
+        self._starting = bool(factory and (prewarm or preload))
+        self._active: VoiceJob | None = None
+        self._queue: deque[VoiceJob] = deque()
+        self._jobs: dict[str, VoiceJob] = {}
+        self._error: VoiceError | None = None
+        self._load_error: VoiceError | None = None
+        self._load_ms: float | None = None
+        self._rtf: float | None = None
+
+    @classmethod
+    def from_env(cls, data_dir: Path) -> ResidentVoice:
+        engine = os.getenv("CYRANO_TTS_ENGINE", "off").strip().lower()
+        folder = Path(os.environ.get("CYRANO_TTS_CACHE_DIR") or data_dir / "voice-cache")
+        if engine == "off":
+            return cls(folder)
+        if engine != ToneVoiceEngine.engine_id:
+            raise ValueError("CYRANO_TTS_ENGINE must be off or tone-double")
+        rtf = float(os.getenv("CYRANO_TTS_DOUBLE_RTF", "0"))
+        delay = float(os.getenv("CYRANO_TTS_DOUBLE_DELAY_S", "0"))
+        if not (0 <= rtf <= 20 and 0 <= delay <= 60):
+            raise ValueError("Invalid tone-double timing settings")
+        silence = os.getenv("CYRANO_TTS_DOUBLE_SILENCE") == "1"
+        return cls(
+            folder, factory=lambda: ToneVoiceEngine(rtf=rtf, delay_s=delay, silence=silence),
+            engine_id=engine, cache_revision="1-silence" if silence else "1-tone",
+            sample_rate=ToneVoiceEngine.sample_rate, queue_limit=int(os.getenv("CYRANO_TTS_QUEUE_LIMIT", "8")),
+            prewarm=os.getenv("CYRANO_TTS_PREWARM") == "1",
+            preload=PRELOAD if os.getenv("CYRANO_TTS_PRELOAD") == "1" else (),
+        )
+
+    def _start_locked(self) -> None:
+        if self._thread is None:
+            worker = Thread(target=self._work, name="resident-voice", daemon=False)
+            worker.start()
+            self._thread = worker
+
+    def start(self) -> None:
+        with self._condition:
+            if self._starting and not self._closing:
+                self._start_locked()
+
+    def submit(self, text: str, settings: VoiceSettings, engine_id: str | None = None) -> VoiceJob:
+        body = normalize_text(text)
+        if not body:
+            raise VoiceError("invalid_voice_text", 422)
+        with self._condition:
+            if self._closing or self._closed:
+                raise VoiceError("voice_stopping")
+            if not self._factory:
+                raise VoiceError("voice_disabled")
+            if engine_id and engine_id != self.engine_id:
+                raise VoiceError("voice_engine_unavailable")
+            if len(self._queue) >= self.queue_limit:
+                raise VoiceError("voice_queue_full", 429)
+            completed = [key for key, job in self._jobs.items() if job.state in TERMINAL]
+            for key in completed[:-63]:
+                del self._jobs[key]
+            self._start_locked()
+            job = VoiceJob(body, settings)
+            self._jobs[job.id] = job
+            self._queue.append(job)
+            self._condition.notify_all()
+            return job
+
+    def _find_locked(self, job_id: str) -> VoiceJob:
+        try:
+            return self._jobs[job_id]
+        except KeyError:
+            raise VoiceError("voice_job_missing", 404) from None
+
+    def cancel(self, job_id: str) -> dict:
+        with self._condition:
+            job = self._find_locked(job_id)
+            if job.state == "queued":
+                self._queue.remove(job)
+                self._finish_locked(job, "cancelled", VoiceError("voice_cancelled", 409))
+            elif job.state != "cancelled":
+                raise VoiceError("voice_not_pending", 409)
+            return self._view_locked(job)
+
+    def request_close(self, *, drain: bool = False) -> None:
+        with self._condition:
+            self._closing = True
+            if not drain:
+                self._stop.set()
+                while self._queue:
+                    self._finish_locked(self._queue.popleft(), "cancelled", VoiceError("voice_cancelled", 409))
+            self._condition.notify_all()
+            if self._thread is None:
+                self._closed = True
+
+    def close(self, *, drain: bool = False) -> None:
+        self.request_close(drain=drain)
+        if self._thread is not None:
+            self._thread.join()
+
+    def _finish_locked(self, job: VoiceJob, state: str, error: VoiceError | None = None) -> None:
+        job.state = state
+        job.error = error
+        job.finished = monotonic()
+        self._condition.notify_all()
+
+    def _load(self) -> VoiceEngine:
+        if self._engine is not None:
+            return self._engine
+        if self._load_error is not None:
+            raise self._load_error
+        if self._stop.is_set():
+            raise VoiceStopped()
+        start = monotonic()
+        with self._condition:
+            self._loading = True
+        engine = None
+        try:
+            assert self._factory is not None
+            engine = self._factory()
+            engine.load(self._stop)
+        except Exception as exc:
+            self._release(engine)
+            if isinstance(exc, VoiceStopped):
+                raise
+            LOG.exception("Voice engine load failed")
+            error = VoiceError("voice_load_failed")
+            with self._condition:
+                self._load_error = error
+            raise error from exc
+        else:
+            with self._condition:
+                self._engine = engine
+            return engine
+        finally:
+            with self._condition:
+                self._load_ms = (monotonic() - start) * 1000
+                self._loading = False
+
+    def _release(self, engine: VoiceEngine | None) -> None:
+        if engine is not None:
+            try:
+                engine.close()
+            except Exception:
+                LOG.exception("Voice engine close failed")
+
+    def _render(self, text: str, settings: VoiceSettings, path: Path) -> tuple[Clip, float]:
+        hit = self.cache.lookup(path)
+        if hit is not None:
+            return hit, 0.0
+        engine = self._load()
+        start = monotonic()
+        try:
+            pcm = engine.synthesize(text, settings, self._stop)
+            if not isinstance(pcm, bytes) or not pcm or len(pcm) % 2:
+                raise ValueError("Expected nonempty PCM16 bytes")
+        except VoiceStopped:
+            raise
+        except Exception as exc:
+            LOG.exception("Voice synthesis failed")
+            raise VoiceError("voice_synthesis_failed") from exc
+        elapsed = monotonic() - start
+        if self._stop.is_set():
+            raise VoiceStopped()
+        with self._condition:
+            sample_rtf = elapsed * self.sample_rate * 2 / len(pcm)
+            self._rtf = max(sample_rtf, (self._rtf or 0) * 0.9)
+        return self.cache.write(path, iter((pcm,))), elapsed
+
+    def _publish(self, job: VoiceJob, clip: Clip, *, remaining_chars: int, max_next_chars: int) -> None:
+        now = monotonic()
+        duration = clip.frames / self.sample_rate
+        with self._condition:
+            if job.first_audio is not None and now - job.first_audio > job.buffered_s:
+                job.underruns += 1
+            job.buffered_s += duration
+            job.clips.append(clip)
+            if job.first_audio is None:
+                chars_done = max(1, len(job.text) - remaining_chars)
+                seconds_per_char = job.buffered_s / chars_done
+                rtf = max(1.0, self._rtf or 0.0, job.rtf or 0.0)
+                remaining_s = remaining_chars * seconds_per_char
+                next_s = min(max_next_chars, remaining_chars) * seconds_per_char
+                # While the queue produces the remaining audio, cover its net deficit
+                # and the time until a whole chunk becomes available.
+                reserve = (rtf - 1) * remaining_s + rtf * next_s + BUFFER_MARGIN_S
+                if remaining_chars == 0 or job.buffered_s >= reserve:
+                    job.first_audio = now
+                    job.start_buffer_s = job.buffered_s
+            self._condition.notify_all()
+
+    def _perform(self, job: VoiceJob) -> None:
+        path = self.cache.path(job.text, job.settings)
+        hit = self.cache.lookup(path)
+        if hit is not None:
+            with self._condition:
+                job.cached = True
+                job.result = hit
+            self._publish(job, hit, remaining_chars=0, max_next_chars=0)
+            return
+
+        limit = SLOW_CHARS if (self._rtf or 0.0) > 1 else NORMAL_CHARS
+        remaining = job.text
+        chunks = split_text(remaining, limit)
+        max_chunk_chars = max(len(text) for text, _ in chunks)
+        while chunks:
+            if self._stop.is_set():
+                raise VoiceStopped()
+            text, consumed = chunks.popleft()
+            remaining = remaining[consumed:]
+            clip, elapsed = self._render(text, job.settings, self.cache.path(text, job.settings))
+            with self._condition:
+                job.generation_s += elapsed
+                if elapsed:
+                    job.rtf = max(job.rtf or 0.0, elapsed * self.sample_rate / clip.frames)
+            if chunks and limit == NORMAL_CHARS and (self._rtf or 0.0) > 1:
+                limit = SLOW_CHARS
+                chunks = split_text(remaining, limit)
+                max_chunk_chars = max(len(text) for text, _ in chunks)
+            self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
+        result = job.clips[0] if len(job.clips) == 1 else self.cache.write(
+            path, (clip.pcm() for clip in job.clips),
+        )
+        with self._condition:
+            job.result = result
+
+    def _prepare(self) -> None:
+        try:
+            if self.prewarm:
+                self._load()
+            for text, lang in self.preload:
+                if self._stop.is_set():
+                    raise VoiceStopped()
+                settings = VoiceSettings("default", lang, 1.0)
+                self._render(text, settings, self.cache.path(text, settings))
+        except VoiceStopped:
+            pass
+        except VoiceError as exc:
+            with self._condition:
+                self._error = exc
+        except Exception:
+            LOG.exception("Voice preload failed")
+            with self._condition:
+                self._error = VoiceError("voice_cache_failed")
+        finally:
+            with self._condition:
+                self._starting = False
+                self._condition.notify_all()
+
+    def _work(self) -> None:
+        try:
+            if self._starting:
+                self._prepare()
+            while True:
+                with self._condition:
+                    self._condition.wait_for(lambda: self._queue or self._closing)
+                    if not self._queue:
+                        break
+                    job = self._queue.popleft()
+                    self._active = job
+                    self._error = None
+                    job.started = monotonic()
+                    job.state = "running"
+                state, error = "succeeded", None
+                try:
+                    self._perform(job)
+                except VoiceStopped:
+                    state, error = "cancelled", VoiceError("voice_cancelled", 409)
+                except VoiceError as exc:
+                    state, error = "error", exc
+                except (OSError, wave.Error, EOFError):
+                    LOG.exception("Voice cache failed")
+                    state, error = "error", VoiceError("voice_cache_failed")
+                except Exception:
+                    LOG.exception("Voice job failed")
+                    state, error = "error", VoiceError("voice_internal_error")
+                finally:
+                    with self._condition:
+                        self._active = None
+                        if state == "error":
+                            self._error = error
+                        self._finish_locked(job, state, error)
+        finally:
+            self._release(self._engine)
+            with self._condition:
+                self._engine = None
+                self._closed = True
+                self._condition.notify_all()
+
+    def health(self) -> dict:
+        with self._condition:
+            error = self._load_error or self._error
+            if self._closed:
+                state = "closed"
+            elif self._closing:
+                state = "stopping"
+            elif not self._factory:
+                state = "disabled"
+            elif self._starting or self._loading:
+                state = "loading"
+            elif self._active is not None:
+                state = "busy"
+            elif error:
+                state = "error"
+            else:
+                state = "ready" if self._engine is not None else "cold"
+            slow = self._rtf is not None and self._rtf > 1
+            return {
+                "version": VERSION, "state": state, "engine_id": self.engine_id or None,
+                "loaded": self._engine is not None, "load_ms": self._load_ms,
+                "rtf": self._rtf, "degraded": slow, "queue_length": len(self._queue),
+                "queue_limit": self.queue_limit,
+                "active_job_id": self._active.id if self._active else None,
+                "active_ms": ((monotonic() - self._active.started) * 1000
+                              if self._active and self._active.started is not None else None),
+                "warnings": ([{
+                    "code": "voice_slower_than_realtime",
+                    "message": "Synthesis is slower than real time. Playback starts with a larger buffer.",
+                    "message_es": "La síntesis tarda más que el audio. La reproducción empieza con más audio en el búfer.",
+                }] if slow else []),
+                "error": error.wire() if error else None,
+            }
+
+    def _view_locked(self, job: VoiceJob) -> dict:
+        result = job.result if job.state == "succeeded" else None
+        return {
+            "version": VERSION, "job_id": job.id, "state": job.state,
+            "ok": job.state not in {"error", "cancelled"}, "engine_id": self.engine_id,
+            "cached": job.cached, "rtf": job.rtf, "duration_s": job.buffered_s,
+            "path": str(result.path) if result else None,
+            "bytes": result.size if result else None,
+            "undo_token": job.id if job.state == "queued" else None,
+            "underruns": job.underruns, "start_buffer_ms": (
+                job.start_buffer_s * 1000 if job.start_buffer_s is not None else None
+            ),
+            "timings_ms": {
+                "queue": (job.started - job.submitted) * 1000 if job.started is not None else None,
+                "first_audio": (job.first_audio - job.submitted) * 1000 if job.first_audio is not None else None,
+                "generation": job.generation_s * 1000,
+                "total": (job.finished - job.submitted) * 1000 if job.finished is not None else None,
+            },
+            "error": job.error.wire() if job.error else None,
+        }
+
+    def view(self, job: VoiceJob, *, wait_s: float = 0) -> dict:
+        with self._condition:
+            if wait_s:
+                self._condition.wait_for(lambda: job.state in TERMINAL, wait_s)
+            return self._view_locked(job)
+
+    def get(self, job_id: str) -> VoiceJob:
+        with self._condition:
+            return self._find_locked(job_id)
+
+    def stream_item(self, job: VoiceJob, index: int) -> tuple[str, float | Clip | dict] | None:
+        with self._condition:
+            if job.start_buffer_s is not None:
+                if index == -1:
+                    return "start", job.start_buffer_s
+                if index < len(job.clips):
+                    return "audio", job.clips[index]
+            if job.state in TERMINAL:
+                return "end", self._view_locked(job)
+            return None
