@@ -22,6 +22,7 @@ const copy = {
     cancelled: "Sesión cancelada.", expired: "La sesión ha caducado. Puedes abrir otra.",
     emptyText: "Escribe una frase.", emptyAudio: "Elige un fichero de audio.",
     badAudio: "Elige un fichero de audio compatible de hasta 12 MiB.", noSpeech: "No se ha detectado voz.",
+    transcriptionUnavailable: "La transcripción no está disponible. Puedes escribir el dictado.",
     invalidRequest: "El servicio ha rechazado la entrada. Revisa el esquema y el contexto.",
     badJson: title => `${title} debe ser un objeto JSON válido.`, example: "Eh, quiero revisar los movimientos",
     result: "Resultado", noResult: "Aquí aparecerá el contrato al procesar una entrada.",
@@ -60,6 +61,7 @@ const copy = {
     cancelled: "Session cancelled.", expired: "The session expired. You can open a new one.",
     emptyText: "Enter a phrase.", emptyAudio: "Choose an audio file.",
     badAudio: "Choose a supported audio file up to 12 MiB.", noSpeech: "No speech detected.",
+    transcriptionUnavailable: serverMessage => serverMessage,
     invalidRequest: "The service rejected the input. Check the schema and context.",
     badJson: title => `${title} must be a valid JSON object.`, example: "Um, I'd like to review the transactions",
     result: "Result", noResult: "The contract will appear here after you process an input.",
@@ -97,9 +99,13 @@ const state = {
   bankMessage: ["bankLoading"], bankResults: new Map(),
 };
 
-function renderMessage(id, [key, ...args], error = false) {
-  const message = t()[key];
-  el(id).textContent = typeof message === "function" ? message(...args) : message ?? key ?? "";
+function messageText([key, ...args]) {
+  const message = Object.hasOwn(t(), key) ? t()[key] : key;
+  return typeof message === "function" ? message(...args) : message ?? "";
+}
+
+function renderMessage(id, message, error = false) {
+  el(id).textContent = messageText(message);
   el(id).dataset.error = String(error);
 }
 
@@ -214,12 +220,12 @@ function showSession(view, settings = state.session?.settings) {
   state.result = view.result;
 }
 
-function errorMessage(error) {
+function errorNotice(error) {
   const translated = {
     invalid_audio: "badAudio", no_speech: "noSpeech", invalid_arguments: "invalidRequest",
-    service_unavailable: "unavailable",
+    service_unavailable: "unavailable", transcription_unavailable: "transcriptionUnavailable",
   }[error.code];
-  return translated || error.message;
+  return [translated ?? error.message, error.message];
 }
 
 async function withInput(operation) {
@@ -236,7 +242,7 @@ async function withInput(operation) {
       state.session = null;
       state.inputMessage = ["expired"];
     } else {
-      state.inputMessage = [errorMessage(error)];
+      state.inputMessage = errorNotice(error);
     }
     state.inputError = true;
   } finally {
@@ -329,7 +335,7 @@ function renderCase(phrase) {
     ? `${t().differences} · ${observed.differences.join(", ")}` : "";
   entry.data.replaceChildren(caseBox(t().expected, phrase.expected));
   if (observed?.result) entry.data.append(caseBox(t().observed, observed.result));
-  if (observed?.error) entry.data.append(create("p", "meta", errorMessage(observed.error)));
+  if (observed?.error) entry.data.append(create("p", "meta", messageText(errorNotice(observed.error))));
 }
 
 function filterCases() {

@@ -5,7 +5,8 @@
 Abre **Probar** desde la página principal del Hoard o visita `/probar` en su servidor local.
 Elige **Texto** para escribir una frase o **Audio** para subir una grabación de hasta 12 MiB.
 Los dos orígenes usan el contrato de dictado normal. El selector de idioma de la página
-es independiente del idioma del dictado.
+es independiente del idioma del dictado. Si el motor de transcripción no está disponible,
+la página te permite continuar con una frase escrita.
 
 - En modo **Libre**, el Hoard limpia el texto y devuelve las operaciones de edición. En modo
   **Estructurado**, puedes editar el esquema JSON de campos. En **Contexto del turno** puedes
@@ -28,6 +29,7 @@ es independiente del idioma del dictado.
 Open **Try it** from the Hoard home page or visit `/probar` on its local server. Select
 **Text** to enter a phrase or **Audio** to upload a recording up to 12 MiB. Either source
 uses the standard dictation contract. The page and dictation languages are set separately.
+If the transcription engine is unavailable, you can continue with a typed phrase.
 
 - **Free** mode cleans text and returns edit operations. **Structured** mode lets you edit
   the JSON field schema. In **Turn context**, provide the active field (`field`) or a
