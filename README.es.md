@@ -1,0 +1,22 @@
+# Cyrano's Hoard
+
+[English](README.md)
+
+Cyrano es el servicio de entrada por voz de la familia Hoard. Convierte el dictado hablado o escrito en texto limpio y, si una aplicación indica un esquema, en campos validados con citas literales.
+
+## Qué hace
+
+- Procesa texto escrito y audio con el mismo contrato versionado.
+- Delega el reconocimiento de audio al servicio común de transcripción y le aporta vocabulario de la aplicación.
+- Acumula campos a lo largo de varias intervenciones. Las sesiones admiten correcciones a mano, cancelación y deshacer.
+- Ofrece cliente Python, módulo JavaScript, API HTTP local y herramientas MCP. La aplicación decide qué preguntar y cuándo confirmar.
+
+## Arranque y conexión
+
+Instala el paquete en el entorno de Python de la aplicación e iníciala bajo demanda desde el Hub. El manifiesto declara el puerto `5253` y el puente MCP. El nombre se puede editar en `name`, dentro de `faustus-plugin.json`.
+
+Desde Python, usa `cyrano_hoard.client.DictationClient`. Una página local puede importar `/cyrano-client.js` o servir ese módulo con la aplicación y configurar una dirección local. Para otro puerto del mismo equipo, usa un proxy local o indica el origen exacto en `CYRANO_WEB_ORIGINS`.
+
+El [contrato](docs/CONTRACT.md) documenta los dos modos, las rutas de sesión y los esquemas. [FAUSTUS.md](FAUSTUS.md) recoge la configuración y las herramientas para agentes.
+
+`cyrano_hoard/` contiene el servicio y los clientes. `docs/` recoge el contrato y `tests/` contiene las comprobaciones ejecutables. [Licencia MIT](LICENSE).

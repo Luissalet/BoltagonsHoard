@@ -4,7 +4,9 @@
   "name": "Cyrano's Hoard",
   "purpose": "Local voice input with natural dictation and structured extraction.",
   "capabilities": [
-    "dictation"
+    "dictation",
+    "voice-input",
+    "structured-dictation"
   ],
   "placeholders": [
     "CYRANO_DIR",
@@ -61,8 +63,8 @@
       "CYRANO_TOKEN_FILE": "{TOKEN_FILE}"
     },
     "optional_env": [
-      "CYRANO_DATA_DIR",
-      "CYRANO_NAME"
+      "CYRANO_DATA_DIR"
     ]
-  }
+  },
+  "notes": "Use dictation_understand for text, dictation_audio for an absolute shared audio path, or dictation_session_open for incremental state. You choose follow-up questions and application actions."
 }

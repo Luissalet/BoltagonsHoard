@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Dictado local</title>
+  <link rel="icon" href="/app-icon.png" type="image/png">
+  <style>
+    :root { font-family: system-ui, sans-serif; line-height: 1.55; color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: light-dark(#f8f6f0, #10151c); color: light-dark(#242630, #f1eee5); }
+    main { margin: clamp(2rem, 8vw, 6rem) auto; max-width: 42rem; padding: 0 1.25rem; }
+    header { display: flex; align-items: center; gap: 1.25rem; margin-bottom: 2rem; }
+    header img { width: 4rem; height: 4rem; border-radius: 17%; }
+    h1 { margin: 0; font-size: clamp(1.55rem, 6vw, 2.25rem); line-height: 1.15; }
+    header p { margin: .25rem 0 0; }
+    section { border-block: 1px solid light-dark(#d0cbc1, #495360); padding: .8rem 0; }
+    dl { display: grid; grid-template-columns: 1fr auto; gap: .7rem 1rem; margin: 0; }
+    dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+    nav { margin-top: 1.25rem; }
+    button { background: transparent; font: inherit; color: inherit; border: 1px solid currentColor; border-radius: .35rem; padding: .3rem .65rem; cursor: pointer; }
+    :focus-visible { outline: 2px solid light-dark(#6b3c09, #ffc76e); outline-offset: .25rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="/app-icon.png" alt="">
+      <div><h1 id="name">Dictado local</h1><p id="description">Entrada por voz y extracción de campos.</p></div>
+    </header>
+    <section aria-label="Estado" id="status-panel">
+      <dl>
+        <dt id="availability-label">Servicio</dt><dd id="availability" role="status">Consultando…</dd>
+        <dt id="version-label">Contrato</dt><dd id="version">—</dd>
+        <dt id="rules-label">Reglas de dictado</dt><dd id="rules">—</dd>
+      </dl>
+    </section>
+    <nav><button type="button" id="language" lang="en">English</button></nav>
+  </main>
+  <script type="module">
+    import { DictationClient } from "/cyrano-client.js";
+    const el = id => document.getElementById(id);
+    const strings = {
+      es: {title:"Dictado local", description:"Entrada por voz y extracción de campos.", service:"Servicio",
+        waiting:"Consultando…", up:"Disponible", down:"Sin conexión", version:"Contrato", rules:"Reglas de dictado",
+        ready:"Disponibles", absent:"Sin cargar", switchLabel:"English", other:"en"},
+      en: {title:"Local dictation", description:"Voice input and field extraction.", service:"Service",
+        waiting:"Checking…", up:"Available", down:"Unavailable", version:"Contract", rules:"Dictation rules",
+        ready:"Available", absent:"Unloaded", switchLabel:"Castellano", other:"es"},
+    };
+    let language = navigator.language.startsWith("es") ? "es" : "en";
+    let health;
+    function render() {
+      const copy = strings[language];
+      document.documentElement.lang = language;
+      document.title = health?.name || copy.title;
+      el("name").textContent = document.title;
+      el("description").textContent = copy.description;
+      el("status-panel").setAttribute("aria-label", copy.service);
+      el("availability-label").textContent = copy.service;
+      el("availability").textContent = health === undefined ? copy.waiting : health ? copy.up : copy.down;
+      el("version-label").textContent = copy.version;
+      el("version").textContent = health?.dictation_version || "—";
+      el("rules-label").textContent = copy.rules;
+      el("rules").textContent = health ? (health.rules_ready ? copy.ready : copy.absent) : "—";
+      el("language").textContent = copy.switchLabel;
+      el("language").lang = copy.other;
+    }
+    el("language").addEventListener("click", () => { language = strings[language].other; render(); });
+    render();
+    new DictationClient().health({signal: AbortSignal.timeout(4000)})
+      .then(result => { health = result; render(); })
+      .catch(() => { health = null; render(); });
+  </script>
+</body>
+</html>
