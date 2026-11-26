@@ -17,22 +17,14 @@ _WHOLE_DRAFT = r"(?:todo(?:\s+el\s+borrador)?|el\s+borrador)"
 _UPPERCASE = r"en\s+may[úu]sculas"
 _REPLACE = re.compile(r"(?:cambia|sustituye|reemplaza)\s+(.+)", _FLAGS)
 _SEPARATOR = re.compile(r"(?<=\s)por(?=\s)", _FLAGS)
-_AUTO_ATOM = re.compile(r"\S+|[+-]?\d+(?:[.,]\d+)*\s+(?:€|EUR|euros?)", _FLAGS)
+_AUTO_NUMBER = re.compile(r"[+-]?\d+(?:[.,:/／⁄∕]\d+)*(?:\s*(?:€|EUR|euros?))?", _FLAGS)
 _AUTO_WEEKDAY = re.compile(
     r"(?:el\s+)?(?:(?:pr[óo]ximo|pasado)\s+)?"
     r"(?:lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)",
     _FLAGS,
 )
-_AUTO_ADJUNCT = re.compile(
-    r"ahora|entonces|temporadas?|turnos|momentos?|defecto|costumbre|necesidad|seguridad|suerte|error"
-    r"|azar|sorpresa|casualidad|accidente|inercia|miedo|precauci[óo]n|prisa|curiosidad|desgracia"
-    r"|(?:la|las|esta)\s+(?:ma[ñn]anas?|tardes?|noches?)|el\s+momento",
-    _FLAGS,
-)
-_AUTO_ADVERB = re.compile(
-    r"mucho|poco|bastante|demasiado|apenas|casi|siempre|nunca|ya|ahora|luego|ayer|hoy|ma[ñn]ana",
-    _FLAGS,
-)
+_AUTO_COLOR = re.compile(r"azul|verde|rojo|roja|amarillo|amarilla|blanco|blanca|negro|negra|gris|rosa", _FLAGS)
+_AUTO_PRONOUN = re.compile(r"tú|usted|vos|vosotros|vosotras|ustedes", _FLAGS)
 _UPPERCASE_BEFORE = re.compile(rf"(?:pon|escribe|pasa)\s+{_UPPERCASE}\s+(.+)", _FLAGS)
 _UPPERCASE_AFTER = re.compile(rf"(?:pon|escribe|pasa)\s+(.+?)\s+{_UPPERCASE}", _FLAGS)
 _UPPERCASE_ALL = re.compile(rf"(?:ponlo|escr[íi]belo|p[áa]salo)\s+{_UPPERCASE}", _FLAGS)
@@ -53,6 +45,7 @@ _NON_LITERAL_PUNCTUATION = re.compile(
 )
 _SENTENCE_BREAK = re.compile(r"""(?P<marks>[.!?…]+)[»”")\]\x60]*|\r?\n[ \t]*\r?\n""")
 _NEXT_NONSPACE = re.compile(r"\S")
+_SENTENCE_LEAD = re.compile(r"[^\W\d_]+\s+[^\W_]", re.UNICODE)
 _DOTTED_INITIALS = re.compile(r"(?<!\w)(?:[A-ZÁÉÍÓÚÑÜ]{1,2}\.){2,}")
 _ABBREVIATION = re.compile(r"(?<!\w)(?:Sr|Sra|Srta|Dr|Dra|D|Dña|Ud|Uds|p|ej|núm|n.º|p[áa]gs?|pp)\.$", _FLAGS)
 _MASK = "\0"
@@ -87,18 +80,16 @@ def _literal(operand: str, *, target: bool = False) -> str | None:
 def _automatic_replacement(target: str, replacement: str) -> bool:
     if _LITERAL_LABEL.match(target) or replacement != unquote(replacement):
         return True
-    if _AUTO_ADJUNCT.fullmatch(replacement):
-        return False
-    if target != unquote(target):
-        return True
-    if _AUTO_ADVERB.fullmatch(target):
-        return False
-    return any(grammar.fullmatch(target) and grammar.fullmatch(replacement)
-               for grammar in (_AUTO_ATOM, _AUTO_WEEKDAY))
+    # Two arbitrary bare words can also be a third-person statement.
+    marked_target = target != unquote(target)
+    return any(
+        grammar.fullmatch(replacement) and (marked_target or grammar.fullmatch(target))
+        for grammar in (_AUTO_NUMBER, _AUTO_WEEKDAY, _AUTO_COLOR, _AUTO_PRONOUN)
+    )
 
 
 def _classify(text: str, *, automatic: bool = False) -> Command | None:
-    phrase = text.strip()
+    phrase = unicodedata.normalize("NFC", text).strip()
     if phrase.startswith("¿") or phrase.endswith("?"):
         return None
     phrase = _POLITE_START.sub("", phrase.lstrip("¡").rstrip(".!…").rstrip())
@@ -139,12 +130,14 @@ def _last_sentence(draft: str) -> tuple[int, int, int] | None:
     """Return the last sentence span, or abstain at an uncertain attached period."""
     end = len(draft.rstrip())
     masked = mask_quotes(draft, fill=_MASK)
+    initials = list(_DOTTED_INITIALS.finditer(draft, 0, end))
     initial_periods = {
         offset
-        for match in _DOTTED_INITIALS.finditer(draft, 0, end)
+        for match in initials
         for offset in range(match.start(), match.end() - 1)
         if draft[offset] == "."
     }
+    initial_ends = {match.end() - 1 for match in initials}
     separator = 0
     uncertain = False
     for boundary in _SENTENCE_BREAK.finditer(draft, 0, end):
@@ -167,11 +160,18 @@ def _last_sentence(draft: str) -> tuple[int, int, int] | None:
                 if following == position:
                     if point and mark_end == position and draft[point - 1].isdecimal() and next_char.isdecimal():
                         continue
-                    second_char = draft[position + 1:position + 2]
-                    starts_sentence = next_char in '¡¿«“"' or (
-                        next_char.isupper() and (second_char.islower() or second_char.isspace())
+                    token_start = point
+                    while token_start and (draft[token_start - 1].isalnum() or draft[token_start - 1] == "_"):
+                        token_start -= 1
+                    name_like = token_start < point and draft[token_start].isupper()
+                    one_letter_lead = draft[position + 1:position + 2].isspace()
+                    prose_lead = _SENTENCE_LEAD.match(draft, position, end)
+                    explicit_break = next_char in '¡¿«“"' or (
+                        next_char.isupper()
+                        and (mark_end != position or point in initial_ends
+                             or (prose_lead and (not name_like or one_letter_lead)))
                     )
-                    if not starts_sentence:
+                    if not explicit_break:
                         uncertain = True
                         continue
         separator = position if marks else boundary.start()
@@ -230,29 +230,49 @@ def _change(draft: str, start: int, end: int, replacement: str) -> tuple[Edit | 
     return Edit(op="replace", start=start, end=end, text=replacement), None
 
 
+def _change_in_view(
+    draft: str, view: str, start: int, end: int, replacement: str,
+) -> tuple[Edit | None, str | None]:
+    if draft == view:
+        return _change(draft, start, end, replacement)
+    # Canonically equivalent prefixes have equal NFD lengths. Map those
+    # boundaries to the original code points without slicing a character.
+    offsets = {0: 0}
+    decomposed = 0
+    for raw_offset, character in enumerate(draft, 1):
+        decomposed += len(unicodedata.normalize("NFD", character))
+        offsets[decomposed] = raw_offset
+    raw_start = offsets.get(len(unicodedata.normalize("NFD", view[:start])))
+    raw_end = offsets.get(len(unicodedata.normalize("NFD", view[:end])))
+    if raw_start is None or raw_end is None:
+        return None, "edit_target_ambiguous"
+    return _change(draft, raw_start, raw_end, replacement)
+
+
 def _direct_edit(command: Command, draft: str) -> tuple[Edit | None, str | None]:
+    view = unicodedata.normalize("NFC", draft)
     if command.kind == "uppercase_draft":
-        return _change(draft, 0, len(draft), draft.upper())
+        return _change(draft, 0, len(draft), view.upper())
     if command.kind in {"delete_sentence", "uppercase_sentence"}:
-        span = _last_sentence(draft)
+        span = _last_sentence(view)
         if span is None:
             return None, "edit_target_ambiguous"
         separator, start, end = span
         if start == end:
             return None, "edit_target_missing"
         if command.kind == "delete_sentence":
-            return _change(draft, separator, len(draft), "")
-        return _change(draft, start, end, draft[start:end].upper())
+            return _change_in_view(draft, view, separator, len(view), "")
+        return _change_in_view(draft, view, start, end, view[start:end].upper())
 
-    spans = _target_spans(draft, command.target)
+    spans = _target_spans(view, command.target)
     span = next(spans, None)
     if span is None:
         return None, "edit_target_missing"
     if next(spans, None) is not None:
         return None, "edit_target_ambiguous"
     start, end = span
-    replacement = command.replacement if command.kind == "replace" else draft[start:end].upper()
-    return _change(draft, start, end, replacement)
+    replacement = command.replacement if command.kind == "replace" else view[start:end].upper()
+    return _change_in_view(draft, view, start, end, replacement)
 
 
 def _history_edit(kind: str, draft: str, history: object) -> tuple[Edit | None, str | None]:
@@ -298,4 +318,8 @@ def propose(text: str, context: dict) -> tuple[Edit | None, str | None] | None:
         return None, "edit_draft_missing"
     if command.kind in {"undo", "repeat"}:
         return _history_edit(command.kind, draft, context.get("edit_history"))
-    return _direct_edit(command, draft)
+    edit, warning = _direct_edit(command, draft)
+    if (mode == "auto" and command.kind in {"replace", "uppercase_literal"}
+            and warning in {"edit_target_missing", "edit_target_ambiguous"}):
+        return None
+    return edit, warning

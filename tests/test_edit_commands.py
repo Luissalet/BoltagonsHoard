@@ -3,6 +3,8 @@
 from base64 import b64encode
 import json
 from pathlib import Path
+from random import Random
+from unicodedata import normalize
 
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
@@ -14,7 +16,12 @@ from cyrano_hoard.main import create_app
 from conftest import BASE_URL
 
 
-BANK = json.loads((Path(__file__).with_name("fixtures") / "edit_commands_es.json").read_text(encoding="utf-8"))
+FIXTURES = Path(__file__).with_name("fixtures")
+BANK = [
+    case
+    for name in ("edit_commands_es.json", "edit_commands_reviews_es.json")
+    for case in json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+]
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 
 
@@ -109,3 +116,29 @@ def test_audio_uses_the_same_edit_rules_after_transcription(tmp_path):
     assert result["text_clean"] == ""
     assert result["edits"] == [{"op": "replace", "start": 14, "end": 19, "text": "martes"}]
     assert result["timings_ms"]["transcription"] >= 0
+
+
+def test_auto_preserves_dictation_when_the_literal_target_is_absent(client):
+    rng = Random(396304)
+    for index in range(128):
+        token = f"café{index}_{rng.randrange(1_000_000)}"
+        heard = normalize("NFD", token) if rng.randrange(2) else token
+        draft = rng.choice((
+            "Hay otras palabras en el borrador.",
+            f"Solo consta el identificador pre{token}post.",
+            f"Solo consta la forma {token.upper()}s.",
+        ))
+        utterance = rng.choice((
+            f"Cambia «{heard}» por «té».",
+            f"Cambia la palabra {heard} por té.",
+            f"Pon en mayúsculas «{heard}».",
+        ))
+        response = client.post("/api/dictation/understand", json={
+            "version": VERSION, "text": utterance, "context": {"draft": draft, "edit_mode": "auto"},
+        })
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["raw_transcript"] == utterance
+        assert result["text_clean"] == normalize("NFC", utterance)
+        assert result["edits"] == []
+        assert result["warnings"] == []
