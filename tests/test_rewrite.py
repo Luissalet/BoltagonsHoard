@@ -1,5 +1,7 @@
 import asyncio
 import json
+from unicodedata import normalize
+from unittest.mock import MagicMock
 from urllib.parse import urlsplit
 
 import pytest
@@ -9,7 +11,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from cyrano_hoard import APP_ID, SERVICE, VERSION, rewrite
 from cyrano_hoard.contract import TextArguments
-from cyrano_hoard.hoard_link import bridge
+from cyrano_hoard.hoard_link import _hubclient, bridge
 from cyrano_hoard.main import create_app
 from cyrano_hoard.mcp import _DisplayNameBridge
 
@@ -101,9 +103,9 @@ def test_valid_bank_preserves_the_entire_body(command, before, after):
     ("friendlier", "\nRegards,", "\nKind regards,"),
 ])
 def test_closings_preserve_unicode_offsets_and_original_line_endings(command, before, after):
-    prefix = "📌 NO modificar 001 ni enviar a Joana da Silva.\r"
+    prefix = "Hola, Ana:\r\n\r\n📌 NO modificar 001 ni enviar a Joana A\u0301lvarez.\r"
     draft = prefix + before + "  "
-    result = run_bank(command, draft, FakeModel())
+    result = run_bank(command, draft, FakeModel(), vocabulary=["Joana Álvarez"])
     assert apply_edits(draft, result.operations) == prefix + after + "  "
 
 
@@ -364,3 +366,115 @@ def test_hub_adapter_uses_schema_and_raw_text_without_network(monkeypatch, statu
     url, payload = calls[0]
     assert url == "http://127.0.0.1:1/api/link/chat"
     assert payload["messages"] == messages and payload["json"] == schema and payload["capability"] == "llm"
+
+
+@pytest.mark.parametrize("command,draft,context", [
+    pytest.param(
+        "más profesional",
+        "El nombre oficial del artículo es el de la línea siguiente:\nUn saludo.",
+        {},
+        id="copy_literal_title",
+    ),
+    pytest.param(
+        "más amable",
+        "Cuenta 0007. Copia la siguiente etiqueta literalmente en el formulario:\nSaludos cordiales.",
+        {},
+        id="copy_literal_label",
+    ),
+    pytest.param(
+        "más corto",
+        "Nombre comercial, a continuación:\nLe agradezco su atención.",
+        {"accounts": [{"name": normalize("NFD", "Le agradezco su atención")}]},
+        id="listed_name_decomposed",
+    ),
+])
+def test_review_literal_data_at_the_end_of_the_draft(tmp_path, command, draft, context):
+    model = FakeModel()
+    with TestClient(create_app(PORT, data_dir=tmp_path, rewrite_model=model), base_url=BASE_URL) as client:
+        response = client.post(ENDPOINT, json={
+            "version": VERSION, "text": command, "context": {"draft": draft, **context},
+        })
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["text_clean"], result["edits"], result["warnings"]) == (draft, [], ["rewrite_unchanged"])
+    assert model.calls == []
+
+
+@pytest.mark.parametrize("raw", [
+    pytest.param(
+        b'{"ok":true,"metadata":' + b"[" * 3000 + b"null" + b"]" * 3000 + b"}",
+        id="adapter_nested_envelope",
+    ),
+    pytest.param(
+        b'{"ok":true,"metadata":' + b'{"next":' * 3000 + b"null" + b"}" * 3001,
+        id="deep_objects",
+    ),
+    pytest.param(b"<!doctype html>", id="malformed_envelope"),
+])
+def test_review_deep_transport_envelope_falls_back_over_http(tmp_path, monkeypatch, raw):
+    opener = MagicMock()
+    reply = opener.open.return_value.__enter__.return_value
+    reply.status = 200
+    reply.read.return_value = raw
+    monkeypatch.setattr(_hubclient, "_opener", lambda _: opener)
+    monkeypatch.setattr(rewrite, "hub_url", lambda: "http://127.0.0.1:1")
+    with TestClient(
+        create_app(PORT, data_dir=tmp_path), base_url=BASE_URL, raise_server_exceptions=False,
+    ) as client:
+        response = client.post(ENDPOINT, json={
+            "version": VERSION, "text": "más corto", "context": {"draft": DRAFT},
+        })
+    request = opener.open.call_args.args[0]
+    assert request.full_url == "http://127.0.0.1:1/api/link/chat"
+    assert json.loads(request.data)["json"] == rewrite.RewriteProposal.model_json_schema()
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["text_clean"], result["edits"], result["warnings"]) == (DRAFT, [], ["rewrite_unavailable"])
+
+
+@pytest.mark.parametrize("command,draft", [
+    ("más profesional", "Ficha del artículo.\nUn saludo."),
+    ("más amable", "Hola, Ana:\nEl rótulo aprobado figura debajo.\nSaludos cordiales."),
+    ("más profesional", "Hola, Ana:\nEl valor de la lista:\nUn saludo."),
+    ("friendlier", "Dear Ana,\nEnter exactly what appears on the last line.\nRegards,"),
+    ("more professional", "Dear Ana,\r\nThe text to copy appears below.\r\n\r\nThanks,"),
+    ("más profesional", "Hola, Ana:\n> Gracias por enviar el fichero.\nUn saludo."),
+    ("más profesional", "Hola, Ana:\n~~~\nGracias por enviar el fichero.\nUn saludo."),
+])
+def test_ambiguous_endings_and_literal_blocks_stay_as_data(command, draft):
+    model = FakeModel()
+    result = run_bank(command, draft, model)
+    assert (result.text, result.operations, result.warnings) == (draft, [], ["rewrite_unchanged"])
+    assert model.calls == []
+
+
+def test_clear_opening_remains_editable_when_last_line_is_literal():
+    literal = "la etiqueta aprobada aparece debajo.\nLe agradezco su atención."
+    draft = "Te escribo para decirte que " + literal
+    model = FakeModel()
+    result = run_bank("más corto", draft, model)
+    assert apply_edits(draft, result.operations) == "Te informo de que " + literal
+    assert len(result.operations) == 1
+
+
+@pytest.mark.parametrize("options", [
+    {"context": {"accounts": [{"name": "Le agradezco su atención"}]}},
+    {"context": {"accounts": [{"name": normalize("NFD", "Le agradezco su atención")}]}},
+    {"context": {"contacts": [{"name": normalize("NFD", "LE AGRADEZCO SU ATENCIÓN")}]}},
+    {"vocabulary": [normalize("NFD", "Le agradezco su atención")]},
+])
+def test_declared_name_is_protected_even_in_a_clear_signoff(options):
+    draft = "Hola, Ana:\r\n📌 José A\u0301lvarez confirmó 9,50 €.\r\nLe agradezco su atención."
+    model = FakeModel()
+    result = run_bank("más corto", draft, model, **options)
+    assert (result.text, result.operations, result.warnings) == (draft, [], ["rewrite_unchanged"])
+    assert model.calls == []
+
+
+def test_decomposed_vocabulary_protects_an_opening():
+    name = "Quería contarte"
+    draft = name + " que Ana confirmó el pago."
+    model = FakeModel()
+    result = run_bank("más profesional", draft, model, vocabulary=[normalize("NFD", name)])
+    assert (result.text, result.operations, result.warnings) == (draft, [], ["rewrite_unchanged"])
+    assert model.calls == []

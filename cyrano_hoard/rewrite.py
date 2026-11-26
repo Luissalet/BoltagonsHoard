@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Protocol
+from unicodedata import normalize
 
 from pydantic import Field
 
@@ -107,6 +108,19 @@ _CLOSINGS = {
     "friendlier": (("\nSaludos cordiales.", "\nUn saludo."), ("\nRegards,", "\nKind regards,")),
 }
 
+_CORRESPONDENCE_OPENINGS = tuple(
+    fold(phrase) for pairs in _OPENINGS.values() for pair in pairs for phrase in pair
+)
+_GREETING = re.compile(
+    r"^(?:hola|buenos dias|buenas tardes|buenas noches|estimad[oa]s?|dear|hello|hi)\b[^\r\n]*[,:!][ \t]*\r?\n"
+)
+_LITERAL_CONTEXT = re.compile(
+    r"\b(?:nombre|denominacion|titulo|subtitulo|etiqueta|rotulo|encabezado|cita|literal(?:mente)?|"
+    r"copi\w*|transcri\w*|(?:texto|valor) exacto|linea siguiente|siguiente linea|ultima linea|a continuacion|"
+    r"name|title|heading|label|quote|quoted|literal(?:ly)?|copy|transcribe|verbatim|(?:next|following|last) line)\b"
+    r"|^[ \t]*(?:>|\x60{3}|~{3})",
+    re.MULTILINE,
+)
 _HESITATION = re.compile(r"(?:(?:eh|mmm),[ \t]+)+")
 _SYSTEM = (
     "Choose edits for the requested tone from allowed_edits. Copy every field of each chosen edit exactly. "
@@ -128,8 +142,12 @@ def _given_names(options: DictationOptions) -> set[str]:
 
 
 def _preserves_names(before: str, after: str, names: set[str]) -> bool:
+    if not names:
+        return True
+    # Canonicalize only the comparison. The draft and patch offsets stay raw.
+    before, after = normalize("NFC", before), normalize("NFC", after)
     for name in names:
-        pattern = re.compile(re.escape(name), re.IGNORECASE)
+        pattern = re.compile(re.escape(normalize("NFC", name)), re.IGNORECASE)
         if pattern.findall(before) != pattern.findall(after):
             return False
     return True
@@ -147,7 +165,17 @@ def _rules_only(draft: str, names: set[str]) -> tuple[str, int]:
     return clean, start
 
 
-def _allowed_edits(draft: str, clean: str, start: int, style: str) -> list[RewriteEdit]:
+def _closing_context(body: str) -> bool:
+    """Require visible correspondence and a completed body before a sign-off."""
+    body = fold(body.rstrip())
+    return (
+        body.endswith((".", "!", "?"))
+        and (body.startswith(_CORRESPONDENCE_OPENINGS) or _GREETING.match(body) is not None)
+        and _LITERAL_CONTEXT.search(body) is None
+    )
+
+
+def _allowed_edits(clean: str, start: int, style: str) -> list[RewriteEdit]:
     allowed = []
     for quote, replacement in _OPENINGS[style]:
         if clean[:1].islower():
@@ -157,7 +185,7 @@ def _allowed_edits(draft: str, clean: str, start: int, style: str) -> list[Rewri
             allowed.append(RewriteEdit(start=start, end=start + len(quote), quote=quote, text=replacement))
     end = start + len(clean)
     for quote, replacement in _CLOSINGS[style]:
-        if clean.endswith(quote) and clean[:-len(quote)].strip():
+        if clean.endswith(quote) and _closing_context(clean[:-len(quote)]):
             allowed.append(RewriteEdit(start=end - len(quote), end=end, quote=quote, text=replacement))
     return allowed
 
@@ -199,7 +227,7 @@ def rewrite_turn(text: str, options: DictationOptions, model: RewriteModel) -> R
     clean, start = _rules_only(draft, names)
     fallback = RulesResult(text=clean, warnings=["rewrite_unchanged"])
     allowed = [
-        edit for edit in _allowed_edits(draft, clean, start, style)
+        edit for edit in _allowed_edits(clean, start, style)
         if _preserves_names(draft, draft[:edit.start] + edit.text + draft[edit.end:], names)
     ]
     if not allowed:
@@ -213,7 +241,7 @@ def rewrite_turn(text: str, options: DictationOptions, model: RewriteModel) -> R
     ]
     try:
         response = model.propose(messages, RewriteProposal.model_json_schema())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         response = None
     if response is None:
         return RulesResult(text=clean, warnings=["rewrite_unavailable"])
