@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cyrano dictation v0 result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "text",
+    "operations",
+    "fields",
+    "missing",
+    "confidence",
+    "timings_ms",
+    "warnings"
+  ],
+  "properties": {
+    "version": {
+      "const": "cyrano.dictation/v0"
+    },
+    "text": {
+      "type": "string"
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "op",
+          "start",
+          "end",
+          "text"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "replace"
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "fields": {
+      "type": "object"
+    },
+    "missing": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string"
+      }
+    },
+    "confidence": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "timings_ms": {
+      "type": "object",
+      "required": [
+        "transcription",
+        "rules",
+        "total"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "transcription": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "rules": {
+          "type": "number",
+          "minimum": 0
+        },
+        "total": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
