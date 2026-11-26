@@ -10,6 +10,8 @@ from .quantities import AMOUNT, CURRENCY_UNIT, EURO_UNIT, NUMBER_WORDS, cents_va
 
 
 _QUOTED = re.compile(r'(«[^»]*»|“[^”]*”|"[^"\n]*"|\x60[^\x60\n]*\x60)')
+_UPPERCASE_WORD = re.compile(rf"{_QUOTED.pattern}|(?P<word>(?<![\w'’-])[^\W\d_]{{2,}}(?![\w'’-]))")
+_ACRONYMS = frozenset("AEAT BCE BIC CIF DNI ES EUR IBAN ID IRPF ISO IVA NIE NIF PIN SEPA SMS SWIFT TPV UE USD".split())
 _FILLER = r"(?<!\w)(?:e+h+|e+m+|u+m+|m{2,}|h+m+)(?!\w)(?:\s*[,;:]\s*|\s+)?"
 _REPAIR_START = r"(?:\s*[,.;:…]+\s*|\s+)"
 _REPAIR_END = r"[\s,;:.…]+"
@@ -127,10 +129,19 @@ def _clean_part(part: str) -> str:
     return part
 
 
+def _normalize_uppercase(match: re.Match) -> str:
+    word = match["word"]
+    if not word or not word.isupper() or word in _ACRONYMS:
+        return match[0]
+    before = match.string[:match.start()].rstrip(" \t\r¡¿")
+    return word.capitalize() if not before or before.endswith((".", "!", "?", "…", "\n")) else word.lower()
+
+
 def clean_text(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     parts = _QUOTED.split(text)
-    return "".join(part if index % 2 else _clean_part(part) for index, part in enumerate(parts)).strip(" \r\n,;")
+    cleaned = "".join(part if index % 2 else _clean_part(part) for index, part in enumerate(parts)).strip(" \r\n,;")
+    return _UPPERCASE_WORD.sub(_normalize_uppercase, cleaned)
 
 
 def mask_quotes(text: str, *, fill: str = " ") -> str:
@@ -155,12 +166,16 @@ def strip_repair_prefix(text: str) -> str:
     return text[marker.end():] if marker else text
 
 
+def amount_repair_tail(text: str) -> str | None:
+    phrase = text.lstrip(" \t¡¿")
+    marker = _AMOUNT_REPAIR_PREFIX.match(fold(phrase))
+    return phrase[marker.end():] if marker else None
+
+
 def strip_amount_repair_prefix(text: str) -> str:
-    marker = _AMOUNT_REPAIR_PREFIX.match(fold(text))
-    if marker:
-        replacement = text[marker.end():]
-        if cents_value(replacement.rstrip(" \t.,;:!?…")) is not None:
-            return replacement
+    replacement = amount_repair_tail(text)
+    if replacement and cents_value(replacement.rstrip(" \t.,;:!?…")) is not None:
+        return replacement
     return text
 
 

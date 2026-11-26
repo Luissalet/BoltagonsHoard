@@ -7,7 +7,7 @@ from functools import lru_cache
 import re
 
 from ..hoard_link.idcheck import iban_ok
-from .quantities import NUMBER, fold, number_value, word_integer
+from .quantities import NUMBER, NUMBER_WORDS, fold, number_value, word_integer
 
 
 _MONTHS = dict(zip(
@@ -79,6 +79,18 @@ _LETTERS = {
     "te": "T", "u": "U", "uve": "V", "equis": "X", "ye": "Y", "zeta": "Z",
 }
 _LETTERS.update({chr(code).lower(): chr(code) for code in range(ord("A"), ord("Z") + 1)})
+_IBAN_CUE = re.compile(
+    r"^(?:(?:a|al)\s+)?"
+    r"(?:(?:(?:la|esta|esa|una)\s+)?cuenta(?:\s+(?:con\s+(?:el\s+)?)?iban)?|(?:(?:el|un)\s+)?iban)"
+    r"\b[\s:,-]*"
+)
+
+
+def iban_body(text: str) -> str:
+    """Return the original phrase after an optional leading account label."""
+    text = text.strip()
+    cue = _IBAN_CUE.match(fold(text))
+    return text[cue.end():] if cue else text
 
 
 def _iban_letters(prefix: str) -> tuple[str, str] | None:
@@ -91,6 +103,15 @@ def _iban_letters(prefix: str) -> tuple[str, str] | None:
     if first in _LETTERS and second in _LETTERS:
         return _LETTERS[first] + _LETTERS[second], rest
     return None
+
+
+def starts_iban(text: str) -> bool:
+    """Recognize a country prefix followed by a spoken or typed number."""
+    parts = _iban_letters(fold(text))
+    if parts is None:
+        return False
+    number = (parts[1].lstrip(" ,;-").split(maxsplit=1) or [""])[0].rstrip(",;")
+    return bool(number) and (number[0].isdigit() or number in NUMBER_WORDS)
 
 
 def _spoken_groups(words: list[str]) -> str | None:
@@ -147,7 +168,7 @@ def valid_iban(candidate: str) -> bool:
 
 
 def iban_candidate(text: str) -> str | None:
-    normalized = re.sub(r"^(?:(?:al?|el|la)\s+)?(?:cuenta\s+)?iban\b[\s:,-]*", "", fold(text).strip())
+    normalized = fold(iban_body(text))
     normalized = re.sub(r"[\s.\-]+", " ", normalized).strip()
     if not (parts := _iban_letters(normalized)):
         return None

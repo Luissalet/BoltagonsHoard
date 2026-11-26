@@ -10,15 +10,17 @@ from typing import Any
 
 from ..contract import checked_fields
 from .clean import (
-    cancelled, clean_text, has_amount_correction, is_edit_command, negated_request, strip_amount_repair_prefix,
+    amount_repair_tail, cancelled, clean_text, has_amount_correction, is_edit_command, negated_request,
+    strip_amount_repair_prefix,
     strip_repair_prefix,
 )
 from .fields import Field, Match, extract, split_turn
-from .quantities import CURRENCY_UNIT, fold
+from .quantities import AMOUNT, CURRENCY_UNIT, cents_value, fold
 
 
 _FIELD_ROLES = {"amount", "destination", "concept", "source"}
 _NUMERIC_KINDS = {"amount", "integer", "number"}
+_SPOKEN_AMOUNT = re.compile(AMOUNT)
 _WORD = re.compile(r"[^\W_]+(?:[\u0300-\u036f]+[^\W_]*)*")
 
 
@@ -47,6 +49,21 @@ def _literal_quote(raw: str, phrase: str) -> str:
 
 def _candidate(raw: str, match: Match) -> dict[str, Any]:
     return {"value": match.value, "quote": _literal_quote(raw, match.quote), "confidence": match.confidence}
+
+
+def _spoken_amount_repair(text: str) -> tuple[str, str, int | None] | None:
+    tail = amount_repair_tail(text)
+    if tail is None:
+        return None
+    quote = tail.rstrip(" \t.,;:!?…")
+    amount = cents_value(quote)
+    if amount is None:
+        number_phrase = fold(quote).removesuffix(" y pico")
+        if not _SPOKEN_AMOUNT.fullmatch(number_phrase) and not all(
+            _SPOKEN_AMOUNT.fullmatch(part) for part in re.split(r"\s+[oy]\s+", number_phrase)
+        ):
+            return None
+    return tail, quote, amount
 
 
 def _analyze(
@@ -85,6 +102,22 @@ def _analyze(
 
     requested_spec = next((spec for spec in specs if spec.name == requested), None)
     requested_role = requested_spec.role if requested_spec else requested
+    if repair := _spoken_amount_repair(cleaned):
+        tail, quote, amount = repair
+        draft = context.get("draft")
+        prior_amount = isinstance(draft, dict) and type(draft.get("amount_cents")) is int
+        if prior_amount and any(spec.name == "amount_cents" and spec.kind == "amount" for spec in specs):
+            output["text_clean"] = tail
+            if amount is not None and checked_fields({"amount_cents": amount}, schema):
+                output["fields"]["amount_cents"] = _candidate(text, Match(amount, quote))
+            else:
+                output["ambiguous"].append({"field": "amount_cents", "candidates": []})
+                output["warnings"].append("ambiguous_amount")
+            return output
+        if requested_role == "concept":
+            output["text_clean"] = tail
+            return output
+
     if requested_role == "amount" or (requested_spec and requested_spec.kind == "amount"):
         cleaned = strip_amount_repair_prefix(cleaned)
     else:

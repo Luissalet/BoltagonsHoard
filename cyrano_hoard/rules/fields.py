@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from difflib import SequenceMatcher
+from itertools import islice
 import re
 from typing import Any
 
 from .clean import has_amount_correction, mask_quotes, strip_amount_repair_prefix, unquote
-from .identifiers import date_mentions, date_value, iban_candidate, valid_iban
+from .identifiers import date_mentions, date_value, iban_body, iban_candidate, starts_iban, valid_iban
 from .quantities import AMOUNT, CURRENCY_UNIT, EURO_UNIT, NUMBER, cents_value, fold, number_value
 
 
@@ -45,6 +46,7 @@ _AMOUNT_UNIT = re.compile(rf"{CURRENCY_UNIT}|\b(?:con|coma|punto)\b")
 _EURO_WITH_SUFFIX = re.compile(rf"{EURO_UNIT}\s+\w")
 _AMOUNT_PENDING = re.compile(r"\s+(?:con|y)[\s.…]*$")
 _LITERAL_IBAN = re.compile(r"[a-z]{2}(?:\d{2}|\s+\d{2})(?=[a-z0-9 ,.-])")
+_TRANSFER_PREFIX = re.compile(r"^(?:transfiere|envia|manda|haz\s+una\s+transferencia)(?:\s+de)?\s+")
 _NEGATIVE_OR_CONTROL = re.compile(r"(?:no|si|vale|de acuerdo|confirmo|correcto|adelante|cancela|cancelar)$")
 _BOOL = {"si": True, "vale": True, "de acuerdo": True, "verdadero": True, "no": False, "falso": False}
 
@@ -137,12 +139,76 @@ def split_turn(text: str, specs: list[Field], requested: str) -> list[tuple[str,
     value = _trim(text[start:])
     if value:
         clauses.append((role or ("concept_reply" if requested == "concept" and not clauses else ""), value))
-    return clauses
+    return _separate_ibans(clauses, specs)
 
 
 def _is_iban(text: str) -> bool:
-    normal = fold(text)
-    return bool(re.search(r"\biban\b", normal) or _LITERAL_IBAN.match(normal))
+    body = iban_body(text)
+    return bool(
+        re.search(r"\biban\b", fold(text)) or _LITERAL_IBAN.match(fold(body))
+        or (body != text and starts_iban(body))
+    )
+
+
+def _transfer_amount(text: str) -> str | None:
+    phrase = _trim(text)
+    command = _TRANSFER_PREFIX.match(fold(phrase))
+    if command:
+        phrase = phrase[command.end():]
+    return phrase if cents_value(phrase) is not None else None
+
+
+def _validated_iban(text: str) -> bool:
+    return bool((candidate := iban_candidate(text)) and valid_iban(candidate))
+
+
+def _iban_and_amount(text: str) -> tuple[str, str, str] | None:
+    """Find a complete IBAN with optional literal amount text on either side."""
+    body = iban_body(text)
+    iban_first = starts_iban(body)
+    if iban_first and _validated_iban(body):
+        return "", body, ""
+
+    # Keep split points between tokens. A spoken IBAN of up to 34 characters
+    # fits in 80 tokens even with two-word letter names.
+    phrase = body if iban_first else text
+    splits = []
+    for boundary in islice(re.finditer(r"\s+", phrase), 80):
+        left = _trim(phrase[:boundary.start()])
+        right = _trim(phrase[boundary.end():])
+        if iban_first:
+            if _AMOUNT_UNIT.search(fold(right)) and cents_value(right) is not None and _validated_iban(left):
+                splits.append(("", left, right))
+        elif (amount := _transfer_amount(left)) is not None:
+            address = iban_body(right)
+            if starts_iban(address) and _validated_iban(address):
+                splits.append((amount, address, ""))
+        if len(splits) > 1:
+            return None
+    return splits[0] if splits else None
+
+
+def _separate_ibans(clauses: list[tuple[str, str]], specs: list[Field]) -> list[tuple[str, str]]:
+    iban_fields = {field.name for field in specs if field.kind == "iban"}
+    if not iban_fields:
+        return clauses
+
+    result = []
+    for role, value in clauses:
+        parts = _iban_and_amount(value) if role in {"", "destination", "iban"} | iban_fields else None
+        if parts is None:
+            result.append((role, value))
+            continue
+
+        before, iban, after = parts
+        if before:
+            result.append(("amount", before))
+        elif result and result[-1][0] == "" and (amount := _transfer_amount(result[-1][1])) is not None:
+            result[-1] = ("amount", amount)
+        result.append((role if role in iban_fields else "iban", iban))
+        if after:
+            result.append(("amount", after))
+    return result
 
 
 def _currency_mentions(text: str) -> tuple[int | None, list[Match], bool]:

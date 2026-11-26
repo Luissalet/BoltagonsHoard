@@ -18,6 +18,9 @@ ACCOUNTS = [
 ]
 IBAN_GROUPS = "ES6400001234560012003456"
 IBAN_DIGITS = "ES2500110022003300440055"
+BANK_CHECK_IBAN = "ES8924710310170007312046"
+GROUPED_SAMPLE = "ES91 2100 0418 4502 0005 1332"
+SPOKEN_DIGITS = "e ese dos cinco cero cero uno uno cero cero dos dos cero cero tres tres cero cero cuatro cuatro cero cero cinco cinco"
 BANK = {
     "type": "object",
     "properties": {
@@ -32,12 +35,32 @@ BANK = {
 }
 
 
+# Mirrors the browser wire descriptor for a transfer that is awaiting a concept.
+PAGE_ACCOUNTS = [{"id": "daily", "name": "Cuenta diaria"}]
+PAGE_CONTACTS = [{"id": "lucia", "name": "Lucía Ferrer"}]
+PAGE_DRAFT = {"source_account_id": "daily", "amount_cents": 8000, "destination_contact_id": "lucia"}
+PAGE_CONTEXT = {"contacts": PAGE_CONTACTS, "accounts": PAGE_ACCOUNTS, "draft": PAGE_DRAFT}
+PAGE_VOCABULARY = [row["name"] for row in PAGE_ACCOUNTS + PAGE_CONTACTS]
+PAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "source_account_id": {"type": "string", "format": "account", "enum": ["daily"]},
+        "destination_contact_id": {"type": "string", "format": "contact", "enum": ["lucia"]},
+        "destination_iban": {"type": "string", "format": "iban"},
+        "amount_cents": {"type": "integer", "format": "amount_cents", "minimum": 1, "maximum": 9007199254740991},
+        "concept": {"type": "string", "minLength": 1, "maxLength": 140},
+    },
+    "required": ["source_account_id", "amount_cents", "concept"],
+}
+
+
 def _schema(name, prop):
     return {"type": "object", "properties": {name: prop}, "required": [name]}
 
 
 SCHEMAS = {
     "bank": BANK,
+    "bank_page": PAGE_SCHEMA,
     "count": _schema("items", {"type": "integer", "minimum": 0, "maximum": 2000, "aliases": ["unidades"]}),
     "number": _schema("weight", {"type": "number", "aliases": ["peso"]}),
     "date": _schema("due", {"type": "string", "format": "date", "aliases": ["fecha"]}),
@@ -85,6 +108,46 @@ CASES = [
     _case("meaningful_bueno", "fillers", "El resultado es bueno, pero no es definitivo"),
     _case("quoted_fillers", "fillers", "La frase era «eh, no, espera»"),
     _case("free_typed_no", "fillers", "No, quiero seguir con el presupuesto"),
+    _case("uppercase_concept", "capitalization", "con el concepto CENA",
+          profile="bank", clean="con el concepto cena", fields={"concept": "cena"},
+          evidence={"concept": "CENA"}),
+    _case("uppercase_concept_reply", "capitalization", "CENA", profile="bank", field="concept",
+          clean="Cena", fields={"concept": "Cena"}, evidence={"concept": "CENA"}),
+    _case("uppercase_currency", "capitalization", "35 EUROS", profile="bank", clean="35 euros",
+          fields={"amount_cents": 3500}, evidence={"amount_cents": "35 EUROS"}),
+    _case("uppercase_sentence_start", "capitalization", "REVISAR saldo. ¿MAÑANA hay movimientos?",
+          clean="Revisar saldo. ¿Mañana hay movimientos?"),
+    _case("uppercase_acronyms", "capitalization", "Revisa IBAN SEPA BIC DNI NIF IVA ES"),
+    _case("uppercase_literal_quote", "capitalization", "concepto «CENA»", profile="bank",
+          fields={"concept": "CENA"}, evidence={"concept": "«CENA»"}),
+    _case("page_draft_amount_correction", "draft_amount_repair", "No, mejor cincuenta.",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, vocabulary=PAGE_VOCABULARY,
+          clean="cincuenta.", fields={"amount_cents": 5000}, evidence={"amount_cents": "cincuenta"}),
+    _case("draft_correction_while_awaiting_recipient", "draft_amount_repair", "Perdón, quería decir sesenta.",
+          profile="bank_page", field="destination_contact_id", context=PAGE_CONTEXT, clean="sesenta.",
+          fields={"amount_cents": 6000}, evidence={"amount_cents": "sesenta"}),
+    _case("draft_correction_while_awaiting_source", "draft_amount_repair", "Espera, que no, cincuenta con veinte",
+          profile="bank_page", field="source_account_id", context=PAGE_CONTEXT, clean="cincuenta con veinte",
+          fields={"amount_cents": 5020}, evidence={"amount_cents": "cincuenta con veinte"}),
+    _case("draft_ambiguous_amount_correction", "draft_amount_repair", "Digo, cincuenta o sesenta",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, clean="cincuenta o sesenta",
+          ambiguous=[{"field": "amount_cents", "candidates": []}], warning="ambiguous_amount"),
+    _case("draft_two_amounts_after_correction", "draft_amount_repair", "Digo, diez euros y cinco euros",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, clean="diez euros y cinco euros",
+          ambiguous=[{"field": "amount_cents", "candidates": []}], warning="ambiguous_amount"),
+    _case("draft_approximate_amount_correction", "draft_amount_repair", "No, mejor dos euros y pico",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, clean="dos euros y pico",
+          ambiguous=[{"field": "amount_cents", "candidates": []}], warning="ambiguous_amount"),
+    _case("draft_invalid_amount_correction", "draft_amount_repair", "No, mejor cero euros",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, clean="cero euros",
+          ambiguous=[{"field": "amount_cents", "candidates": []}], warning="ambiguous_amount"),
+    _case("bare_correction_is_not_concept", "draft_amount_repair", "Perdón, cincuenta",
+          profile="bank", field="concept", clean="cincuenta"),
+    _case("explicit_concept_correction", "draft_amount_repair", "No, concepto comida",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT,
+          fields={"concept": "comida"}, evidence={"concept": "comida"}),
+    _case("plain_concept_with_amount", "draft_amount_repair", "tres cenas",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, fields={"concept": "tres cenas"}),
     _case("spoken_newline", "punctuation", "Lista nueva línea Pan nueva línea Leche", clean="Lista\nPan\nLeche"),
     _case("spoken_paragraph", "punctuation", "Hola punto y aparte Gracias punto final", clean="Hola.\n\nGracias."),
     _case("literal_formatting", "punctuation", "La expresión nueva línea tiene dos palabras"),
@@ -221,6 +284,49 @@ CASES = [
     _case("iban_short", "iban", "IBAN ES64 0000", profile="bank", warning="invalid_iban"),
     _case("iban_trailing_group", "iban", "IBAN ES64 0000 1234 5600 1200 3456 99", profile="bank",
           warning="invalid_iban"),
+    _case("transfer_iban_grouped_then_amount", "iban_and_amount",
+          f"transfiere a {GROUPED_SAMPLE} mil doscientos con cincuenta", profile="bank",
+          fields={"destination_iban": "ES9121000418450200051332", "amount_cents": 120050},
+          evidence={"destination_iban": GROUPED_SAMPLE, "amount_cents": "mil doscientos con cincuenta"}),
+    _case("transfer_spoken_groups_then_amount", "iban_and_amount",
+          "A esta cuenta ES sesenta y cuatro, cero cero cero cero, mil doscientos treinta y cuatro, "
+          "cinco mil seiscientos, mil doscientos, tres mil cuatrocientos cincuenta y seis, veinte euros",
+          profile="bank", fields={"destination_iban": IBAN_GROUPS, "amount_cents": 2000}),
+    _case("transfer_iban_digits_then_amount", "iban_and_amount", f"a esta cuenta {SPOKEN_DIGITS} veinte euros",
+          profile="bank", fields={"destination_iban": IBAN_DIGITS, "amount_cents": 2000},
+          evidence={"destination_iban": SPOKEN_DIGITS, "amount_cents": "veinte euros"}),
+    _case("transfer_amount_then_spoken_iban", "iban_and_amount",
+          f"Transfiere mil doscientos a esta cuenta {SPOKEN_DIGITS}", profile="bank",
+          fields={"destination_iban": IBAN_DIGITS, "amount_cents": 120000}),
+    _case("transfer_amount_then_grouped_iban", "iban_and_amount", f"Transfiere veinte euros a {GROUPED_SAMPLE}",
+          profile="bank", fields={"destination_iban": "ES9121000418450200051332", "amount_cents": 2000}),
+    _case("transfer_digits_before_iban_without_label", "iban_and_amount",
+          f"Transfiere 50.000 euros {GROUPED_SAMPLE}", profile="bank",
+          fields={"destination_iban": "ES9121000418450200051332", "amount_cents": 5000000},
+          evidence={"destination_iban": GROUPED_SAMPLE, "amount_cents": "50.000 euros"}),
+    _case("transfer_grouped_iban_before_digit_amount", "iban_and_amount",
+          f"Transfiere a {GROUPED_SAMPLE} 50.000 euros", profile="bank",
+          fields={"destination_iban": "ES9121000418450200051332", "amount_cents": 5000000}),
+    _case("review_iban_to_savings_in_full_transfer", "iban_and_amount",
+          "A la cuenta con IBAN ES89 2471 0310 1700 0731 2046 por quince euros, concepto traspaso desde la cuenta diaria",
+          profile="bank", fields={"destination_iban": BANK_CHECK_IBAN, "amount_cents": 1500,
+                                  "concept": "traspaso", "source_account_id": "daily"},
+          evidence={"destination_iban": "ES89 2471 0310 1700 0731 2046", "amount_cents": "quince euros"}),
+    _case("compact_iban_with_account_cue", "iban_and_amount",
+          f"A esta cuenta {BANK_CHECK_IBAN} por quince euros", profile="bank",
+          fields={"destination_iban": BANK_CHECK_IBAN, "amount_cents": 1500}),
+    _case("iban_extra_group_before_amount", "iban_and_amount",
+          f"A esta cuenta {GROUPED_SAMPLE} 99 50 euros", profile="bank", warning="invalid_iban"),
+    _case("wrong_iban_with_explicit_amount", "iban_and_amount",
+          "A esta cuenta ES89 2471 0310 1700 0731 2047 por quince euros", profile="bank", warning="invalid_iban",
+          fields={"amount_cents": 1500}),
+    _case("real_transcript_grouped_amount_and_contact", "amounts",
+          "Transfiere 50.000 euros a Marta Ríos", profile="bank",
+          fields={"amount_cents": 5000000, "destination_contact_id": "marta"}),
+    _case("real_transcript_grouped_amount", "amounts", "Transfiere 3.000 euros", profile="bank",
+          fields={"amount_cents": 300000}),
+    _case("real_transcript_grouped_decimal_amount", "amounts", "1.200,50 euros", profile="bank",
+          fields={"amount_cents": 120050}),
     _case("contact_exact", "names", "a Lucía", profile="bank", fields={"destination_contact_id": "lucia"}),
     _case("contact_dotless", "names", "para Maria Ortega Ruiz", profile="bank",
           fields={"destination_contact_id": "maria-ortega"}, evidence={"destination_contact_id": "Maria Ortega Ruiz"}),
