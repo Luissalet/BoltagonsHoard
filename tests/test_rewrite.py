@@ -56,6 +56,11 @@ def run_bank(command, draft, model, **options):
     return rewrite.rewrite_turn(args.text, args, model)
 
 
+def signoff_span(draft, quote):
+    start = draft.rindex(quote)
+    return {"start": start, "end": start + len(quote), "quote": quote}
+
+
 def apply_edits(draft, edits):
     for edit in reversed(edits):
         draft = draft[:edit.start] + edit.text + draft[edit.end:]
@@ -105,14 +110,16 @@ def test_valid_bank_preserves_the_entire_body(command, before, after):
 def test_closings_preserve_unicode_offsets_and_original_line_endings(command, before, after):
     prefix = "Hola, Ana:\r\n\r\n📌 NO modificar 001 ni enviar a Joana A\u0301lvarez.\r"
     draft = prefix + before + "  "
-    result = run_bank(command, draft, FakeModel(), vocabulary=["Joana Álvarez"])
+    context = {"draft_signoff": signoff_span(draft, before.lstrip("\n"))}
+    result = run_bank(command, draft, FakeModel(), context=context, vocabulary=["Joana Álvarez"])
     assert apply_edits(draft, result.operations) == prefix + after + "  "
 
 
 def test_multiple_edits_are_a_single_validated_proposal():
     draft = "  eh, " + DRAFT + "\nLe agradezco su atención. "
     model = FakeModel(lambda request: proposal(list(reversed(request["allowed_edits"]))))
-    result = run_bank("más corto", draft, model)
+    context = {"draft_signoff": signoff_span(draft, "Le agradezco su atención.")}
+    result = run_bank("más corto", draft, model, context=context)
     assert len(result.operations) == 2
     assert apply_edits(draft, result.operations) == "  eh, " + SHORTENED + "\nGracias. "
 
@@ -188,7 +195,8 @@ def test_one_bad_patch_rejects_the_whole_proposal():
         return proposal([opening, {**closing, "text": "\nNo habrá devolución."}])
 
     draft = DRAFT + "\nLe agradezco su atención."
-    result = run_bank("más corto", draft, FakeModel(reply))
+    context = {"draft_signoff": signoff_span(draft, "Le agradezco su atención.")}
+    result = run_bank("más corto", draft, FakeModel(reply), context=context)
     assert (result.text, result.operations, result.warnings) == (draft, [], ["rewrite_rejected"])
 
 
@@ -331,12 +339,23 @@ def test_mcp_catalogue_and_agent_call_with_in_memory_transport(tmp_path, monkeyp
                     "text": "más corto", "context": {"draft": DRAFT},
                 })
                 assert not result.isError
+                signed_draft = "Dear Alex,\nI sent the draft.\nRegards,\nMorgan Lee"
+                span = signoff_span(signed_draft, "Regards,")
+                signed = await agent.call_tool("dictation_understand", {
+                    "text": "make it friendlier",
+                    "context": {"draft": signed_draft, "draft_signoff": span},
+                })
+                assert not signed.isError
+                edits = signed.structuredContent["edits"]
+                assert edits == [{
+                    "op": "replace", "start": span["start"], "end": span["end"], "text": "Kind regards,",
+                }]
                 return result.structuredContent
 
         body = asyncio.run(call())
     assert body["version"] == VERSION and body["text_clean"] == ""
     assert body["edits"] == [{"op": "replace", "start": 0, "end": DRAFT.index(BODY), "text": "Te informo de que "}]
-    assert len(model.calls) == 1
+    assert len(model.calls) == 2
 
 
 @pytest.mark.parametrize("status,answer,expected", [
@@ -466,7 +485,8 @@ def test_clear_opening_remains_editable_when_last_line_is_literal():
 def test_declared_name_is_protected_even_in_a_clear_signoff(options):
     draft = "Hola, Ana:\r\n📌 José A\u0301lvarez confirmó 9,50 €.\r\nLe agradezco su atención."
     model = FakeModel()
-    result = run_bank("más corto", draft, model, **options)
+    context = {**options.get("context", {}), "draft_signoff": signoff_span(draft, "Le agradezco su atención.")}
+    result = run_bank("más corto", draft, model, **{**options, "context": context})
     assert (result.text, result.operations, result.warnings) == (draft, [], ["rewrite_unchanged"])
     assert model.calls == []
 
@@ -478,3 +498,106 @@ def test_decomposed_vocabulary_protects_an_opening():
     result = run_bank("más profesional", draft, model, vocabulary=[normalize("NFD", name)])
     assert (result.text, result.operations, result.warnings) == (draft, [], ["rewrite_unchanged"])
     assert model.calls == []
+
+
+@pytest.mark.parametrize("command,draft,before,after", [
+    pytest.param(
+        "más profesional", "Hola, Ana:\nEl lema acordado figura debajo.\nUn saludo.",
+        "\nUn saludo.", "\nSaludos cordiales.", id="motto_named_by_position_after_greeting",
+    ),
+    pytest.param(
+        "make it friendlier", "Dear Alex,\nThe customer signature appears below.\nRegards,",
+        "\nRegards,", "\nKind regards,", id="english_signature_reproduced_after_greeting",
+    ),
+    pytest.param(
+        "más amable", "Hola, Sara:\nTeclea tal cual lo que viene ahora.\nSaludos cordiales.",
+        "\nSaludos cordiales.", "\nUn saludo.", id="exact_form_value_without_magic_words",
+    ),
+])
+def test_r3_review_ambiguous_final_line_never_authorizes_a_patch(tmp_path, command, draft, before, after):
+    def return_reviewed_patch(request):
+        edit = {"start": len(draft) - len(before), "end": len(draft), "quote": before, "text": after}
+        assert request["allowed_edits"] == [edit]
+        return proposal([edit])
+
+    model = FakeModel(return_reviewed_patch)
+    with TestClient(create_app(PORT, data_dir=tmp_path, rewrite_model=model), base_url=BASE_URL) as client:
+        response = client.post(ENDPOINT, json={
+            "version": VERSION, "text": command, "context": {"draft": draft},
+        })
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["text_clean"], result["edits"], result["warnings"]) == (draft, [], ["rewrite_unchanged"])
+    assert model.calls == []
+
+
+@pytest.mark.parametrize("command,draft", [
+    ("más profesional", "Hola, Ana:\nEste será el encabezado oficial.\nUn saludo."),
+    ("más amable", "Hola, Sara:\nDeja en la pegatina lo que aparece aquí.\nSaludos cordiales."),
+    ("más profesional", "Hola, Ana:\nHola, Sara:\nUn saludo.\nUn saludo."),
+    ("friendlier", "Dear Alex,\r\nPlease use this on the badge.\r\nRegards,\r\nJordan"),
+])
+def test_r3_unmarked_lines_stay_unchanged_even_with_greetings_or_a_name(command, draft):
+    model = FakeModel()
+    result = run_bank(command, draft, model)
+    assert (result.text, result.operations, result.warnings) == (draft, [], ["rewrite_unchanged"])
+    assert model.calls == []
+
+
+@pytest.mark.parametrize("command,body,quote,replacement,signature", [
+    pytest.param(
+        "más profesional",
+        "Hola, Ana:\r\nHola, Bruno:\r\nUn saludo,\r\n📎 I\u0301ñigo confirmó 003,25 € a ES91  2100.\r\n\r\n",
+        "Un saludo,", "Saludos cordiales,", "\r\nLuci\u0301a Ramos\r\n",
+        id="spanish_signature_with_repeated_greetings",
+    ),
+    pytest.param(
+        "make it friendlier",
+        "Dear Alex,\nRegards,\nI have attached the file.\n\n",
+        "Regards,", "Kind regards,", "\nJordan Reed",
+        id="english_signature",
+    ),
+])
+def test_r3_declared_signed_closing_rewrites_only_the_identified_line(
+    tmp_path, command, body, quote, replacement, signature,
+):
+    draft = body + quote + signature
+    span = signoff_span(draft, quote)
+    model = FakeModel()
+    with TestClient(create_app(PORT, data_dir=tmp_path, rewrite_model=model), base_url=BASE_URL) as client:
+        response = client.post(ENDPOINT, json={
+            "version": VERSION, "text": command, "context": {"draft": draft, "draft_signoff": span},
+        })
+    assert response.status_code == 200
+    result = response.json()
+    assert result["warnings"] == [] and result["text_clean"] == ""
+    assert result["edits"] == [{"op": "replace", "start": len(body), "end": span["end"], "text": replacement}]
+    assert draft[:len(body)] + result["edits"][0]["text"] + draft[span["end"]:] == body + replacement + signature
+    assert model.calls[0]["allowed_edits"] == [{**span, "text": replacement}]
+
+
+@pytest.mark.parametrize("draft,overrides", [
+    ("Hola:\nUn saludo.\nPilar", {"start": True}),
+    ("Hola:\nUn saludo.\nPilar", {"start": -1}),
+    ("Hola:\nUn saludo.\nPilar", {"end": 20_001}),
+    ("Hola:\nUn saludo.\nPilar", {"end": 6}),
+    ("Hola:\nUn saludo.\nPilar", {"quote": "Un saludo,"}),
+    ("Hola:\nUn saludo.\nPilar", {"text": "Texto ajeno"}),
+    ("Hola:\nLa línea Un saludo.\nPilar", {}),
+    ("Hola:\nUn saludo. — etiqueta\nPilar", {}),
+])
+def test_r3_invalid_or_stale_signoff_spans_are_ignored(draft, overrides):
+    model = FakeModel()
+    span = {**signoff_span(draft, "Un saludo."), **overrides}
+    result = run_bank("más profesional", draft, model, context={"draft_signoff": span})
+    assert (result.text, result.operations, result.warnings) == (draft, [], ["rewrite_unchanged"])
+    assert model.calls == []
+
+
+def test_r3_model_cannot_add_an_undeclared_closing_to_an_opening_edit():
+    draft = DRAFT + "\nLe agradezco su atención."
+    forged = {**signoff_span(draft, "Le agradezco su atención."), "text": "Gracias."}
+    model = FakeModel(lambda request: proposal([*request["allowed_edits"], forged]))
+    result = run_bank("más corto", draft, model)
+    assert (result.text, result.operations, result.warnings) == (draft, [], ["rewrite_rejected"])
+    assert len(model.calls[0]["allowed_edits"]) == 1

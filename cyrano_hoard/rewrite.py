@@ -15,10 +15,13 @@ from .rules.clean import clean_text
 from .rules.quantities import fold
 
 
-class RewriteEdit(WireModel):
+class DraftSpan(WireModel):
     start: int = Field(ge=0)
     end: int = Field(ge=0)
     quote: str
+
+
+class RewriteEdit(DraftSpan):
     text: str
 
 
@@ -103,24 +106,21 @@ _OPENINGS = {
 }
 
 _CLOSINGS = {
-    "professional": (("\nUn saludo.", "\nSaludos cordiales."), ("\nThanks,", "\nThank you,")),
-    "shorter": (("\nLe agradezco su atención.", "\nGracias."), ("\nThank you for your time.", "\nThank you.")),
-    "friendlier": (("\nSaludos cordiales.", "\nUn saludo."), ("\nRegards,", "\nKind regards,")),
+    "professional": {
+        "Un saludo.": "Saludos cordiales.",
+        "Un saludo,": "Saludos cordiales,",
+        "Thanks,": "Thank you,",
+    },
+    "shorter": {
+        "Le agradezco su atención.": "Gracias.",
+        "Thank you for your time.": "Thank you.",
+    },
+    "friendlier": {
+        "Saludos cordiales.": "Un saludo.",
+        "Saludos cordiales,": "Un saludo,",
+        "Regards,": "Kind regards,",
+    },
 }
-
-_CORRESPONDENCE_OPENINGS = tuple(
-    fold(phrase) for pairs in _OPENINGS.values() for pair in pairs for phrase in pair
-)
-_GREETING = re.compile(
-    r"^(?:hola|buenos dias|buenas tardes|buenas noches|estimad[oa]s?|dear|hello|hi)\b[^\r\n]*[,:!][ \t]*\r?\n"
-)
-_LITERAL_CONTEXT = re.compile(
-    r"\b(?:nombre|denominacion|titulo|subtitulo|etiqueta|rotulo|encabezado|cita|literal(?:mente)?|"
-    r"copi\w*|transcri\w*|(?:texto|valor) exacto|linea siguiente|siguiente linea|ultima linea|a continuacion|"
-    r"name|title|heading|label|quote|quoted|literal(?:ly)?|copy|transcribe|verbatim|(?:next|following|last) line)\b"
-    r"|^[ \t]*(?:>|\x60{3}|~{3})",
-    re.MULTILINE,
-)
 _HESITATION = re.compile(r"(?:(?:eh|mmm),[ \t]+)+")
 _SYSTEM = (
     "Choose edits for the requested tone from allowed_edits. Copy every field of each chosen edit exactly. "
@@ -165,17 +165,26 @@ def _rules_only(draft: str, names: set[str]) -> tuple[str, int]:
     return clean, start
 
 
-def _closing_context(body: str) -> bool:
-    """Require visible correspondence and a completed body before a sign-off."""
-    body = fold(body.rstrip())
-    return (
-        body.endswith((".", "!", "?"))
-        and (body.startswith(_CORRESPONDENCE_OPENINGS) or _GREETING.match(body) is not None)
-        and _LITERAL_CONTEXT.search(body) is None
-    )
+def _declared_signoff(draft: str, raw_span: object, style: str) -> RewriteEdit | None:
+    """Offer a sign-off only when the caller identifies its literal line."""
+    if raw_span is None:
+        return None
+    try:
+        span = DraftSpan.model_validate(raw_span)
+    except ValueError:
+        return None
+    replacement = _CLOSINGS[style].get(span.quote)
+    if replacement is None or not 0 <= span.start < span.end <= len(draft):
+        return None
+    if draft[span.start:span.end] != span.quote or (span.start and draft[span.start - 1] != "\n"):
+        return None
+    remainder = draft[span.end:].lstrip(" \t")
+    if remainder and not remainder.startswith(("\n", "\r\n")):
+        return None
+    return RewriteEdit(start=span.start, end=span.end, quote=span.quote, text=replacement)
 
 
-def _allowed_edits(clean: str, start: int, style: str) -> list[RewriteEdit]:
+def _opening_edits(clean: str, start: int, style: str) -> list[RewriteEdit]:
     allowed = []
     for quote, replacement in _OPENINGS[style]:
         if clean[:1].islower():
@@ -183,10 +192,6 @@ def _allowed_edits(clean: str, start: int, style: str) -> list[RewriteEdit]:
             replacement = replacement[0].lower() + replacement[1:]
         if clean.startswith(quote) and clean[len(quote):].strip():
             allowed.append(RewriteEdit(start=start, end=start + len(quote), quote=quote, text=replacement))
-    end = start + len(clean)
-    for quote, replacement in _CLOSINGS[style]:
-        if clean.endswith(quote) and _closing_context(clean[:-len(quote)]):
-            allowed.append(RewriteEdit(start=end - len(quote), end=end, quote=quote, text=replacement))
     return allowed
 
 
@@ -226,8 +231,12 @@ def rewrite_turn(text: str, options: DictationOptions, model: RewriteModel) -> R
     names = _given_names(options)
     clean, start = _rules_only(draft, names)
     fallback = RulesResult(text=clean, warnings=["rewrite_unchanged"])
+    candidates = _opening_edits(clean, start, style)
+    signoff = _declared_signoff(draft, options.context.get("draft_signoff"), style)
+    if signoff is not None:
+        candidates.append(signoff)
     allowed = [
-        edit for edit in _allowed_edits(clean, start, style)
+        edit for edit in candidates
         if _preserves_names(draft, draft[:edit.start] + edit.text + draft[edit.end:], names)
     ]
     if not allowed:
