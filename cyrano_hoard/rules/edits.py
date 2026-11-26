@@ -25,7 +25,12 @@ _AUTO_WEEKDAY = re.compile(
 )
 _AUTO_ADJUNCT = re.compile(
     r"ahora|entonces|temporadas?|turnos|momentos?|defecto|costumbre|necesidad|seguridad|suerte|error"
+    r"|azar|sorpresa|casualidad|accidente|inercia|miedo|precauci[óo]n|prisa|curiosidad|desgracia"
     r"|(?:la|las|esta)\s+(?:ma[ñn]anas?|tardes?|noches?)|el\s+momento",
+    _FLAGS,
+)
+_AUTO_ADVERB = re.compile(
+    r"mucho|poco|bastante|demasiado|apenas|casi|siempre|nunca|ya|ahora|luego|ayer|hoy|ma[ñn]ana",
     _FLAGS,
 )
 _UPPERCASE_BEFORE = re.compile(rf"(?:pon|escribe|pasa)\s+{_UPPERCASE}\s+(.+)", _FLAGS)
@@ -43,8 +48,12 @@ _CHAIN = re.compile(
     r"reemplaza|pon|escribe|pasa|deshaz|deshacer|repite|reescribe|retira|a[ñn]ade|agrega|acorta|resume)\b",
     _FLAGS,
 )
-_NON_LITERAL_PUNCTUATION = re.compile(r'[«»“”"\x60;¡!¿?…–—]|(?<!\d)[.,:]|[.,:](?!\d)')
-_SENTENCE_BREAK = re.compile(r"""[.!?…]+[»”")\]]*(?=\s|$)|\r?\n[ \t]*\r?\n""")
+_NON_LITERAL_PUNCTUATION = re.compile(
+    r'[«»“”"\x60;¡!¿?…–—\\|＼｜]|(?<!\d)[.,:/／⁄∕]|[.,:/／⁄∕](?!\d)'
+)
+_SENTENCE_BREAK = re.compile(r"""(?P<marks>[.!?…]+)[»”")\]\x60]*|\r?\n[ \t]*\r?\n""")
+_NEXT_NONSPACE = re.compile(r"\S")
+_DOTTED_INITIALS = re.compile(r"(?<!\w)(?:[A-ZÁÉÍÓÚÑÜ]{1,2}\.){2,}")
 _ABBREVIATION = re.compile(r"(?<!\w)(?:Sr|Sra|Srta|Dr|Dra|D|Dña|Ud|Uds|p|ej|núm|n.º|p[áa]gs?|pp)\.$", _FLAGS)
 _MASK = "\0"
 _JOINER = "\u200d"
@@ -80,10 +89,12 @@ def _automatic_replacement(target: str, replacement: str) -> bool:
         return True
     if _AUTO_ADJUNCT.fullmatch(replacement):
         return False
-    return target != unquote(target) or any(
-        grammar.fullmatch(target) and grammar.fullmatch(replacement)
-        for grammar in (_AUTO_ATOM, _AUTO_WEEKDAY)
-    )
+    if target != unquote(target):
+        return True
+    if _AUTO_ADVERB.fullmatch(target):
+        return False
+    return any(grammar.fullmatch(target) and grammar.fullmatch(replacement)
+               for grammar in (_AUTO_ATOM, _AUTO_WEEKDAY))
 
 
 def _classify(text: str, *, automatic: bool = False) -> Command | None:
@@ -124,25 +135,51 @@ def _classify(text: str, *, automatic: bool = False) -> Command | None:
     return None
 
 
-def _last_sentence(draft: str) -> tuple[int, int, int]:
-    """Return the separator start, first character and end of the last sentence."""
+def _last_sentence(draft: str) -> tuple[int, int, int] | None:
+    """Return the last sentence span, or abstain at an uncertain attached period."""
     end = len(draft.rstrip())
     masked = mask_quotes(draft, fill=_MASK)
+    initial_periods = {
+        offset
+        for match in _DOTTED_INITIALS.finditer(draft, 0, end)
+        for offset in range(match.start(), match.end() - 1)
+        if draft[offset] == "."
+    }
     separator = 0
+    uncertain = False
     for boundary in _SENTENCE_BREAK.finditer(draft, 0, end):
         position = boundary.end()
         if position == end:
             break
-        if boundary[0].startswith(("…", "...")) and draft[position:end].lstrip()[:1].islower():
-            continue
-        if masked[boundary.start()] == _MASK:
-            if masked[position] == _MASK or draft[position:end].lstrip()[:1].islower():
+        marks = boundary["marks"]
+        if marks:
+            following = _NEXT_NONSPACE.search(draft, position, end).start()
+            next_char = draft[following]
+            if masked[boundary.start()] == _MASK and (masked[position] == _MASK or next_char.islower()):
                 continue
-        if boundary[0] == "." and _ABBREVIATION.search(draft, max(0, position - 8), position):
-            continue
-        separator = boundary.start() if boundary[0].isspace() else position
+            if marks.startswith(("…", "...")) and next_char.islower():
+                continue
+            if marks == ".":
+                point = boundary.start()
+                mark_end = boundary.end("marks")
+                if point in initial_periods or _ABBREVIATION.search(draft, max(0, mark_end - 8), mark_end):
+                    continue
+                if following == position:
+                    if point and mark_end == position and draft[point - 1].isdecimal() and next_char.isdecimal():
+                        continue
+                    second_char = draft[position + 1:position + 2]
+                    starts_sentence = next_char in '¡¿«“"' or (
+                        next_char.isupper() and (second_char.islower() or second_char.isspace())
+                    )
+                    if not starts_sentence:
+                        uncertain = True
+                        continue
+        separator = position if marks else boundary.start()
         while separator and draft[separator - 1].isspace():
             separator -= 1
+        uncertain = False
+    if uncertain:
+        return None
     start = end - len(draft[separator:end].lstrip())
     return separator, start, end
 
@@ -197,7 +234,10 @@ def _direct_edit(command: Command, draft: str) -> tuple[Edit | None, str | None]
     if command.kind == "uppercase_draft":
         return _change(draft, 0, len(draft), draft.upper())
     if command.kind in {"delete_sentence", "uppercase_sentence"}:
-        separator, start, end = _last_sentence(draft)
+        span = _last_sentence(draft)
+        if span is None:
+            return None, "edit_target_ambiguous"
+        separator, start, end = span
         if start == end:
             return None, "edit_target_missing"
         if command.kind == "delete_sentence":

@@ -59,11 +59,15 @@ reescritura. Consulta el [contrato v0](../../docs/CONTRACT.md#draft-edit-command
 para ver los ejemplos y los avisos.
 
 En `auto`, las sustituciones que pueden leerse como dictado se conservan como
-texto. Para marcar una sustitución, se puede citar el reemplazo, etiquetar
-el objetivo («la palabra», «la frase», «el texto») o elegir `command`. La
-puntuación entre cláusulas separa intervenciones aunque no haya espacios.
-Las abreviaturas como «pág.» cuentan como parte de la frase. Las
-coincidencias literales conservan los emojis compuestos.
+texto. Las locuciones como «por azar» o «por sorpresa» requieren marcar la
+sustitución con «la palabra», «la frase», «el texto», un reemplazo citado o
+el modo `command`. Cita el operando para incluir barras que separen texto.
+Las barras entre cifras se conservan.
+
+Al elegir la última frase, las abreviaturas citadas como «pág.» cuentan
+dentro de su frase. Una separación clara también puede reconocerse sin
+espacio. Un límite dudoso produce un aviso sin parche. Las coincidencias
+literales conservan los emojis compuestos.
 
 El banco `tests/fixtures/edit_commands_es.json` incluye el texto esperado,
 los parches, los avisos y el borrador resultante. Se prueba a través del

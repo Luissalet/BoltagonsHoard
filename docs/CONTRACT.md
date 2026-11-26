@@ -66,13 +66,13 @@ Supported Spanish orders include:
 
 | Utterance | Effect |
 |---|---|
-| «Borra la última frase» | Delete the last sentence, including its separator and trailing whitespace. Sentence boundaries use punctuation and blank lines, with common abbreviations and quoted speech accounted for. |
+| «Borra la última frase» | Delete the last sentence, including its separator and trailing whitespace. Sentence boundaries use punctuation and blank lines, including clear breaks without a space. Common abbreviations remain inside their sentence, including when quoted. An uncertain attached period in the last sentence yields `edit_target_ambiguous`. |
 | «Cambia X por Y» | Replace the single literal occurrence of X with Y. Match X without case distinctions and keep accents and word boundaries. Preserve the supplied spelling of Y. |
 | «Pon en mayúsculas X» or «Pon X en mayúsculas» | Uppercase the unique literal X, «la última frase», or «todo el borrador». «Ponlo en mayúsculas» applies to the whole draft. |
 | «Deshaz» | Restore the draft before the last change applied by the caller. |
 | «Repite lo anterior» | Replay the previous deterministic edit on the current draft, or append the same literal text if the previous change was dictation appended at the end. |
 
-In auto mode, an unmarked replacement must use compact operands such as words or amounts, or two weekday names with optional modifiers. Known adjuncts such as «por turnos» remain dictation unless the target is labelled or the replacement is quoted. A turn such as «Cambia la temperatura por la tarde» remains dictation. Quote the replacement or use command mode to request the edit. Clause punctuation outside quoted operands blocks a replacement even when there is no space after it. Decimal punctuation between digits is part of the operand.
+In auto mode, an unmarked replacement must use compact operands such as words or amounts, or two weekday names with optional modifiers. Known adjuncts such as «por azar» and «por sorpresa» remain dictation unless the target is labelled or the replacement is quoted. Quote or label an adverbial target such as «mucho», or quote the replacement. A turn such as «Cambia la temperatura por la tarde» remains dictation. Quote the replacement or use command mode to request the edit. Clause punctuation outside quoted operands blocks a replacement even when there is no space after it. Decimal punctuation and numeric slashes between digits are part of an operand. Quote other slashes to include them as literal text.
 
 Use quotes such as `«»`, `“”` or `""` to delimit literal operands containing `por`, conjunctions, trailing punctuation or significant whitespace. A literal target must match exactly once at a boundary that preserves combining sequences and composed emoji. The rules operate on the raw utterance before dictation cleanup, so quoted text and replacement case survive intact. Questions, negations, reported speech and mixed commands fall through to dictation in auto mode when they fall outside the grammar. Existing style requests such as «Ponlo más formal» retain their style fallback.
 
@@ -83,7 +83,7 @@ Recognised deterministic orders have an empty `text_clean`. If a proposed change
 | Diagnostic | Meaning |
 |---|---|
 | `edit_draft_missing`, `edit_mode_invalid`, `edit_unrecognized` | Supply a string draft, a supported mode or a supported command. |
-| `edit_target_missing`, `edit_target_ambiguous`, `edit_no_change` | The target is absent, appears more than once, or already equals the replacement. |
+| `edit_target_missing`, `edit_target_ambiguous`, `edit_no_change` | The target is absent, appears more than once, has an uncertain sentence boundary, or already equals the replacement. |
 | `edit_history_missing`, `edit_history_invalid`, `edit_history_stale` | Supply a valid history entry for the exact current draft. |
 
 Speech and text use the same rules. The existing HTTP endpoint, Python and JavaScript clients, and MCP tools `dictation_understand` and `dictation_audio` accept the same context. The caller can offer a control to switch between dictation and commands. A JSON field schema selects structured dictation and disables deterministic draft edits.
