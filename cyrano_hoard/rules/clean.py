@@ -166,12 +166,16 @@ def strip_repair_prefix(text: str) -> str:
     return text[marker.end():] if marker else text
 
 
+def amount_repair_tail(text: str) -> str | None:
+    phrase = text.lstrip(" \t¡¿")
+    marker = _AMOUNT_REPAIR_PREFIX.match(fold(phrase))
+    return phrase[marker.end():] if marker else None
+
+
 def strip_amount_repair_prefix(text: str) -> str:
-    marker = _AMOUNT_REPAIR_PREFIX.match(fold(text))
-    if marker:
-        replacement = text[marker.end():]
-        if cents_value(replacement.rstrip(" \t.,;:!?…")) is not None:
-            return replacement
+    replacement = amount_repair_tail(text)
+    if replacement and cents_value(replacement.rstrip(" \t.,;:!?…")) is not None:
+        return replacement
     return text
 
 

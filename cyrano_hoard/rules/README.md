@@ -41,8 +41,11 @@ La API devuelve la ambigüedad, las alternativas exactas disponibles y el
 aviso de diagnóstico. Al esperar el importe, «no, trece» sustituye la cifra
 por 1300 céntimos y «perdón, trece y medio» por 1350. Si la persona termina
 en «no, mejor», la sesión retira el importe hablado anterior hasta que
-indique una cifra válida. Para sustituir un concepto de texto libre en una sesión,
-repite su etiqueta, por ejemplo «no, concepto comida».
+indique una cifra válida. Si el borrador contiene un importe, «no, mejor
+cincuenta» propone corregir ese importe aunque la app esté esperando otro
+campo. Una cifra sola tras un marcador de corrección no rellena el concepto.
+Para sustituir un concepto en una sesión, repite su etiqueta, por ejemplo
+«no, concepto comida».
 
 El contrato HTTP calcula los campos ausentes y el servicio de sesión conserva
 los campos entre intervenciones. Aquí solo se interpreta cada frase.

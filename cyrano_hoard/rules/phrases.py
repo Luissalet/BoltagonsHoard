@@ -35,12 +35,32 @@ BANK = {
 }
 
 
+# Mirrors the browser wire descriptor for a transfer that is awaiting a concept.
+PAGE_ACCOUNTS = [{"id": "daily", "name": "Cuenta diaria"}]
+PAGE_CONTACTS = [{"id": "lucia", "name": "Lucía Ferrer"}]
+PAGE_DRAFT = {"source_account_id": "daily", "amount_cents": 8000, "destination_contact_id": "lucia"}
+PAGE_CONTEXT = {"contacts": PAGE_CONTACTS, "accounts": PAGE_ACCOUNTS, "draft": PAGE_DRAFT}
+PAGE_VOCABULARY = [row["name"] for row in PAGE_ACCOUNTS + PAGE_CONTACTS]
+PAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "source_account_id": {"type": "string", "format": "account", "enum": ["daily"]},
+        "destination_contact_id": {"type": "string", "format": "contact", "enum": ["lucia"]},
+        "destination_iban": {"type": "string", "format": "iban"},
+        "amount_cents": {"type": "integer", "format": "amount_cents", "minimum": 1, "maximum": 9007199254740991},
+        "concept": {"type": "string", "minLength": 1, "maxLength": 140},
+    },
+    "required": ["source_account_id", "amount_cents", "concept"],
+}
+
+
 def _schema(name, prop):
     return {"type": "object", "properties": {name: prop}, "required": [name]}
 
 
 SCHEMAS = {
     "bank": BANK,
+    "bank_page": PAGE_SCHEMA,
     "count": _schema("items", {"type": "integer", "minimum": 0, "maximum": 2000, "aliases": ["unidades"]}),
     "number": _schema("weight", {"type": "number", "aliases": ["peso"]}),
     "date": _schema("due", {"type": "string", "format": "date", "aliases": ["fecha"]}),
@@ -100,6 +120,34 @@ CASES = [
     _case("uppercase_acronyms", "capitalization", "Revisa IBAN SEPA BIC DNI NIF IVA ES"),
     _case("uppercase_literal_quote", "capitalization", "concepto «CENA»", profile="bank",
           fields={"concept": "CENA"}, evidence={"concept": "«CENA»"}),
+    _case("page_draft_amount_correction", "draft_amount_repair", "No, mejor cincuenta.",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, vocabulary=PAGE_VOCABULARY,
+          clean="cincuenta.", fields={"amount_cents": 5000}, evidence={"amount_cents": "cincuenta"}),
+    _case("draft_correction_while_awaiting_recipient", "draft_amount_repair", "Perdón, quería decir sesenta.",
+          profile="bank_page", field="destination_contact_id", context=PAGE_CONTEXT, clean="sesenta.",
+          fields={"amount_cents": 6000}, evidence={"amount_cents": "sesenta"}),
+    _case("draft_correction_while_awaiting_source", "draft_amount_repair", "Espera, que no, cincuenta con veinte",
+          profile="bank_page", field="source_account_id", context=PAGE_CONTEXT, clean="cincuenta con veinte",
+          fields={"amount_cents": 5020}, evidence={"amount_cents": "cincuenta con veinte"}),
+    _case("draft_ambiguous_amount_correction", "draft_amount_repair", "Digo, cincuenta o sesenta",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, clean="cincuenta o sesenta",
+          ambiguous=[{"field": "amount_cents", "candidates": []}], warning="ambiguous_amount"),
+    _case("draft_two_amounts_after_correction", "draft_amount_repair", "Digo, diez euros y cinco euros",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, clean="diez euros y cinco euros",
+          ambiguous=[{"field": "amount_cents", "candidates": []}], warning="ambiguous_amount"),
+    _case("draft_approximate_amount_correction", "draft_amount_repair", "No, mejor dos euros y pico",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, clean="dos euros y pico",
+          ambiguous=[{"field": "amount_cents", "candidates": []}], warning="ambiguous_amount"),
+    _case("draft_invalid_amount_correction", "draft_amount_repair", "No, mejor cero euros",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, clean="cero euros",
+          ambiguous=[{"field": "amount_cents", "candidates": []}], warning="ambiguous_amount"),
+    _case("bare_correction_is_not_concept", "draft_amount_repair", "Perdón, cincuenta",
+          profile="bank", field="concept", clean="cincuenta"),
+    _case("explicit_concept_correction", "draft_amount_repair", "No, concepto comida",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT,
+          fields={"concept": "comida"}, evidence={"concept": "comida"}),
+    _case("plain_concept_with_amount", "draft_amount_repair", "tres cenas",
+          profile="bank_page", field="concept", context=PAGE_CONTEXT, fields={"concept": "tres cenas"}),
     _case("spoken_newline", "punctuation", "Lista nueva línea Pan nueva línea Leche", clean="Lista\nPan\nLeche"),
     _case("spoken_paragraph", "punctuation", "Hola punto y aparte Gracias punto final", clean="Hola.\n\nGracias."),
     _case("literal_formatting", "punctuation", "La expresión nueva línea tiene dos palabras"),
