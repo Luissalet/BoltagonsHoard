@@ -10,10 +10,12 @@ from typing import Any
 
 from ..contract import checked_fields
 from .clean import (
-    amount_repair_tail, cancelled, clean_text, has_amount_correction, is_edit_command, negated_request,
+    amount_repair_tail, cancelled, clean_text, has_amount_correction, is_edit_command, is_rewrite_command,
+    negated_request,
     strip_amount_repair_prefix,
     strip_repair_prefix,
 )
+from .edits import propose
 from .fields import Field, Match, extract, split_turn
 from .quantities import AMOUNT, CURRENCY_UNIT, cents_value, fold
 
@@ -72,14 +74,34 @@ def _analyze(
 ) -> dict[str, Any]:
     """Clean one turn and propose values for properties declared by its caller."""
     output: dict[str, Any] = {"text_clean": text.strip(), "fields": {}, "ambiguous": [], "warnings": []}
+    context = context or {}
+    command_mode = schema is None and context.get("edit_mode") == "command"
     if language.lower().replace("_", "-").split("-", 1)[0] != "es":
+        if command_mode:
+            output["text_clean"] = ""
         output["warnings"].append("unsupported_rules_language")
         return output
 
-    context = context or {}
+    if schema is None and (proposal := propose(text, context)) is not None:
+        edit, warning = proposal
+        output["text_clean"] = ""
+        if edit is not None:
+            output["operations"] = [edit.model_dump()]
+        if warning is not None:
+            output["warnings"].append(warning)
+        return output
+
     cleaned = clean_text(text)
     output["text_clean"] = cleaned
-    if is_edit_command(cleaned, context.get("draft")):
+    if schema is None:
+        if context.get("edit_mode") != "dictation" and is_rewrite_command(cleaned, context.get("draft")):
+            output["warnings"].append("edit_not_supported")
+            return output
+        if command_mode:
+            output["text_clean"] = ""
+            output["warnings"].append("edit_unrecognized")
+            return output
+    elif is_edit_command(cleaned, context.get("draft")):
         output["warnings"].append("edit_not_supported")
         return output
     if not cleaned or cancelled(cleaned) or negated_request(cleaned):
@@ -166,7 +188,7 @@ def understand(text: str, **options) -> dict[str, Any]:
     return {
         "text": result["text_clean"],
         "fields": {name: field["value"] for name, field in fields.items()},
-        "operations": [],
+        "operations": result.get("operations", []),
         "warnings": result["warnings"],
         "confidence": min((field["confidence"] for field in fields.values()), default=None),
         "evidence": {name: field["quote"] for name, field in fields.items()},

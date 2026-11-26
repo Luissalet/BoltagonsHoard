@@ -73,7 +73,7 @@ SCHEMAS = {
 
 def _case(
     name, category, text, *, clean=None, profile="", field="auto", fields=None, evidence=None,
-    ambiguous=None, context=None, language="es-ES", vocabulary=None, warning=None,
+    ambiguous=None, context=None, language="es-ES", vocabulary=None, warning=None, edits=None,
 ):
     request = {"version": VERSION, "text": text, "language": language}
     if profile:
@@ -93,7 +93,7 @@ def _case(
             "fields": fields or {},
             "missing": [key for key in request.get("schema", {}).get("required", []) if key not in (fields or {})],
             "ambiguous": ambiguous or [],
-            "edits": [],
+            "edits": edits or [],
             **({"evidence": evidence} if evidence is not None else {}),
             **({"warning": warning} if warning else {}),
 
@@ -370,7 +370,8 @@ CASES = [
     _case("quoted_edit_word", "edit_commands", "La orden era «cambia el martes por el jueves»",
           context={"draft": "Nos vemos el martes."}),
     _case("spoken_replace", "edit_commands", "Cambia martes por jueves",
-          context={"draft": "Nos vemos el martes."}, warning="edit_not_supported"),
+          clean="", context={"draft": "Nos vemos el martes."},
+          edits=[{"op": "replace", "start": 13, "end": 19, "text": "jueves"}]),
     _case("spoken_rewrite", "edit_commands", "Ponlo más formal", context={"draft": "Nos vemos el martes."},
           warning="edit_not_supported"),
     _case("edit_without_draft", "edit_commands", "Cambia martes por jueves"),

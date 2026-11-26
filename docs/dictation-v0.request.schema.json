@@ -86,7 +86,27 @@
     },
     "context": {
       "type": "object",
-      "default": {}
+      "default": {},
+      "properties": {
+        "draft": {
+          "description": "Text snapshot for free-mode editing. Structured callers can supply their own context."
+        },
+        "edit_mode": {
+          "description": "Free dictation control for the current utterance.",
+          "enum": ["auto", "dictation", "command"],
+          "default": "auto"
+        },
+        "edit_history": {
+          "type": "object",
+          "description": "The last change applied by the caller, used by undo and repeat.",
+          "required": ["before", "after"],
+          "properties": {
+            "before": {"type": "string"},
+            "after": {"type": "string"},
+            "command": {"type": "string"}
+          }
+        }
+      }
     },
     "is_final": {
       "type": "boolean",
