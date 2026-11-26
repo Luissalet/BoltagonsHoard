@@ -53,6 +53,9 @@ En modo libre, un `context.draft` de texto activa la detección de órdenes por
 intervención. Se puede indicar `context.edit_mode` con `auto`, `dictation` o
 `command`. Las reglas proponen parches para borrar la última frase, sustituir
 una coincidencia literal, poner texto en mayúsculas, deshacer y repetir.
+La opción de entorno `CYRANO_AUTO_DELETE_SENTENCE=0` reserva el borrado de la
+última frase y su repetición para `command`. En `auto` se conserva el dictado
+de esas intervenciones. El valor predeterminado es `1`.
 El cliente conserva el borrador y el historial y aplica los parches sobre la
 misma versión del texto. Las peticiones de estilo conservan la vía de
 reescritura. Consulta el [contrato v0](../../docs/CONTRACT.md#draft-edit-commands)
@@ -76,17 +79,20 @@ borrador. La puntuación interior de paréntesis, corchetes o comillas
 queda en el texto que encierran. Un delimitador abierto o cruzado deja la
 selección en duda. Los puntos entre cifras, en iniciales y en abreviaturas
 como «pág.», «p. ej.» y «e.g.» quedan con esas formas. El punto final de
-una abreviatura también podría cerrar una frase. Si la continuación es
-dudosa, como en «Firma J.R. Recibido el justificante.», el aviso
+una abreviatura también podría cerrar una frase. Esto incluye tratamientos
+como «Dr.», «Dra.», «Prof.», «Sra.», «Sr.», «Ing.» y «Lic.». Si la
+continuación es dudosa, como en «Se lo conté al Dr. Gracias.», el aviso
 `edit_target_ambiguous` conserva el borrador. Las elipsis «...» y «…» siguen
-el mismo criterio. Una frase posterior separada por un límite claro se
-puede editar. El borrado solo vacía el borrador cuando hay una única frase
-clara.
+el mismo criterio. Un salto de línea, U+2028 o U+2029 sin puntuación anterior
+deja el límite en duda. Una frase posterior con un límite claro se puede
+editar. El parche de borrado se comprueba sobre el borrador original. Solo
+puede dejarlo vacío si una comprobación independiente confirma una única
+frase clara. En los demás borrados se conserva un prefijo no vacío.
 Las coincidencias literales conservan los emojis compuestos.
 
 El banco `tests/fixtures/edit_commands_es.json` incluye el texto esperado,
 los parches, los avisos y el borrador resultante. Se prueba a través del
-contrato HTTP con `tests/test_edit_commands.py`, junto con los 112 casos de
+contrato HTTP con `tests/test_edit_commands.py`, junto con los 136 casos de
 revisión en `tests/fixtures/edit_commands_reviews_es.json`.
 
 ## Evaluación sin audio
@@ -115,6 +121,9 @@ Run `python -m cyrano_hoard.rules.benchmark` to evaluate the text-only API.
 Free mode proposes draft edits for deleting the last sentence, replacing a
 unique literal, uppercasing text, undoing and repeating. Set `context.edit_mode`
 to `auto`, `dictation` or `command`. The caller owns the draft and its history.
+Set `CYRANO_AUTO_DELETE_SENTENCE=0` in the service environment to require
+`command` for deleting the last sentence or repeating that deletion. The
+default is `1`.
 For an automatic substitution, quote the full replacement, or use a compact
 value with a quoted target or a target of the same type. Labels such as
 «la palabra» can occur in ordinary dictation.

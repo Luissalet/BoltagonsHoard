@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 import re
 from typing import Literal
 import unicodedata
@@ -43,19 +44,25 @@ _CHAIN = re.compile(
 _NON_LITERAL_PUNCTUATION = re.compile(
     r'[«»“”"\x60;¡!¿?…–—\\|＼｜]|(?<!\d)[.,:/／⁄∕]|[.,:/／⁄∕](?!\d)'
 )
-_SENTENCE_CANDIDATE = re.compile(r"""(?P<marks>[.!?…]+)[»”’"')\]}\x60]*|\r?\n[ \t]*\r?\n""")
+_PARAGRAPH_BREAK = re.compile(r"\r\n|[\r\n\u2028\u2029]")
+_SENTENCE_CANDIDATE = re.compile(
+    r"""(?P<marks>[.!?…]+)[»”’"')\]}\x60]*|""" + _PARAGRAPH_BREAK.pattern
+)
 _NEXT_NONSPACE = re.compile(r"\S")
 _ABBREVIATIONS = {
-    "title": ("sr.", "sra.", "srta.", "dr.", "dra.", "d.", "dña.", "mr.", "mrs.", "ms.", "prof."),
+    "title": ("sr.", "sra.", "srta.", "dr.", "dra.", "d.", "dña.", "mr.", "mrs.", "ms.",
+              "prof.", "ing.", "lic."),
     "reference": ("pág.", "pag.", "págs.", "pags.", "pp.", "núm.", "n.º.", "n.º", "no.", "fig.",
                   "vol.", "cap.", "art.", "sec.", "ch.", "ref.", "approx."),
     "example": ("p. ej.", "e.g.", "i.e.", "ej."),
     "general": ("etc.", "ud.", "uds.", "vs.", "a. m.", "p. m.", "et al.", "p."),
 }
+_INLINE_SPACE = r"[^\S\r\n\u2028\u2029]"
 _INITIAL_LETTER = r"[A-ZÁÉÍÓÚÑÜ]"
-_INITIALS = rf"(?:{_INITIAL_LETTER}{{1,2}}\.[^\S\r\n]*)+{_INITIAL_LETTER}{{1,2}}\.|{_INITIAL_LETTER}\."
+_INITIAL_COMPONENT = rf"{_INITIAL_LETTER}{{1,2}}\."
+_INITIALS = rf"(?:{_INITIAL_COMPONENT}{_INLINE_SPACE}*)+{_INITIAL_COMPONENT}|{_INITIAL_LETTER}\."
 _ABBREVIATION_FORMS = {
-    kind: "|".join(re.escape(item).replace(r"\ ", r"[^\S\r\n]*") for item in entries)
+    kind: "|".join(re.escape(item).replace(r"\ ", _INLINE_SPACE + "*") for item in entries)
     for kind, entries in _ABBREVIATIONS.items()
 }
 _ABBREVIATION = re.compile(
@@ -66,6 +73,16 @@ _ABBREVIATION = re.compile(
 # A standalone I could be a Roman numeral or the English personal pronoun.
 _REFERENCE_VALUE = re.compile(r"(?:\d|(?:I[IVXLCDM]+|[VXLCDM][IVXLCDM]*)\b)")
 _TITLE_NAME = re.compile(r"[^\W\d_]+(?=[.!?,;:]|$)")
+_STANDALONE_UTTERANCES = frozenset("""
+    adiós adios adelante ahora anotado aprobado atentos bien buenas bueno chao claro confirmado correcto
+    corrección entendido espera espere exacto fin genial gracias hasta hecho hola hoy igual listo
+    mañana mejor no ojo ok olvídalo oye perdón perfecto probablemente recibido realmente repito saludos
+    seguro sí si silencio tarde vale venga volvemos vaya vete
+    absolutely actually agreed alright attention bye certainly congratulations correct done enough exactly
+    fine goodbye goodnight granted great hello hi listen maybe morning never next noted now
+    okay please ready really right seriously sorry stop sure thanks today tomorrow understood wait
+    welcome well wonderful yes yesterday
+""".split())
 _CONTINUATION = re.compile(r"(?:y|o|and|or|para|for)\s")
 _BRACKETS = {"(": ")", "[": "]", "{": "}"}
 _QUOTES = {"«": "»", "“": "”", "‘": "’", '"': '"', "'": "'", "`": "`"}
@@ -186,10 +203,24 @@ def _abbreviation_continues(kind: str, draft: str, following: int, end: int) -> 
     if kind == "reference":
         return _REFERENCE_VALUE.match(draft, following, end) is not None
     if kind == "title":
-        return lead.isupper() and _TITLE_NAME.match(draft, following, end) is not None
+        name = _TITLE_NAME.match(draft, following, end)
+        return lead.isupper() and name is not None and name[0].casefold() not in _STANDALONE_UTTERANCES
     if kind == "example":
         return lead.islower() or lead.isdecimal()
     return _CONTINUATION.match(draft, following, end) is not None
+
+
+def _abbreviation_periods(draft: str, end: int) -> dict[int, str | None]:
+    return {
+        offset: match.lastgroup if offset == match.end() - 1 else "internal"
+        for match in _ABBREVIATION.finditer(draft, 0, end)
+        for offset in range(match.start(), match.end())
+        if draft[offset] == "."
+    }
+
+
+def _decimal_period(draft: str, point: int) -> bool:
+    return point > 0 and draft[point - 1].isdecimal() and draft[point + 1:point + 2].isdecimal()
 
 
 def _last_sentence(draft: str) -> tuple[int, int, int] | None:
@@ -198,12 +229,7 @@ def _last_sentence(draft: str) -> tuple[int, int, int] | None:
     scopes = _sentence_scopes(draft)
     if scopes is None:
         return None
-    abbreviation_periods = {
-        offset: match.lastgroup if offset == match.end() - 1 else "internal"
-        for match in _ABBREVIATION.finditer(draft, 0, end)
-        for offset in range(match.start(), match.end())
-        if draft[offset] == "."
-    }
+    abbreviation_periods = _abbreviation_periods(draft, end)
     separator = 0
     start = _NEXT_NONSPACE.search(draft, 0, end).start() if end else 0
     uncertain = False
@@ -218,9 +244,7 @@ def _last_sentence(draft: str) -> tuple[int, int, int] | None:
                 uncertain = True
             continue
         abbreviation = abbreviation_periods.get(point) if marks == "." else None
-        if abbreviation == "internal" or (
-            marks == "." and point > 0 and draft[point - 1].isdecimal() and draft[point + 1].isdecimal()
-        ):
+        if abbreviation == "internal" or (marks == "." and _decimal_period(draft, point)):
             continue
         if scope and scopes[position]:
             # A draft consisting of a multi-sentence quotation or aside
@@ -254,6 +278,44 @@ def _last_sentence(draft: str) -> tuple[int, int, int] | None:
     if uncertain:
         return None
     return separator, start, end
+
+
+def _single_clear_sentence(draft: str) -> bool:
+    """Require evidence for every internal mark before allowing a whole-draft deletion."""
+    draft = draft.strip()
+    if not draft or _PARAGRAPH_BREAK.search(draft):
+        return False
+    scopes = _sentence_scopes(draft)
+    if scopes is None:
+        return False
+    end = len(draft)
+    abbreviations = _abbreviation_periods(draft, end)
+    for candidate in _SENTENCE_CANDIDATE.finditer(draft):
+        point, position = candidate.span()
+        if position == end:
+            break
+        marks = candidate["marks"]
+        abbreviation = abbreviations.get(point) if marks == "." else None
+        if abbreviation == "internal" or (marks == "." and _decimal_period(draft, point)):
+            continue
+        if scopes[point] and scopes[position] and draft[0] not in _WRAPPERS:
+            continue
+        if scopes[point] and draft[position] in ".!?…,;:":
+            continue
+        following = _NEXT_NONSPACE.search(draft, position).start()
+        if abbreviation and _abbreviation_continues(abbreviation, draft, following, end):
+            if abbreviation == "title":
+                name = _TITLE_NAME.match(draft, following, end)
+                # A stressed Spanish patronymic supplies positive surname evidence.
+                if name is None or not (name[0].endswith("ez") and any(ch in "áéíóúÁÉÍÓÚ" for ch in name[0])):
+                    return False
+            continue
+        if draft[position].isspace() and draft[following].islower() and (
+            scopes[point] or marks.endswith(("…", "..."))
+        ):
+            continue
+        return False
+    return True
 
 
 def _joined_offsets(draft: str) -> set[int]:
@@ -321,6 +383,24 @@ def _change_in_view(
     return _change(draft, raw_start, raw_end, replacement)
 
 
+def _delete_sentence(draft: str, view: str, separator: int) -> tuple[Edit | None, str | None]:
+    if not 0 <= separator < len(view):
+        return None, "edit_target_ambiguous"
+    edit, warning = _change_in_view(draft, view, separator, len(view), "")
+    if edit is None:
+        return edit, warning
+    # Validate the proposed edit against the original snapshot, independently
+    # of how the last-sentence span was selected or mapped back from NFC.
+    if edit.op != "replace" or edit.text or not 0 <= edit.start < edit.end == len(draft):
+        return None, "edit_target_ambiguous"
+    if edit.start == 0:
+        if not _single_clear_sentence(view):
+            return None, "edit_target_ambiguous"
+    elif not draft[:edit.start].strip():
+        return None, "edit_target_ambiguous"
+    return edit, warning
+
+
 def _direct_edit(command: Command, draft: str) -> tuple[Edit | None, str | None]:
     view = unicodedata.normalize("NFC", draft)
     if command.kind == "uppercase_draft":
@@ -333,7 +413,7 @@ def _direct_edit(command: Command, draft: str) -> tuple[Edit | None, str | None]
         if start == end:
             return None, "edit_target_missing"
         if command.kind == "delete_sentence":
-            return _change_in_view(draft, view, separator, len(view), "")
+            return _delete_sentence(draft, view, separator)
         return _change_in_view(draft, view, start, end, view[start:end].upper())
 
     spans = _target_spans(view, command.target)
@@ -347,7 +427,9 @@ def _direct_edit(command: Command, draft: str) -> tuple[Edit | None, str | None]
     return _change_in_view(draft, view, start, end, replacement)
 
 
-def _history_edit(kind: str, draft: str, history: object) -> tuple[Edit | None, str | None]:
+def _history_edit(
+    kind: str, draft: str, history: object, *, allow_sentence_delete: bool,
+) -> tuple[Edit | None, str | None] | None:
     if history is None:
         return None, "edit_history_missing"
     if not isinstance(history, dict):
@@ -369,6 +451,8 @@ def _history_edit(kind: str, draft: str, history: object) -> tuple[Edit | None, 
         return _change(draft, len(draft), len(draft), after[len(before):])
     if not isinstance(previous, str) or not (command := _classify(previous)) or command.kind in {"undo", "repeat"}:
         return None, "edit_history_invalid"
+    if command.kind == "delete_sentence" and not allow_sentence_delete:
+        return None
     edit, _ = _direct_edit(command, before)
     if edit is None or before[:edit.start] + edit.text + before[edit.end:] != after:
         return None, "edit_history_invalid"
@@ -386,10 +470,14 @@ def propose(text: str, context: dict) -> tuple[Edit | None, str | None] | None:
     command = _classify(text, automatic=mode == "auto")
     if command is None:
         return None
+    allow_sentence_delete = mode == "command" or os.getenv("CYRANO_AUTO_DELETE_SENTENCE", "1") != "0"
+    if command.kind == "delete_sentence" and not allow_sentence_delete:
+        return None
     if not isinstance(draft, str):
         return None, "edit_draft_missing"
     if command.kind in {"undo", "repeat"}:
-        return _history_edit(command.kind, draft, context.get("edit_history"))
+        return _history_edit(command.kind, draft, context.get("edit_history"),
+                             allow_sentence_delete=allow_sentence_delete)
     edit, warning = _direct_edit(command, draft)
     if (mode == "auto" and command.kind in {"replace", "uppercase_literal"}
             and warning in {"edit_target_missing", "edit_target_ambiguous"}):

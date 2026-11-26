@@ -11,7 +11,9 @@ from jsonschema import Draft202012Validator
 import pytest
 
 from cyrano_hoard import VERSION
+from cyrano_hoard.contract import Edit
 from cyrano_hoard.main import create_app
+from cyrano_hoard.rules import edits
 
 from conftest import BASE_URL
 
@@ -217,3 +219,84 @@ def test_deleting_last_sentence_keeps_a_nonempty_prefix_of_multiple_sentences(cl
         assert updated and draft.startswith(updated), draft
         assert updated == (prefix if certain else draft), draft
         assert result["warnings"] == ([] if certain else ["edit_target_ambiguous"]), draft
+
+
+@pytest.mark.parametrize("mode", ("auto", "command"))
+def test_deletion_protects_titles_and_generated_paragraph_separators(client, mode):
+    rng = Random(396308)
+    titles = ("Dr.", "Dra.", "Prof.", "Sra.", "Sr.", "Ing.", "Lic.")
+    breaks = ("\u2028", "\u2029", "\n", "\r\n", "\r")
+    for index in range(70):
+        title = titles[index % len(titles)]
+        pause = breaks[index % len(breaks)]
+        reply = rng.choice(("Gracias.", "Mañana.", "Thanks.", "Prosigamos.", "Adelante."))
+        head = normalize(rng.choice(("NFC", "NFD")), f"Remití el acta {index} al {title}")
+        plain = f"Acta {index}"
+        for prefix, separator, last, certain in (
+            (head, " ", reply, False),
+            (plain, pause, reply, False),
+            (plain + ".", pause, reply, True),
+        ):
+            draft = prefix + separator + last
+            response = client.post("/api/dictation/understand", json={
+                "version": VERSION, "text": "Borra la última frase",
+                "context": {"draft": draft, "edit_mode": mode},
+            })
+            assert response.status_code == 200, response.text
+            result = response.json()
+            updated = draft
+            for edit in reversed(result["edits"]):
+                updated = updated[:edit["start"]] + edit["text"] + updated[edit["end"]:]
+            assert updated and draft.startswith(updated), draft
+            assert updated == (prefix if certain else draft), draft
+            assert result["warnings"] == ([] if certain else ["edit_target_ambiguous"]), draft
+
+
+@pytest.mark.parametrize("draft", (
+    "Primera. Segunda.", "Acta breve\u2029Últimas observaciones.",
+    "Lo comenté al Dr. Prosigamos.", "Se lo conté al Dr. Gracias.",
+))
+def test_deletion_postcondition_rejects_a_whole_draft_from_the_selector(monkeypatch, draft):
+    monkeypatch.setattr(edits, "_last_sentence", lambda view: (0, 0, len(view)))
+    context = {"draft": draft, "edit_mode": "command"}
+    assert edits.propose("Borra la última frase", context) == (None, "edit_target_ambiguous")
+
+
+@pytest.mark.parametrize("bad_edit", (
+    Edit(op="replace", start=1, end=4, text=""),
+    Edit(op="replace", start=8, end=17, text="otra frase"),
+))
+def test_deletion_postcondition_rejects_a_patch_that_does_not_remove_a_suffix(monkeypatch, bad_edit):
+    monkeypatch.setattr(edits, "_change_in_view", lambda *args: (bad_edit, None))
+    context = {"draft": "Primera. Segunda.", "edit_mode": "auto"}
+    assert edits.propose("Borra la última frase", context) == (None, "edit_target_ambiguous")
+
+
+def test_deletion_postcondition_rejects_an_invalid_selector_offset(monkeypatch):
+    monkeypatch.setattr(edits, "_last_sentence", lambda view: (-1, 0, len(view)))
+    context = {"draft": "Primera. Segunda.", "edit_mode": "command"}
+    assert edits.propose("Borra la última frase", context) == (None, "edit_target_ambiguous")
+
+
+def test_config_can_require_command_mode_for_direct_and_repeated_sentence_deletion(client, monkeypatch):
+    monkeypatch.setenv("CYRANO_AUTO_DELETE_SENTENCE", "0")
+    delete = "Borra la última frase"
+    before, after = "Inicio. Una. Dos.", "Inicio. Una."
+    history = {"before": before, "after": after, "command": delete}
+    for text, context, expected_end in (
+        (delete, {"draft": "Primera. Segunda."}, 17),
+        ("Repite lo anterior", {"draft": after, "edit_history": history}, len(after)),
+    ):
+        automatic = client.post("/api/dictation/understand", json={
+            "version": VERSION, "text": text, "context": context,
+        }).json()
+        assert automatic["text_clean"] == text
+        assert automatic["edits"] == automatic["warnings"] == []
+
+        explicit = client.post("/api/dictation/understand", json={
+            "version": VERSION, "text": text, "context": {**context, "edit_mode": "command"},
+        }).json()
+        assert explicit["text_clean"] == ""
+        assert explicit["edits"] == [{"op": "replace", "start": 8 if text == delete else 7,
+                                     "end": expected_end, "text": ""}]
+        assert explicit["warnings"] == []
