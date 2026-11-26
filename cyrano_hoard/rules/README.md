@@ -72,17 +72,21 @@ que separen texto. Las barras entre cifras se conservan.
 El clasificador y la selección analizan una vista NFC. El parche usa las
 posiciones en el borrador original. Para elegir la última frase, el punto,
 la exclamación o la interrogación van seguidos de espacio o del final del
-borrador, con el cierre de comillas o paréntesis si lo hay. Abreviaturas
-como «pág.», «p. ej.» y «e.g.» y los puntos entre cifras quedan dentro de su
-frase. Si el último límite depende de un punto pegado, como en
-«cliente.Nombre», o de un salto de párrafo sin puntuación, el aviso
-`edit_target_ambiguous` conserva el borrador. Una frase posterior separada
-por un límite claro se puede editar.
+borrador. La puntuación interior de paréntesis, corchetes o comillas
+queda en el texto que encierran. Un delimitador abierto o cruzado deja la
+selección en duda. Los puntos entre cifras, en iniciales y en abreviaturas
+como «pág.», «p. ej.» y «e.g.» quedan con esas formas. El punto final de
+una abreviatura también podría cerrar una frase. Si la continuación es
+dudosa, como en «Firma J.R. Recibido el justificante.», el aviso
+`edit_target_ambiguous` conserva el borrador. Las elipsis «...» y «…» siguen
+el mismo criterio. Una frase posterior separada por un límite claro se
+puede editar. El borrado solo vacía el borrador cuando hay una única frase
+clara.
 Las coincidencias literales conservan los emojis compuestos.
 
 El banco `tests/fixtures/edit_commands_es.json` incluye el texto esperado,
 los parches, los avisos y el borrador resultante. Se prueba a través del
-contrato HTTP con `tests/test_edit_commands.py`, junto con los 92 casos de
+contrato HTTP con `tests/test_edit_commands.py`, junto con los 112 casos de
 revisión en `tests/fixtures/edit_commands_reviews_es.json`.
 
 ## Evaluación sin audio
@@ -116,8 +120,10 @@ value with a quoted target or a target of the same type. Labels such as
 «la palabra» can occur in ordinary dictation.
 A sentence boundary requires a period, question mark or exclamation mark
 followed by whitespace or end of text, with closing quotes allowed. Dotted
-identifiers never supply a boundary. An uncertain start of the last sentence
-keeps the draft intact and returns `edit_target_ambiguous`.
+identifiers and punctuation inside balanced delimiters never supply an
+internal boundary. When the final period of an abbreviation could end a
+sentence, or a delimiter is unclosed, an uncertain selection keeps the draft
+intact and returns `edit_target_ambiguous`.
 The [v0 contract](../../docs/CONTRACT.md#draft-edit-commands) specifies patch
 offsets, history and diagnostics. The Spanish command bank in
 `tests/fixtures/edit_commands_es.json` checks classification, patches and the

@@ -181,3 +181,39 @@ def test_dotted_identifiers_never_start_the_last_sentence(client, text, uppercas
             "op": "replace", "start": len(draft) + int(uppercase), "end": len(complete),
             "text": final_sentence.upper() if uppercase else "",
         }], identifier
+
+
+def test_deleting_last_sentence_keeps_a_nonempty_prefix_of_multiple_sentences(client):
+    rng = Random(396307)
+    prefixes = (
+        ("La carta está lista.", True),
+        ("¿Está lista la copia?", True),
+        ("Lee «paso uno. paso dos» en voz alta.", True),
+        ("Revisa (paso uno. paso dos) antes de salir.", True),
+        ("Firma J. R.", False),
+        ("Copias enviadas al U.K.", False),
+        ("Viajaron a EE.UU.", False),
+        ("Dijo «Ya está listo.", False),
+        ("Dejó (dos avisos.", False),
+        ("Terminó el café...", False),
+        ("Terminó el café…", False),
+    )
+    for index in range(128):
+        prefix, certain = prefixes[index % len(prefixes)]
+        if rng.randrange(2):
+            prefix = f"Acta {index}. {prefix}"
+        prefix = normalize(rng.choice(("NFC", "NFD")), prefix)
+        separator = rng.choice((" ", "\u202f", "\t", "\r\n"))
+        draft = prefix + separator + rng.choice(("Recibido el justificante.", "It rained all night."))
+        response = client.post("/api/dictation/understand", json={
+            "version": VERSION, "text": "Borra la última frase",
+            "context": {"draft": draft, "edit_mode": rng.choice(("auto", "command"))},
+        })
+        assert response.status_code == 200, response.text
+        result = response.json()
+        updated = draft
+        for edit in reversed(result["edits"]):
+            updated = updated[:edit["start"]] + edit["text"] + updated[edit["end"]:]
+        assert updated and draft.startswith(updated), draft
+        assert updated == (prefix if certain else draft), draft
+        assert result["warnings"] == ([] if certain else ["edit_target_ambiguous"]), draft

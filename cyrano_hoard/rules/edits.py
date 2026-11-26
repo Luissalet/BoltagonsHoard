@@ -43,13 +43,36 @@ _CHAIN = re.compile(
 _NON_LITERAL_PUNCTUATION = re.compile(
     r'[«»“”"\x60;¡!¿?…–—\\|＼｜]|(?<!\d)[.,:/／⁄∕]|[.,:/／⁄∕](?!\d)'
 )
-_SENTENCE_CANDIDATE = re.compile(r"""(?P<marks>[.!?…]+)[»”")\]\x60]*|\r?\n[ \t]*\r?\n""")
+_SENTENCE_CANDIDATE = re.compile(r"""(?P<marks>[.!?…]+)[»”’"')\]}\x60]*|\r?\n[ \t]*\r?\n""")
 _NEXT_NONSPACE = re.compile(r"\S")
+_ABBREVIATIONS = {
+    "title": ("sr.", "sra.", "srta.", "dr.", "dra.", "d.", "dña.", "mr.", "mrs.", "ms.", "prof."),
+    "reference": ("pág.", "pag.", "págs.", "pags.", "pp.", "núm.", "n.º.", "n.º", "no.", "fig.",
+                  "vol.", "cap.", "art.", "sec.", "ch.", "ref.", "approx."),
+    "example": ("p. ej.", "e.g.", "i.e.", "ej."),
+    "general": ("etc.", "ud.", "uds.", "vs.", "a. m.", "p. m.", "et al.", "p."),
+}
+_INITIAL_LETTER = r"[A-ZÁÉÍÓÚÑÜ]"
+_INITIALS = rf"(?:{_INITIAL_LETTER}{{1,2}}\.[^\S\r\n]*)+{_INITIAL_LETTER}{{1,2}}\.|{_INITIAL_LETTER}\."
+_ABBREVIATION_FORMS = {
+    kind: "|".join(re.escape(item).replace(r"\ ", r"[^\S\r\n]*") for item in entries)
+    for kind, entries in _ABBREVIATIONS.items()
+}
 _ABBREVIATION = re.compile(
-    r"(?<![\w.])(?:"
-    r"(?i:(?:Sr|Sra|Srta|Dr|Dra|D|Dña|Ud|Uds|p|ej|núm|p[áa]gs?|pp)\.|n\.º\.?|e\.g\.|i\.e\.)"
-    r"|(?:[A-ZÁÉÍÓÚÑÜ]{1,2}\.){2,})(?![\w.])"
+    r"(?<![\w.])(?:" + "|".join(
+        rf"(?P<{kind}>(?i:{forms}))" for kind, forms in _ABBREVIATION_FORMS.items()
+    ) + rf"|(?P<initials>{_INITIALS}))(?![\w.])"
 )
+# A standalone I could be a Roman numeral or the English personal pronoun.
+_REFERENCE_VALUE = re.compile(r"(?:\d|(?:I[IVXLCDM]+|[VXLCDM][IVXLCDM]*)\b)")
+_TITLE_NAME = re.compile(r"[^\W\d_]+(?=[.!?,;:]|$)")
+_CONTINUATION = re.compile(r"(?:y|o|and|or|para|for)\s")
+_BRACKETS = {"(": ")", "[": "]", "{": "}"}
+_QUOTES = {"«": "»", "“": "”", "‘": "’", '"': '"', "'": "'", "`": "`"}
+_WRAPPERS = {**_BRACKETS, **_QUOTES}
+_CLOSERS = set(_WRAPPERS.values())
+_QUOTE_SCOPE = 1
+_BRACKET_SCOPE = 2
 _MASK = "\0"
 _JOINER = "\u200d"
 
@@ -130,12 +153,53 @@ def _classify(text: str, *, automatic: bool = False) -> Command | None:
     return None
 
 
+def _sentence_scopes(draft: str) -> bytearray | None:
+    """Record whether each position is inside a quote or a bracketed aside."""
+    scopes = bytearray(len(draft))
+    stack: list[tuple[str, int]] = []
+    bracket_depth = 0
+    for offset, char in enumerate(draft):
+        if stack:
+            scopes[offset] = _BRACKET_SCOPE if bracket_depth else _QUOTE_SCOPE
+        expected = stack[-1][0] if stack else None
+        if char in "'’" and offset and draft[offset - 1].isalnum() and (
+            char != expected or draft[offset + 1:offset + 2].isalnum()
+        ):
+            # Apostrophes in contractions, names and possessives.
+            continue
+        if char == expected:
+            _, scope = stack.pop()
+            bracket_depth -= scope == _BRACKET_SCOPE
+        elif char in _WRAPPERS:
+            scope = _BRACKET_SCOPE if char in _BRACKETS else _QUOTE_SCOPE
+            stack.append((_WRAPPERS[char], scope))
+            bracket_depth += scope == _BRACKET_SCOPE
+        elif char in _CLOSERS:
+            return None
+    return None if stack else scopes
+
+
+def _abbreviation_continues(kind: str, draft: str, following: int, end: int) -> bool:
+    lead = draft[following]
+    if lead in ",;:":
+        return True
+    if kind == "reference":
+        return _REFERENCE_VALUE.match(draft, following, end) is not None
+    if kind == "title":
+        return lead.isupper() and _TITLE_NAME.match(draft, following, end) is not None
+    if kind == "example":
+        return lead.islower() or lead.isdecimal()
+    return _CONTINUATION.match(draft, following, end) is not None
+
+
 def _last_sentence(draft: str) -> tuple[int, int, int] | None:
     """Return the last sentence span when its starting boundary is clear."""
     end = len(draft.rstrip())
-    masked = mask_quotes(draft, fill=_MASK)
+    scopes = _sentence_scopes(draft)
+    if scopes is None:
+        return None
     abbreviation_periods = {
-        offset
+        offset: match.lastgroup if offset == match.end() - 1 else "internal"
         for match in _ABBREVIATION.finditer(draft, 0, end)
         for offset in range(match.start(), match.end())
         if draft[offset] == "."
@@ -148,26 +212,41 @@ def _last_sentence(draft: str) -> tuple[int, int, int] | None:
         if position == end:
             break
         marks = candidate["marks"]
-        in_quote = masked[point] == _MASK
+        scope = scopes[point]
         if not marks:
-            if not in_quote and start < point:
+            if not scope and start < point:
                 uncertain = True
             continue
-        if marks == "." and (
-            point in abbreviation_periods
-            or (point > 0 and draft[point - 1].isdecimal() and draft[point + 1].isdecimal())
+        abbreviation = abbreviation_periods.get(point) if marks == "." else None
+        if abbreviation == "internal" or (
+            marks == "." and point > 0 and draft[point - 1].isdecimal() and draft[point + 1].isdecimal()
         ):
             continue
-        if in_quote and (masked[position] == _MASK or draft[position] in ".!?…"):
+        if scope and scopes[position]:
+            # A draft consisting of a multi-sentence quotation or aside
+            # has no independently removable suffix inside that wrapper.
+            if draft[start] in _WRAPPERS:
+                uncertain = True
+            continue
+        if scope and draft[position] in ".!?…,;:":
+            continue
+        if abbreviation:
+            following = _NEXT_NONSPACE.search(draft, position, end).start()
+            if not _abbreviation_continues(abbreviation, draft, following, end):
+                uncertain = True
             continue
         if not draft[position].isspace():
             uncertain = True
             continue
         following = _NEXT_NONSPACE.search(draft, position, end).start()
         next_char = draft[following]
-        if next_char.islower() and (in_quote or marks.startswith(("…", "..."))):
+        elision = marks.endswith(("…", "..."))
+        if next_char.islower() and (scope or elision):
             continue
-        if marks.endswith("…"):
+        if (
+            scope == _BRACKET_SCOPE or elision
+            or (marks.endswith(".") and (next_char.islower() or next_char.isdecimal()))
+        ):
             uncertain = True
             continue
         separator, start = position, following
