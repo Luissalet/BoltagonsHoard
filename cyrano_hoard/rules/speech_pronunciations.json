@@ -1,0 +1,24 @@
+
+{
+  "es": {
+    "Claude": "clod",
+    "GitHub": "guit jab",
+    "Hugging Face": "jaguin feis",
+    "Playwright": "plei rait",
+    "Qwen": "chuen",
+    "Qwen3": "chuen tres",
+    "Qwen3-TTS": "chuen tres te te ese",
+    "TypeScript": "taip escript",
+    "VoxCPM": "vox ce pe eme",
+    "Whisper": "güísper",
+    "workflow": "guórkflou"
+  },
+  "en": {
+    "Cyrano": "seer ah no",
+    "Qwen": "chwen",
+    "Qwen3": "chwen three",
+    "Qwen3-TTS": "chwen three tee tee ess",
+    "Tesela": "teh seh lah",
+    "VoxCPM": "vox see pee em"
+  }
+}

@@ -38,7 +38,7 @@ cyrano-mcp = "cyrano_hoard.mcp:main"
 include = ["cyrano_hoard*"]
 
 [tool.setuptools.package-data]
-cyrano_hoard = ["static/*", "hoard_link/_data/*.json", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
+cyrano_hoard = ["static/*", "rules/speech_pronunciations.json", "hoard_link/_data/*.json", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
 
 [tool.setuptools.data-files]
 "share/cyrano-hoard" = ["faustus-plugin.json", "app-icon.png"]
