@@ -150,6 +150,7 @@ class DictationResult(WireModel):
     changed: list[str]
     is_final: bool
     timings_ms: Timings
+    warnings: list[str] = Field(default_factory=list)
 
 
 class SessionOpen(DictationOptions):

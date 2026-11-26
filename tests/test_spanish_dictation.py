@@ -49,6 +49,9 @@ def test_phrase_through_http(client, response_schema, case):
     assert result["raw_transcript"] == case["request"]["text"]
     assert result["is_final"] is True
     assert result["timings_ms"]["transcription"] is None
+    assert isinstance(result["warnings"], list)
+    if warning := case["expected"].get("warning"):
+        assert warning in result["warnings"]
     score = compare(case, result)
     assert score["exact"], score
 
@@ -135,6 +138,49 @@ def test_ambiguous_correction_removes_old_spoken_recipient(client):
     resolved = turn("a María Lozano Pérez", "destination")
     assert resolved["fields"]["destination_contact_id"]["value"] == "maria-lozano"
     assert resolved["ambiguous"] == []
+
+
+def test_unspecified_cents_clear_a_previous_spoken_amount(client):
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    initial = turn("veinte euros", "amount")
+    assert initial["fields"]["amount_cents"]["value"] == 2000
+    pending = turn("dos euros y pico", "amount")
+    assert "amount_cents" not in pending["fields"]
+    assert "amount_cents" in pending["missing"]
+    assert pending["changed"] == ["amount_cents"]
+    assert pending["ambiguous"] == [{"field": "amount_cents", "candidates": []}]
+    assert "ambiguous_amount" in pending["warnings"]
+    final = turn("veinte euros cincuenta", "amount")
+    assert final["fields"]["amount_cents"]["value"] == 2050
+    assert final["ambiguous"] == []
+    assert final["warnings"] == []
+
+
+@pytest.mark.parametrize(("text", "candidates"), [
+    ("cincuenta euros «literal» sesenta", [5000, 6000]),
+    ("cincuenta euros, rectifico a sesenta", [5000, 6000]),
+    ("diez euros y diez euros", [1000]),
+    ("veinte euros con…", []),
+    ("veinte euros con cien", []),
+])
+def test_unbound_amount_fragments_never_select_a_value(text, candidates):
+    result = understand(text, schema=phrases.BANK)
+    assert result["fields"] == {}
+    assert result["ambiguities"] == {"amount_cents": candidates}
+
+
+def test_money_repair_preserves_the_original_unit_and_literal_evidence():
+    result = understand("cincuenta céntimos…, quiero decir, sesenta", schema=phrases.BANK)
+    assert result["fields"] == {"amount_cents": 60}
+    assert result["text"] == "sesenta céntimos"
+    assert result["evidence"] == {"amount_cents": "sesenta"}
+
+
+@pytest.mark.parametrize("text", ["a Anna", "a Hana"])
+def test_short_approximate_name_needs_clarification(text):
+    result = understand(text, schema=phrases.BANK, context={"contacts": phrases.CONTACTS})
+    assert "destination_contact_id" not in result["fields"]
 
 
 def test_deterministic_confidence_and_quotes_in_mixed_turn(client):

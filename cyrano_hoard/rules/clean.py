@@ -6,13 +6,24 @@ import re
 import unicodedata
 
 from .identifiers import SPOKEN_DATE
-from .quantities import AMOUNT, NUMBER_WORDS, cents_value, fold
+from .quantities import AMOUNT, CURRENCY_UNIT, EURO_UNIT, NUMBER_WORDS, cents_value, fold
 
 
 _QUOTED = re.compile(r'(«[^»]*»|“[^”]*”|"[^"\n]*"|\x60[^\x60\n]*\x60)')
 _FILLER = r"(?<!\w)(?:e+h+|e+m+|u+m+|m{2,}|h+m+)(?!\w)(?:\s*[,;:]\s*|\s+)?"
-_REPAIR = r"(?:\s*[,.;:]\s*|\s+)(?:perdon(?:ame)?|digo|mejor dicho|no\s*,?\s+mejor|no(?=\s*[,;:]))[\s,;:.]+"
-_AMOUNT_REPAIR = re.compile(rf"(?P<before>{AMOUNT}){_REPAIR}(?P<after>{AMOUNT})")
+_REPAIR_START = r"(?:\s*[,.;:…]+\s*|\s+)"
+_REPAIR_END = r"[\s,;:.…]+"
+_NEGATED_REPAIR = r"no[\s,;:.]+(?:mejor(?:\s+dicho)?|espera)"
+_REPAIR_MARKER = (
+    rf"(?:{_NEGATED_REPAIR}|(?:o\s+)?mejor(?:\s+dicho)?"
+    r"|quiero\s+decir|perdon(?:ame|a)?|corrijo|digo|bueno[\s,]+no)"
+)
+_REPAIR = rf"{_REPAIR_START}(?:{_REPAIR_MARKER}|no(?=\s*[,;:])){_REPAIR_END}"
+_AMOUNT_REPAIR = re.compile(
+    rf"(?P<before>{AMOUNT}){_REPAIR_START}(?:{_REPAIR_MARKER}|no){_REPAIR_END}(?P<after>{AMOUNT})"
+)
+_REPAIR_PREFIX = re.compile(rf"^(?:{_NEGATED_REPAIR}|mejor\s+dicho){_REPAIR_END}(?=\w)")
+_OTHER_CURRENCY = re.compile(r"\s*(?:(?:dolares?|libras?|pesos?|francos?|yenes?)\b|[$£¥])")
 _NAME = r"[^\W\d_]+(?:[-'’][^\W\d_]+)*"
 _DESTINATION = r"(?:a|para|al)"
 _DESTINATION_REPAIR = re.compile(
@@ -62,9 +73,14 @@ def _amount_repair(match: re.Match, source: str) -> str:
     if cents_value(before) is None or cents_value(after) is None:
         return source[match.start():match.end()]
     repaired = _group(source, match, "after")
-    # The currency carries over when only the number is repaired.
-    if re.search(r"(?:\beuros?\b|€)", before) and not re.search(r"(?:\beuros?\b|€|centimos?)", after):
-        repaired += " euros"
+    # Carry over the spoken unit only when the replacement omits its own.
+    if not re.search(CURRENCY_UNIT, after):
+        if _OTHER_CURRENCY.match(fold(source[match.end():])):
+            return source[match.start():match.end()]
+        unit = re.search(EURO_UNIT, before) or re.search(CURRENCY_UNIT, before)
+        if unit:
+            start = match.start("before")
+            repaired += " " + source[start + unit.start():start + unit.end()]
     if "label" in match.groupdict():
         return _group(source, match, "label") + " " + repaired
     return repaired
@@ -107,8 +123,8 @@ def clean_text(text: str) -> str:
     return "".join(part if index % 2 else _clean_part(part) for index, part in enumerate(parts)).strip(" \r\n,;")
 
 
-def mask_quotes(text: str) -> str:
-    return _QUOTED.sub(lambda match: " " * len(match[0]), text)
+def mask_quotes(text: str, *, fill: str = " ") -> str:
+    return _QUOTED.sub(lambda match: fill * len(match[0]), text)
 
 
 def unquote(text: str) -> str:
@@ -125,7 +141,7 @@ def negated_request(text: str) -> bool:
 
 
 def strip_repair_prefix(text: str) -> str:
-    marker = re.match(r"^(?:no\s*,?\s+mejor|mejor dicho)[\s,;:]+(?=\w)", fold(text))
+    marker = _REPAIR_PREFIX.match(fold(text))
     return text[marker.end():] if marker else text
 
 

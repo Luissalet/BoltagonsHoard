@@ -35,6 +35,7 @@ Use **POST /api/dictation/understand** for a single utterance or open a session 
   "ambiguous": [],
   "changed": ["amount_cents", "destination_contact_id"],
   "is_final": true,
+  "warnings": [],
   "timings_ms": {"transcription": null, "rules": 1.2, "validation": 0.2, "total": 1.5}
 }
 ```
@@ -43,9 +44,9 @@ Send exactly one of `text` and `audio`. Audio uses `{"mime_type":"audio/webm","d
 
 `language` defaults to `es-ES`. Vocabulary gives recognition hints. `context.contacts` and `context.accounts` can provide records with `id` and `name`. `context.field` can name the expected schema property, be `auto`, or use a transfer alias such as `amount`, `destination`, `concept`, or `source`.
 
-The optional `schema` is a JSON Schema 2020-12 object. Cyrano validates individual declared properties, including `enum`, numeric bounds, and supported formats such as `date` and `iban`. `missing` lists absent top-level `required` properties in declaration order. The caller validates cross-field constraints. When candidates span several fields, each affected field can carry one candidate. An omitted schema requests free dictation. Local schema references resolve within the submitted schema. Use the amount format and other parsing hints in the rule package for selection.
+The optional `schema` is a JSON Schema 2020-12 object. Cyrano validates individual declared properties, including `enum`, numeric bounds, and supported formats such as `date` and `iban`. `missing` lists absent top-level `required` properties in declaration order. The caller validates cross-field constraints. When candidates span several fields, each affected field can carry one candidate. An ambiguous field can have an empty candidate list when its value cannot be computed exactly, as in “dos euros y pico”. An omitted schema requests free dictation. Local schema references resolve within the submitted schema. Use the amount format and other parsing hints in the rule package for selection.
 
-Each field contains its normalized `value` and a literal `quote` from the raw input. Manual values have a null quote. `confidence` is 0–1 when the engine can supply an estimate. Ambiguous choices arrive as `{"field":"destination_contact_id","candidates":["maria1","maria2"]}`. `changed` lists fields whose values were added, cleared, or replaced. `is_final` defaults to true. Explicit provisional input returns false.
+Each field contains its normalized `value` and a literal `quote` from the raw input. Manual values have a null quote. `confidence` is 0–1 when the engine can supply an estimate. Ambiguous choices arrive as `{"field":"destination_contact_id","candidates":["maria1","maria2"]}`. `changed` lists fields whose values were added, cleared, or replaced. `is_final` defaults to true. Explicit provisional input returns false. The optional `warnings` array carries machine-readable diagnostics for the latest turn, for example `invalid_iban` or `ambiguous_amount`.
 
 `edits` reserve half-open Unicode code point offsets into `context.draft`. A replacement is `{"op":"replace","start":0,"end":3,"text":"..."}`. Spoken editing and rewriting are later capabilities. Stage timings are milliseconds. Text skips transcription and gives that stage a null time.
 

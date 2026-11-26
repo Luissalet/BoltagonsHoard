@@ -10,7 +10,7 @@ from typing import Any
 
 from .clean import mask_quotes, unquote
 from .identifiers import date_mentions, date_value, iban_candidate, valid_iban
-from .quantities import AMOUNT, NUMBER, cents_value, fold, number_value
+from .quantities import AMOUNT, CURRENCY_UNIT, EURO_UNIT, NUMBER, cents_value, fold, number_value
 
 
 _CUES = {
@@ -40,8 +40,10 @@ _FORMATS = {
 }
 _TYPES = {"integer": "integer", "number": "number", "boolean": "boolean", "string": "text"}
 _ROLES = {"amount", "destination", "iban", "source", "concept"}
-_AMOUNT_MENTION = re.compile(rf"(?<![\w.,/:])(?:menos\s+|[-−+]\s*)?{AMOUNT}")
-_AMOUNT_UNIT = re.compile(r"\b(?:euros?|eur|centimos?|con|coma|punto)\b|€")
+_AMOUNT_MENTION = re.compile(rf"(?<![\w.,/:\-−+]){AMOUNT}")
+_AMOUNT_UNIT = re.compile(rf"{CURRENCY_UNIT}|\b(?:con|coma|punto)\b")
+_EURO_WITH_SUFFIX = re.compile(rf"{EURO_UNIT}\s+\w")
+_AMOUNT_PENDING = re.compile(r"\s+(?:con|y)[\s.…]*$")
 _LITERAL_IBAN = re.compile(r"[a-z]{2}(?:\d{2}|\s+\d{2})(?=[a-z0-9 ,.-])")
 _NEGATIVE_OR_CONTROL = re.compile(r"(?:no|si|vale|de acuerdo|confirmo|correcto|adelante|cancela|cancelar)$")
 _BOOL = {"si": True, "vale": True, "de acuerdo": True, "verdadero": True, "no": False, "falso": False}
@@ -143,17 +145,40 @@ def _is_iban(text: str) -> bool:
     return bool(re.search(r"\biban\b", normal) or _LITERAL_IBAN.match(normal))
 
 
-def _currency_mentions(text: str) -> list[tuple[int, Match]]:
+def _currency_mentions(text: str) -> tuple[int | None, list[Match], bool]:
+    """Report the first monetary span, plausible values and unresolved material."""
+    first = None
+    monetary_spans = 0
     candidates = []
-    search = fold(mask_quotes(text))
-    for match in _AMOUNT_MENTION.finditer(search):
-        phrase = re.sub(r"\s+y$", "", match[0])
-        if re.match(r"\s*(?:[%‰]|por ciento\b)", search[match.end():]):
+    unresolved = False
+    # A literal quote separates adjacent amount fragments.
+    search = fold(mask_quotes(text, fill="|"))
+    for span in _AMOUNT_MENTION.finditer(search):
+        phrase = span[0]
+        remaining = search[span.end():]
+        if re.match(r"\s*(?:[%‰]|por ciento\b)", remaining):
             continue
-        if _AMOUNT_UNIT.search(phrase) and (value := cents_value(phrase)) is not None:
-            quote = text[match.start():match.start() + len(phrase)].strip()
-            candidates.append((match.start(), Match(value, quote)))
-    return candidates
+        value = cents_value(phrase)
+        if _AMOUNT_UNIT.search(phrase):
+            monetary_spans += 1
+            if first is None:
+                first = span.start()
+            if _AMOUNT_PENDING.fullmatch(remaining) or (value is None and _EURO_WITH_SUFFIX.search(phrase)):
+                # An unfinished, approximate or invalid fractional suffix
+                # cannot stand for the exact integer part.
+                unresolved = True
+                continue
+        elif first is None or (phrase in {"un", "una"} and re.match(r"\s+\w", remaining)):
+            continue
+        else:
+            # With an explicit amount already present, a second unbound
+            # numeral can be a correction. The words between the two did
+            # not establish which figure to use.
+            unresolved = True
+        if value is not None:
+            candidates.append(Match(value, text[span.start():span.end()]))
+
+    return first, candidates, unresolved or monetary_spans > 1
 
 
 def _catalog(field: Field, context: dict, vocabulary: list[str]) -> list[tuple[str, str]]:
@@ -204,8 +229,10 @@ def _choices(phrase: str, catalog: list[tuple[str, str]], kind: str) -> list[Mat
             score = 1.0
         elif kind == "contact" and len(key) >= 3 and candidate.startswith(key + " "):
             score = 0.92
-        elif kind in {"contact", "account"} and len(key) >= 4 and not re.search(r"\d", key):
+        elif kind in {"contact", "account"} and len(key.replace(" ", "")) >= 5 and not re.search(r"\d", key):
             compared = candidate.split()[0] if kind == "contact" and " " not in key else candidate
+            if len(compared.replace(" ", "")) < 5:
+                continue
             score = SequenceMatcher(None, key, compared, autojunk=False).ratio()
             if score < 0.83:
                 continue
@@ -249,6 +276,7 @@ def extract(
     targets = _targets(field, clauses, expected, implicit, auto)
     matches: dict[Any, Match] = {}
     invalid_iban = False
+    unresolved_amount = False
 
     def add(match: Match) -> None:
         previous = matches.get(match.value)
@@ -259,16 +287,28 @@ def extract(
             for alternative in re.split(r"\s+o\s+", value):
                 if (cents := cents_value(alternative)) is not None:
                     add(Match(cents, alternative))
-        if implicit:
-            for role, value in clauses:
-                if role in {"", "amount", "source", "destination", field.name} and not _is_iban(value):
-                    for _, match in _currency_mentions(value):
-                        add(match)
+        scoped = set(targets)
+        saw_currency = False
+        for role, value in clauses:
+            inferred = implicit and role in {"", "amount", "source", "destination", field.name}
+            if ((role, value) in scoped or inferred) and not _is_iban(value):
+                offset, amounts, unresolved = _currency_mentions(value)
+                if offset is not None:
+                    saw_currency = True
+                elif saw_currency and role == "destination" and (number := cents_value(value)) is not None:
+                    # A weak destination cue can also introduce the replacement
+                    # number in an unfamiliar correction, such as “rectifico a”.
+                    amounts.append(Match(number, value))
+                    unresolved = True
+                for match in amounts:
+                    add(match)
+                unresolved_amount |= unresolved
     elif kind in {"contact", "account", "choice"}:
         catalog = _catalog(field, context, vocabulary)
         for _, value in targets:
-            amounts = _currency_mentions(value)
-            value = _trim(value[:amounts[0][0]]) if amounts else value
+            offset, _, _ = _currency_mentions(value)
+            if offset is not None:
+                value = _trim(value[:offset])
             if _is_iban(value):
                 continue
             for alternative in re.split(r"\s+o\s+", value):
@@ -306,7 +346,7 @@ def extract(
         for role, value in targets:
             if role not in {"", "concept_reply"} or not _NEGATIVE_OR_CONTROL.fullmatch(fold(value)):
                 add(Match(unquote(value), value))
-    if len(matches) > 1:
+    if len(matches) > 1 or unresolved_amount:
         return list(matches.values()), f"ambiguous_{kind}"
     if invalid_iban:
         return [], "invalid_iban"

@@ -10,7 +10,7 @@ from typing import Any
 
 from .clean import cancelled, clean_text, is_edit_command, negated_request, strip_repair_prefix
 from .fields import Field, Match, extract, split_turn
-from .quantities import fold
+from .quantities import CURRENCY_UNIT, fold
 
 
 _FIELD_ROLES = {"amount", "destination", "concept", "source"}
@@ -35,10 +35,9 @@ def _literal_quote(raw: str, phrase: str) -> str:
         return raw[words[first.b].start():words[last.b + last.size - 1].end()]
     # A repaired amount may carry over its preceding currency in clean text.
     # In that case only the final alternative is a contiguous spoken quote.
-    if len(sought) > 1 and sought[-1] in {"euros", "euro", "eur"}:
-        number = re.sub(r"\s+\S+$", "", phrase)
-        if number in raw:
-            return number
+    carried_unit = re.search(rf"\s+{CURRENCY_UNIT}$", fold(phrase))
+    if carried_unit and (number := phrase[:carried_unit.start()]) in raw:
+        return number
     return raw
 
 
@@ -91,12 +90,12 @@ def _analyze(
             spec, clauses, expected=expected, implicit=implicit, auto=requested == "auto", reference=reference,
             context=context, vocabulary=vocabulary or [],
         )
-        if len(matches) == 1:
-            output["fields"][spec.name] = _candidate(text, matches[0])
-        elif len(matches) > 1:
+        if len(matches) > 1 or warning == "ambiguous_amount":
             output["ambiguous"].append({
-                "field": spec.name, "candidates": [_candidate(text, match) for match in matches],
+                "field": spec.name, "candidates": [match.value for match in matches],
             })
+        elif len(matches) == 1:
+            output["fields"][spec.name] = _candidate(text, matches[0])
         if warning and warning not in output["warnings"]:
             output["warnings"].append(warning)
 
@@ -108,7 +107,7 @@ def _analyze(
     if len(destinations) > 1:
         for name in destinations:
             if name in output["fields"]:
-                output["ambiguous"].append({"field": name, "candidates": [output["fields"].pop(name)]})
+                output["ambiguous"].append({"field": name, "candidates": [output["fields"].pop(name)["value"]]})
         output["warnings"].append("ambiguous_destination")
     return output
 
@@ -126,7 +125,6 @@ def understand(text: str, **options) -> dict[str, Any]:
         "evidence": {name: field["quote"] for name, field in fields.items()},
         "field_confidence": {name: field["confidence"] for name, field in fields.items()},
         **({"ambiguities": {
-            item["field"]: [candidate["value"] for candidate in item["candidates"]]
-            for item in result["ambiguous"]
+            item["field"]: item["candidates"] for item in result["ambiguous"]
         }} if result["ambiguous"] else {}),
     }

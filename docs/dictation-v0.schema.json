@@ -109,7 +109,6 @@
           },
           "candidates": {
             "type": "array",
-            "minItems": 1,
             "uniqueItems": true
           }
         }
@@ -124,6 +123,12 @@
     },
     "is_final": {
       "type": "boolean"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "timings_ms": {
       "type": "object",

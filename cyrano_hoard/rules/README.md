@@ -26,6 +26,13 @@ los nombres de una transferencia se puede declarar `x-cyrano-role` con
 Por ejemplo, `importe_cent` con formato `amount_cents` y `origen` con formato
 `account` y rol `source`.
 
+Las correcciones claras de un importe sustituyen la cifra anterior. Se aceptan
+fracciones como «doce euros y medio» y «veinte euros cincuenta». Con «dos euros
+y pico» o con cifras sin una relación clara, el importe queda pendiente.
+La API devuelve la ambigüedad, las alternativas exactas disponibles y el
+aviso de diagnóstico. Para sustituir un concepto de texto libre en una sesión,
+repite su etiqueta, por ejemplo «no, concepto comida».
+
 El contrato HTTP calcula los campos ausentes y el servicio de sesión conserva
 los campos entre intervenciones. Aquí solo se interpreta cada frase.
 Las órdenes de reescritura sobre un borrador se identifican con el diagnóstico
@@ -46,8 +53,8 @@ del original y exactitud del estado acumulado.
 
 The same deterministic Spanish rules process typed text and a transcript.
 The caller supplies the schema and optional vocabulary or candidate lists.
-Values include a literal quote from the turn. Ambiguous values are withheld
-and returned as candidates. Relative dates require an ISO reference date.
+Values include a literal quote from the turn. Unclear amounts remain unset
+and return an ambiguity with available exact candidates and a diagnostic code. Relative dates require an ISO reference date.
 The API validates schema constraints and can accumulate proposals in a session.
 Run `python -m cyrano_hoard.rules.benchmark` to evaluate the text-only API.
 Draft rewrites and microphone accuracy are outside this text benchmark.

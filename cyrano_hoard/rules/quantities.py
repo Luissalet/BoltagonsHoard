@@ -37,12 +37,25 @@ _HUNDREDS = {
 _HUNDREDS.update({word[:-2] + "as": value for word, value in list(_HUNDREDS.items()) if value > 100})
 _STANDALONE = {**_UNITS, **_TEENS, **_TWENTIES, **_TENS, **_HUNDREDS, "cien": 100}
 NUMBER_WORDS = frozenset((*_STANDALONE, "mil", "millon", "millones", "y"))
-NUMBER_PART = r"(?:[0-9]+(?:[.,][0-9]+)*|" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + r")"
-NUMBER = rf"(?<!\w){NUMBER_PART}(?:\s+{NUMBER_PART})*(?!\w)"
-AMOUNT = (
-    rf"{NUMBER}(?:\s*(?:euros?|eur|€)(?!\w))?"
-    rf"(?:\s+(?:con|coma|punto|y)\s+{NUMBER}(?:\s+centimos?)?|\s+centimos?)?"
+NUMBER_PART = r"(?:[0-9]+(?:[.,][0-9]+)*|" + "|".join(
+    sorted(NUMBER_WORDS - {"y"}, key=lambda word: (-len(word), word))
+) + r")"
+NUMBER = rf"(?<!\w){NUMBER_PART}(?:\s+(?:y\s+)?{NUMBER_PART})*(?!\w)"
+EURO_UNIT = r"(?:euros?|eur|€)(?!\w)"
+CENT_UNIT = r"centimos?\b"
+CURRENCY_UNIT = rf"(?:{EURO_UNIT}|{CENT_UNIT})"
+_AMOUNT_FRACTION = rf"{NUMBER}(?:\s+{CENT_UNIT})?"
+# A second quantity with its own euro unit is a separate amount.
+_EURO_TAIL = (
+    rf"(?:(?!\s+(?:(?:con|y)\s+)?{NUMBER}\s*{EURO_UNIT})"
+    rf"\s+(?:(?:con|y)\s+(?:medio|pico)\b|(?:(?:con|y)\s+)?{_AMOUNT_FRACTION}))?"
 )
+AMOUNT = (
+    rf"(?<!\w)(?:menos\s+|mas\s+|[-−+]\s*)?{NUMBER}"
+    rf"(?:\s*{EURO_UNIT}{_EURO_TAIL}|\s+{CENT_UNIT}"
+    rf"|\s+(?:con|coma|punto)\s+{NUMBER}(?:\s*{CURRENCY_UNIT})?)?"
+)
+_EURO = re.compile(EURO_UNIT)
 
 
 def _under_thousand(words: list[str]) -> int | None:
@@ -127,23 +140,32 @@ def number_value(text: str) -> Decimal | None:
     return sign * value
 
 
+def _with_cents(left: str, right: str) -> int | None:
+    whole = number_value(left)
+    if whole is None or whole.as_tuple().exponent < 0:
+        return None
+    fraction = "50" if right == "medio" else _fraction(re.sub(rf"\s+{CENT_UNIT}$", "", right))
+    if fraction is None or len(fraction) > 2:
+        return None
+    cents = int(whole) * 100
+    return cents - int(fraction) if left.startswith(("menos ", "-", "−")) else cents + int(fraction)
+
+
 def cents_value(text: str) -> int | None:
-    """Parse a complete EUR amount. «Con cinco» is five cents; «coma cinco» is fifty."""
+    """Parse a full EUR phrase. «Con cinco» is five cents; «coma cinco» is fifty."""
     text = " ".join(fold(text).split())
-    # «Y» between spoken tens and units belongs to the integer. It separates
-    # cents only after a currency word.
-    text = re.sub(r"\s*(?:euros?|eur|€)\s+y\s+", " con ", text)
-    text = re.sub(r"\s*(?:euros?|eur|€)(?=\s+con\b|$)", "", text).strip()
+    if euro := _EURO.search(text):
+        left = text[:euro.start()].strip()
+        tail = text[euro.end():].strip()
+        if tail:
+            # A suffix after an explicit euro unit is in cents, except when
+            # another euro unit makes it a second independent amount.
+            return _with_cents(left, re.sub(r"^(?:con|y)\s+", "", tail))
+        text = left
     if " con " in text:
-        left, right = text.split(" con ", 1)
-        whole = number_value(left)
-        fraction = _fraction(re.sub(r"\s+centimos?$", "", right))
-        if whole is None or whole != whole.to_integral_value() or fraction is None or len(fraction) > 2:
-            return None
-        cents = int(whole) * 100
-        return cents - int(fraction) if left.startswith(("menos ", "-", "−")) else cents + int(fraction)
-    if re.search(r"\s+centimos?$", text):
-        value = number_value(re.sub(r"\s+centimos?$", "", text))
+        return _with_cents(*text.split(" con ", 1))
+    if re.search(rf"\s+{CENT_UNIT}$", text):
+        value = number_value(re.sub(rf"\s+{CENT_UNIT}$", "", text))
         return int(value) if value is not None and value == value.to_integral_value() else None
     value = number_value(text)
     if value is None or value.as_tuple().exponent < -2:
