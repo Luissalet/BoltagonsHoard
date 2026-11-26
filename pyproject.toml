@@ -24,12 +24,16 @@ dev = ["pytest>=8"]
 
 [project.scripts]
 cyrano-hoard = "cyrano_hoard.__main__:main"
+cyrano-mcp = "cyrano_hoard.mcp:main"
 
 [tool.setuptools.packages.find]
 include = ["cyrano_hoard*"]
 
 [tool.setuptools.package-data]
 cyrano_hoard = ["static/*", "hoard_link/_data/*.json", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
+
+[tool.setuptools.data-files]
+"share/cyrano-hoard" = ["faustus-plugin.json", "app-icon.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

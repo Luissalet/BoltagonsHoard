@@ -1,17 +1,22 @@
 import json
 from pathlib import Path
 
-from fastapi.testclient import TestClient
+import pytest
 from jsonschema import Draft202012Validator
 
 from cyrano_hoard import VERSION
-from cyrano_hoard.main import create_app
+from cyrano_hoard import main
 
 SCHEMAS = Path(__file__).resolve().parents[1] / "docs"
 
 
-def test_health_and_text_contract():
-    client = TestClient(create_app())
+def check_schema(name, value):
+    draft = json.loads((SCHEMAS / name).read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(draft)
+    Draft202012Validator(draft).validate(value)
+
+
+def test_health_and_text_contract(client):
     request = {
         "version": VERSION, "text": "Hola",
         "schema": {"type": "object", "properties": {"concept": {"type": "string"}}, "required": ["concept"]},
@@ -20,17 +25,88 @@ def test_health_and_text_contract():
     response = client.post("/api/dictation/understand", json=request)
     assert response.status_code == 200
     result = response.json()
-    for name, value in (("dictation-v0.request.schema.json", request), ("dictation-v0.schema.json", result)):
-        Draft202012Validator(json.loads((SCHEMAS / name).read_text(encoding="utf-8"))).validate(value)
-    assert result["text"].startswith("Hola")
-    assert result["missing"] == ["concept"]
+    check_schema("dictation-v0.request.schema.json", request)
+    check_schema("dictation-v0.schema.json", result)
+    assert result["raw_transcript"] == "Hola"
+    assert result["text_clean"].startswith("Hola")
     assert result["timings_ms"]["transcription"] is None
 
 
-def test_wrong_version_and_both_inputs_fail():
-    client = TestClient(create_app())
-    for request in (
-        {"version": "unknown", "text": "hola"},
-        {"version": VERSION, "text": "hola", "audio": {"mime_type": "audio/wav", "data_base64": "eA=="}},
-    ):
-        assert client.post("/api/dictation/understand", json=request).status_code == 422
+@pytest.mark.parametrize("invalid", [
+    {"version": "unknown", "text": "hola"},
+    {"version": VERSION, "text": "hola", "audio": None},
+    {"version": VERSION, "text": None},
+    {"version": VERSION, "text": "   "},
+    {"version": VERSION, "text": "hola", "schema": {"type": "object", "required": [10]}},
+    {"version": VERSION, "text": "hola", "vocabulary": ["  "]},
+    {"version": VERSION, "text": "hola", "audio": {"mime_type": "audio/wav", "data_base64": "eA=="}},
+])
+def test_invalid_input(client, invalid):
+    response = client.post("/api/dictation/understand", json=invalid)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_arguments"
+    assert all("input" not in issue for issue in response.json()["detail"]["issues"])
+
+
+def test_only_declared_valid_fields_and_literal_evidence_survive(client, monkeypatch):
+    output = main.RulesResult(
+        text="A María, por 20 euros.",
+        fields={"amount_cents": 2000, "extra": "x", "date": "2026-02-30",
+                "iban": "ES0021000418450200051332", "concept": "invented"},
+        evidence={"amount_cents": "veinte euros", "concept": "invented"},
+        ambiguities={"contact": ["x", "m1", "m2", "m1"], "single": ["alt"]},
+        field_confidence={"amount_cents": 0.8},
+    )
+    monkeypatch.setattr(main, "_rules", lambda *_: output)
+    raw = "a María por veinte euros"
+    response = client.post("/api/dictation/understand", json={
+        "version": VERSION, "text": raw,
+        "schema": {"type": "object", "properties": {
+            "amount_cents": {"type": "integer", "minimum": 1},
+            "date": {"type": "string", "format": "date"},
+            "iban": {"type": "string", "format": "iban"},
+            "contact": {"type": "string", "enum": ["m1", "m2"]},
+            "single": {"type": "string", "enum": ["alt"]},
+            "concept": {"type": "string"},
+        }, "required": ["contact", "amount_cents", "date", "iban", "concept"]},
+    })
+    assert response.status_code == 200
+    result = response.json()
+    check_schema("dictation-v0.schema.json", result)
+    assert result["raw_transcript"] == raw
+    assert result["fields"] == {"amount_cents": {
+        "value": 2000, "quote": "veinte euros", "validation": "valid", "confidence": 0.8,
+    }}
+    assert result["ambiguous"] == [
+        {"field": "contact", "candidates": ["m1", "m2"]},
+        {"field": "single", "candidates": ["alt"]},
+    ]
+    assert result["missing"] == ["contact", "date", "iban", "concept"]
+    assert result["changed"] == ["amount_cents"]
+
+
+def test_schema_refs_resolve_locally_without_network(client, monkeypatch):
+    monkeypatch.setattr(main, "_rules", lambda text, _: main.RulesResult(text=text, fields={"amount": 5}))
+    schema = {"type": "object", "$defs": {"value": {"type": "integer"}},
+              "properties": {"amount": {"$ref": "#/$defs/value"}}}
+    response = client.post("/api/dictation/understand", json={"version": VERSION, "text": "cinco", "schema": schema})
+    assert response.json()["fields"]["amount"]["value"] == 5
+    schema["properties"]["amount"]["$ref"] = "http://127.0.0.1:1/example"
+    response = client.post("/api/dictation/understand", json={"version": VERSION, "text": "cinco", "schema": schema})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_schema"
+
+
+def test_agent_read_tools_require_the_family_token(tmp_path):
+    from fastapi.testclient import TestClient
+
+    interop = TestClient(main.create_app(data_dir=tmp_path), base_url="http://127.0.0.1:5253")
+    catalog = {tool["name"]: tool for tool in interop.get("/api/agent/tools").json()["tools"]}
+    assert catalog["dictation_understand"]["annotations"]["readOnlyHint"]
+    assert not catalog["dictation_session_fix"]["annotations"]["readOnlyHint"]
+    call = {"name": "dictation_understand", "arguments": {"text": "Hola"}}
+    assert interop.post("/api/agent/call", json=call).status_code == 401
+    token = (tmp_path / "mcp-token").read_text().strip()
+    result = interop.post("/api/agent/call", json=call, headers={"Authorization": f"Bearer {token}"})
+    assert result.json()["version"] == VERSION
+    assert result.json()["raw_transcript"] == "Hola"

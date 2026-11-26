@@ -1,6 +1,6 @@
 # Cyrano dictation v0
 
-HTTP endpoint **POST /api/dictation/understand**. Send JSON with `version: "cyrano.dictation/v0"` and exactly one of `text` or `audio`. Both forms return the same [response schema](dictation-v0.schema.json). See the [request schema](dictation-v0.request.schema.json).
+Use **POST /api/dictation/understand** for a single utterance or open a session to accumulate fields. Both paths return a [dictation result](dictation-v0.schema.json). The [request schema](dictation-v0.request.schema.json) describes the standalone endpoint.
 
 ```json
 {
@@ -11,8 +11,8 @@ HTTP endpoint **POST /api/dictation/understand**. Send JSON with `version: "cyra
   "schema": {
     "type": "object",
     "properties": {
-      "amount_cents": {"type": "integer", "minimum": 1},
-      "destination_contact_id": {"type": "string", "enum": ["lucia"]},
+      "amount_cents": {"type": "integer", "format": "amount_cents", "minimum": 1},
+      "destination_contact_id": {"type": "string", "format": "contact", "enum": ["lucia"]},
       "concept": {"type": "string", "minLength": 1}
     },
     "required": ["amount_cents", "destination_contact_id", "concept"]
@@ -21,28 +21,74 @@ HTTP endpoint **POST /api/dictation/understand**. Send JSON with `version: "cyra
 }
 ```
 
-Example result with a rules engine that resolves the amount and contact:
-
 ```json
 {
   "version": "cyrano.dictation/v0",
-  "text": "200 euros para Lucía.",
-  "operations": [],
-  "fields": {"amount_cents": 20000, "destination_contact_id": "lucia"},
+  "raw_transcript": "doscientos euros para Lucía",
+  "text_clean": "200 euros para Lucía.",
+  "edits": [],
+  "fields": {
+    "amount_cents": {"value": 20000, "quote": "doscientos euros", "validation": "valid", "confidence": null},
+    "destination_contact_id": {"value": "lucia", "quote": "Lucía", "validation": "valid", "confidence": null}
+  },
   "missing": ["concept"],
-  "confidence": null,
-  "timings_ms": {"transcription": null, "rules": 1.2, "total": 1.6},
-  "warnings": []
+  "ambiguous": [],
+  "changed": ["amount_cents", "destination_contact_id"],
+  "is_final": true,
+  "timings_ms": {"transcription": null, "rules": 1.2, "validation": 0.2, "total": 1.5}
 }
 ```
 
-- `audio` carries `{"mime_type":"audio/webm","data_base64":"..."}`, with plain base64 and up to 12 MiB decoded. The common transcription service supplies the text. A 503 with `detail.code: "transcription_unavailable"` leaves the caller able to use the text path. Validation failures return 422.
-- `language` defaults to `es-ES`. Vocabulary gives recognition hints. `context` is caller-supplied context, including optional `contacts` and `accounts` records with `id` and `name`, and `field: "auto" | "amount" | "destination" | "concept" | "source"`.
-- `schema` describes the desired top-level object with JSON Schema 2020-12. Only declared properties with valid values are returned. `missing` lists absent names from top-level `required` in declaration order. The caller applies cross-field constraints and decides when to ask for clarification. Omitted `schema` requests clean text only.
-- `operations` describe edits to `context.draft`. Each is `{"op":"replace","start":0,"end":3,"text":"..."}`, with half-open Unicode code point offsets into the original draft. V0 accepts an empty operations list and leaves edit commands to a later release.
-- `confidence` is a number from 0 to 1 when the engine can supply an estimate, otherwise null. `warnings` contains machine-readable codes. `timings_ms` records wall time for transcription, rules and the full request. Text requests use null for transcription.
-- The same request can be repeated. It does not write a draft, retain audio, confirm a transfer or perform another application action. Clients own their dialogue state and confirmation.
+Send exactly one of `text` and `audio`. Audio uses `{"mime_type":"audio/webm","data_base64":"..."}` with plain base64, up to 12 MiB decoded. The common transcription service produces `raw_transcript`. A 503 with `detail.code = "transcription_unavailable"` leaves the text path available. Empty audio recognition returns 422 with code `no_speech`. Invalid input returns 422.
 
-## Rules integration
+`language` defaults to `es-ES`. Vocabulary gives recognition hints. `context.contacts` and `context.accounts` can provide records with `id` and `name`. `context.field` can name the expected schema property, be `auto`, or use a transfer alias such as `amount`, `destination`, `concept`, or `source`.
 
-Provide `cyrano_hoard.rules.understand(text, *, language, vocabulary, schema, context)` returning a mapping with `text` and optional `fields`, `operations`, `confidence`, `warnings`. The service adds the version, validates extracted values, and computes missing fields and timings. For the transfer profile the app can declare `source_account_id`, `destination_account_id`, `destination_contact_id`, `destination_iban`, `amount_cents` and `concept`. Ambiguous contact matches leave the destination unset and can emit a warning.
+The optional `schema` is a JSON Schema 2020-12 object. Cyrano validates individual declared properties, including `enum`, numeric bounds, and supported formats such as `date` and `iban`. `missing` lists absent top-level `required` properties in declaration order. The caller validates cross-field constraints. When candidates span several fields, each affected field can carry one candidate. An omitted schema requests free dictation. Local schema references resolve within the submitted schema. Use the amount format and other parsing hints in the rule package for selection.
+
+Each field contains its normalized `value` and a literal `quote` from the raw input. Manual values have a null quote. `confidence` is 0–1 when the engine can supply an estimate. Ambiguous choices arrive as `{"field":"destination_contact_id","candidates":["maria1","maria2"]}`. `changed` lists fields whose values were added, cleared, or replaced. `is_final` defaults to true. Explicit provisional input returns false.
+
+`edits` reserve half-open Unicode code point offsets into `context.draft`. A replacement is `{"op":"replace","start":0,"end":3,"text":"..."}`. Spoken editing and rewriting are later capabilities. Stage timings are milliseconds. Text skips transcription and gives that stage a null time.
+
+## Incremental dictation
+
+Session creation accepts version, language, vocabulary, schema and context. Routes below are relative to `/api/dictation/sessions`.
+
+| Method and suffix | Request | Effect |
+|---|---|---|
+| `POST /` | Options as above | Opens an empty session |
+| `GET /{session_id}` | — | Reads the last committed result |
+| `POST /{session_id}/turn` | `version`, text or audio, optional `context`, `is_final` and `revision` | Runs one utterance using the session schema and vocabulary |
+| `PATCH /{session_id}/fields` | `{"fields":{"concept":"Alquiler"},"clear":[],"revision":0}` | Fixes typed fields or clears selected fields |
+| `DELETE /{session_id}` | — | Cancels the session |
+| `POST /{session_id}/undo` | `{"undo_token":"…"}` | Undoes the latest session write |
+
+Session routes return `session_id`, `state`, `revision`, `expires_in_s`, `result`, and `undo_token`. Final turns merge their validated fields. A new ambiguity clears the previous spoken value of that field while preserving a typed value. A typed value holds until the user changes or clears it. A provisional turn previews proposed values without advancing the revision. Stale concurrent writes return 409 `session_changed`. Sessions are in memory and expire after 15 minutes of inactivity. Cancellation can be undone within that window. The app handles questions, confirmation and application actions.
+
+## Rules interface
+
+Provide `cyrano_hoard.rules.understand(text, *, language, vocabulary, schema, context)`. The mapping contains `text` and may contain plain extracted `fields`, `evidence` per field, `ambiguities` per field, `operations`, `confidence`, `field_confidence`, and diagnostic `warnings`. Cyrano checks the values and evidence. If rules omit evidence for a valid field, the quote is the complete raw utterance. Cyrano rejects an explicit quote missing from the original text. It infers missing and changed fields from session state and the declared schema.
+
+The simulated transfer can declare `source_account_id`, `destination_account_id`, `destination_contact_id`, `destination_iban`, `amount_cents`, and `concept`. The banking app applies its exactly-one destination condition and confirms independently.
+
+
+## Client calls
+
+Python accepts audio bytes with a MIME type or a local file path. Session methods use the same result envelope as HTTP.
+
+```python
+from cyrano_hoard.client import DictationClient
+
+with DictationClient() as cyrano:
+    result = cyrano.understand_text("doscientos euros para Lucía", schema=app_schema)
+    print(result["text_clean"])
+```
+
+The JavaScript module accepts a browser `Blob` for audio. Use the app's same-origin proxy as the base URL in an embedded page.
+
+```js
+import { DictationClient } from "./cyrano-client.js";
+
+const cyrano = new DictationClient({ baseUrl: localProxy });
+const result = await cyrano.understandAudio(recording, { schema: appSchema });
+if (result.is_final) updateForm(result.fields, result.missing);
+```

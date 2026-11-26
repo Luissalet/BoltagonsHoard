@@ -1,46 +1,210 @@
-"""HTTP service for local dictation."""
+"""HTTP and agent entry points for local dictation."""
 
+from __future__ import annotations
+
+import os
 from importlib import import_module
+from importlib.util import find_spec
+from pathlib import Path
 from time import perf_counter
+from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 
-from . import SERVICE, VERSION, __version__, display_name
-from .contract import DictationRequest, DictationResult, RulesResult, Timings, checked_fields
-from .hoard_link.service import health_router
+from . import APP_ID, DEFAULT_PORT, SERVICE, VERSION, __version__, display_name, manifest_path
+from .contract import (
+    Ambiguity, AudioArguments, DictationOptions, DictationRequest, DictationResult, FieldValue,
+    RulesResult, SessionAgentFix, SessionAgentTurn, SessionAgentUndo, SessionFix, SessionOpen,
+    SessionRef, SessionTurn, SessionUndo, SessionView, TextArguments, Timings, UploadTurn,
+    checked_fields, checked_operations,
+)
+from .hoard_link import fam_media, family
+from .hoard_link.agentkit import AppError, Tool, ann, call_tool, make_agent_router, tool_catalog
+from .hoard_link.guard import install_guard
+from .hoard_link.service import health_router, install_spa
+from .hoard_link.tokens import read_or_create_token
+from .sessions import SessionStore
+from .transcription import Transcriber, transcribe_file, transcribe_upload
+
+PACKAGE = Path(__file__).resolve().parent
+STATIC = PACKAGE / "static"
 
 
-def understand(request: DictationRequest) -> DictationResult:
-    start = perf_counter()
-    if request.text is None:
-        raise HTTPException(503, detail={
-            "code": "transcription_unavailable", "message": "Transcription is unavailable. Type your dictation.",
-        })
+def _rules(text: str, options: DictationOptions) -> RulesResult:
     try:
         rules = import_module(".rules", __package__)
     except ModuleNotFoundError as exc:
         if exc.name != f"{__package__}.rules":
             raise
-        output = RulesResult(text=request.text.strip(), warnings=["rules_unavailable"])
-    else:
-        output = RulesResult.model_validate(rules.understand(
-            request.text, language=request.language, vocabulary=request.vocabulary,
-            schema=request.field_schema, context=request.context,
-        ))
-    fields = checked_fields(output.fields, request.field_schema)
-    if fields.keys() != output.fields.keys():
-        output.warnings.append("invalid_extracted_fields")
-    elapsed = (perf_counter() - start) * 1000
+        return RulesResult(text=text.strip())
+    return RulesResult.model_validate(rules.understand(
+        text, language=options.language, vocabulary=options.vocabulary,
+        schema=options.field_schema, context=options.context,
+    ))
+
+
+def _understand(
+    text: str, options: DictationOptions, start: float, transcription: float | None, is_final: bool,
+) -> DictationResult:
+    rules_start = perf_counter()
+    output = _rules(text, options)
+    validation_start = perf_counter()
+    schema = options.field_schema
+    fields = {}
+    for name, value in checked_fields(output.fields, schema).items():
+        quote = output.evidence.get(name, text)
+        if quote and quote in text:
+            fields[name] = FieldValue(
+                value=value, quote=quote, confidence=output.field_confidence.get(name, output.confidence),
+            )
+    ambiguous = []
+    for name, choices in output.ambiguities.items():
+        candidates: list[Any] = []
+        for candidate in choices:
+            if candidate not in candidates and checked_fields({name: candidate}, schema):
+                candidates.append(candidate)
+        if candidates and name not in fields:
+            ambiguous.append(Ambiguity(field=name, candidates=candidates))
+    edits = checked_operations(output.operations, options.context.get("draft"))
+    end = perf_counter()
     return DictationResult(
-        text=output.text, operations=output.operations, fields=fields,
-        missing=[name for name in request.field_schema.get("required", []) if name not in fields],
-        confidence=output.confidence, warnings=output.warnings,
-        timings_ms=Timings(transcription=None, rules=elapsed, total=elapsed),
+        raw_transcript=text, text_clean=output.text, edits=edits, fields=fields,
+        missing=[name for name in schema.get("required", []) if name not in fields],
+        ambiguous=ambiguous, changed=list(fields), is_final=is_final,
+        timings_ms=Timings(
+            transcription=transcription, rules=(validation_start - rules_start) * 1000,
+            validation=(end - validation_start) * 1000, total=(end - start) * 1000,
+        ),
     )
 
 
-def create_app() -> FastAPI:
-    app = FastAPI(title=display_name(), version=__version__)
-    app.include_router(health_router(SERVICE, __version__, extra={"dictation_version": VERSION}))
-    app.post("/api/dictation/understand", response_model=DictationResult)(understand)
+def create_app(
+    port: int = DEFAULT_PORT, *, data_dir: Path | None = None, transcriber: Transcriber | None = None,
+    sessions: SessionStore | None = None,
+) -> FastAPI:
+    folder = data_dir or Path(os.environ.get("CYRANO_DATA_DIR") or PACKAGE.parent / "data")
+    token_path = folder / "mcp-token"
+    token = read_or_create_token(token_path)
+    family.configure(APP_ID, str(folder), token_file=str(token_path))
+    recognizer = transcriber if transcriber is not None else fam_media.transcribe
+    store = sessions if sessions is not None else SessionStore()
+    name = display_name()
+    app = FastAPI(title=name, version=__version__, docs_url=None, redoc_url=None)
+
+    origins = [origin.strip() for origin in os.environ.get("CYRANO_WEB_ORIGINS", "").split(",") if origin.strip()]
+    if "*" in origins or "null" in origins:
+        raise ValueError("CYRANO_WEB_ORIGINS requires explicit browser origins")
+    install_guard(app, port_getter=lambda: port, dev_origins=origins, strict_ports=True)
+    if origins:
+        app.add_middleware(
+            CORSMiddleware, allow_origins=origins,
+            allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"],
+        )
+
+    @app.exception_handler(AppError)
+    async def app_error(_: Request, exc: AppError) -> JSONResponse:
+        return JSONResponse(
+            {"detail": {**exc.details, "code": exc.code, "message": exc.message}},
+            status_code=exc.status,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        issues = [{"location": issue["loc"], "message": issue["msg"]} for issue in exc.errors()]
+        return JSONResponse(
+            {"detail": {"code": "invalid_arguments", "message": "Invalid dictation request.", "issues": issues}},
+            status_code=422,
+        )
+
+    def from_upload(turn: UploadTurn, options: DictationOptions) -> DictationResult:
+        start = perf_counter()
+        if turn.audio is None:
+            assert turn.text is not None
+            return _understand(turn.text, options, start, None, turn.is_final)
+        text = transcribe_upload(turn.audio, options, recognizer)
+        return _understand(text, options, start, (perf_counter() - start) * 1000, turn.is_final)
+
+    def from_file(path: str, options: DictationOptions, is_final: bool) -> DictationResult:
+        start = perf_counter()
+        text = transcribe_file(path, options, recognizer)
+        return _understand(text, options, start, (perf_counter() - start) * 1000, is_final)
+
+    @app.post("/api/dictation/understand", response_model=DictationResult)
+    def understand(request: DictationRequest) -> DictationResult:
+        return from_upload(request, request)
+
+    @app.post("/api/dictation/sessions", status_code=201, response_model=SessionView)
+    def open_session(args: SessionOpen) -> SessionView:
+        return store.open(args)
+
+    @app.get("/api/dictation/sessions/{session_id}", response_model=SessionView)
+    def read_session(session_id: str) -> SessionView:
+        return store.read(session_id)
+
+    @app.post("/api/dictation/sessions/{session_id}/turn", response_model=SessionView)
+    def session_turn(session_id: str, args: SessionTurn) -> SessionView:
+        options, revision = store.begin_turn(session_id, args.revision)
+        options = options.model_copy(update={"context": {**options.context, **args.context}})
+        return store.turn(session_id, revision, from_upload(args, options))
+
+    @app.patch("/api/dictation/sessions/{session_id}/fields", response_model=SessionView)
+    def session_fix(session_id: str, args: SessionFix) -> SessionView:
+        return store.fix(session_id, args)
+
+    @app.delete("/api/dictation/sessions/{session_id}", response_model=SessionView)
+    def cancel_session(session_id: str) -> SessionView:
+        return store.cancel(session_id)
+
+    @app.post("/api/dictation/sessions/{session_id}/undo", response_model=SessionView)
+    def undo_session(session_id: str, args: SessionUndo) -> SessionView:
+        return store.undo(session_id, args.undo_token)
+
+    def tool_turn(_: object, args: SessionAgentTurn) -> SessionView:
+        options, revision = store.begin_turn(args.session_id, args.revision)
+        options = options.model_copy(update={"context": {**options.context, **args.context}})
+        if args.path is not None:
+            result = from_file(args.path, options, args.is_final)
+        else:
+            assert args.text is not None
+            result = _understand(args.text, options, perf_counter(), None, args.is_final)
+        return store.turn(args.session_id, revision, result)
+
+    tools = (
+        Tool("dictation_understand", "Polish dictated text and extract fields / Limpiar dictado y extraer campos.",
+             TextArguments, ann(read_only=True),
+             lambda _, args: _understand(args.text, args, perf_counter(), None, args.is_final), capped=False),
+        Tool("dictation_audio", "Transcribe local audio and extract fields / Transcribir audio y extraer campos.",
+             AudioArguments, ann(read_only=True),
+             lambda _, args: from_file(args.path, args, args.is_final), timeout_s=65, capped=False),
+        Tool("dictation_session_open", "Open an incremental dictation session / Abrir una sesión de dictado.",
+             SessionOpen, ann(), lambda _, args: store.open(args)),
+        Tool("dictation_session_get", "Read a dictation session and missing fields / Consultar una sesión de dictado.",
+             SessionRef, ann(read_only=True), lambda _, args: store.read(args.session_id), capped=False),
+        Tool("dictation_session_turn", "Add an utterance to a dictation session / Añadir una intervención al dictado.",
+             SessionAgentTurn, ann(), tool_turn, timeout_s=65, capped=False),
+        Tool("dictation_session_fix", "Set or clear typed fields in a dictation session / Fijar campos de dictado.",
+             SessionAgentFix, ann(), lambda _, args: store.fix(args.session_id, args), capped=False),
+        Tool("dictation_session_cancel", "Cancel a dictation session / Cancelar una sesión de dictado.",
+             SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
+        Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
+             SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
+    )
+    app.include_router(health_router(SERVICE, __version__, extra={
+        "name": name, "dictation_version": VERSION, "transcription": "family",
+        "rules_ready": find_spec(".rules", __package__) is not None,
+    }))
+    app.include_router(make_agent_router(
+        tools_fn=lambda: tool_catalog(tools), token_fn=lambda: token, app_name=name,
+        call_fn=lambda tool, args: call_tool(tools, None, tool, args),
+        instructions="Use the versioned dictation result. Session changes return undo_token. The caller owns dialogue and actions.",
+    ))
+
+    @app.get("/app-icon.png", include_in_schema=False)
+    def icon() -> FileResponse:
+        return FileResponse(manifest_path().with_name("app-icon.png"), media_type="image/png")
+
+    install_spa(app, STATIC)
     return app
