@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import os
@@ -142,7 +143,14 @@ class VoxVoiceEngine:
         held, self._held = self._held, None
         try:
             if torch is not None and torch.cuda.is_initialized():
-                torch.cuda.empty_cache()
+                try:
+                    # Inductor retains CUDA graphs in the inference thread. Drop
+                    # them before releasing the device reservation.
+                    if self.config.compile_model:
+                        torch.compiler.reset()
+                finally:
+                    gc.collect()
+                    torch.cuda.empty_cache()
         finally:
             if held is not None:
                 held.release()

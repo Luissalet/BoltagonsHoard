@@ -31,7 +31,7 @@ VoxCPM2 needs a compatible installation of the voice runtime, PyTorch and CUDA. 
 | `CYRANO_TTS_VOX_VRAM_MB` | `8192` | GPU 2 lease size in MiB |
 | `CYRANO_TTS_VOX_COMPILE` | `0` | Set `1` to request compilation with a compatible Triton installation |
 
-The reference is encoded once per load and reused by every utterance. The adapter serves a single reference voice under `default` and emits mono PCM at 48 kHz. The model infers spoken language from text. The speed setting resamples the PCM and also changes pitch. Cache keys incorporate the model snapshot, reference, transcript and inference settings. A changed voice or inference profile uses separate WAVs. [Engine sources](https://github.com/OpenBMB/VoxCPM)
+The reference is encoded once per load and reused by every utterance. The compiled engine releases its graph cache and unused GPU memory on the resident thread before returning its reservation. The adapter serves a single reference voice under `default` and emits mono PCM at 48 kHz. The model infers spoken language from text. The speed setting resamples the PCM and also changes pitch. Cache keys incorporate the model snapshot, reference, transcript and inference settings. A changed voice or inference profile uses separate WAVs. [Engine sources](https://github.com/OpenBMB/VoxCPM)
 
 ## Versioned API
 

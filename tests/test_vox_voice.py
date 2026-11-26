@@ -1,6 +1,7 @@
 import sys
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
 
@@ -80,7 +81,9 @@ def test_production_reservation_is_gpu2_only_and_releases_refusal(monkeypatch):
     assert released == [True]
 
 
-def test_model_and_prompt_load_once_and_native_pcm_stays_ordered(config, monkeypatch):
+@pytest.mark.parametrize("compiled", [False, True])
+def test_model_and_prompt_load_once_and_native_pcm_stays_ordered(config, monkeypatch, compiled):
+    config = replace(config, compile_model=compiled)
     np = pytest.importorskip("numpy")
     events = []
     settings = VoiceSettings("default", "es-ES", 1)
@@ -110,15 +113,18 @@ def test_model_and_prompt_load_once_and_native_pcm_stays_ordered(config, monkeyp
 
     def load(path, **kwargs):
         events.append(("load", path, kwargs))
+        step = SimpleNamespace(_torchdynamo_orig_callable=object()) if compiled else None
         return SimpleNamespace(tts_model=SimpleNamespace(
             sample_rate=48_000, build_prompt_cache=prepare, generate_with_prompt_cache_streaming=synthesize,
+            base_lm=SimpleNamespace(forward_step=step),
         ))
 
     cuda = SimpleNamespace(
         is_available=lambda: True, device_count=lambda: 1,
         is_initialized=lambda: True, empty_cache=lambda: events.append(("empty",)),
     )
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    compiler = SimpleNamespace(reset=lambda: events.append(("reset",)))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda, compiler=compiler))
     monkeypatch.setitem(sys.modules, "voxcpm", SimpleNamespace(VoxCPM=SimpleNamespace(from_pretrained=load)))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
 
@@ -144,8 +150,11 @@ def test_model_and_prompt_load_once_and_native_pcm_stays_ordered(config, monkeyp
     finally:
         voice.close()
 
-    assert [event[0] for event in events] == ["admit", "load", "prepare", "synthesize", "synthesize", "empty", "release"]
-    assert events[1][2] == {"load_denoiser": False, "local_files_only": True, "optimize": False, "device": "cuda"}
+    compiled_teardown = ["reset"] if compiled else []
+    assert [event[0] for event in events] == [
+        "admit", "load", "prepare", "synthesize", "synthesize", *compiled_teardown, "empty", "release",
+    ]
+    assert events[1][2] == {"load_denoiser": False, "local_files_only": True, "optimize": compiled, "device": "cuda"}
     assert events[2][1] == {"prompt_text": "Hola.", "prompt_wav_path": str(config.reference_wav),
                             "reference_wav_path": str(config.reference_wav)}
     assert all(event[1]["prompt_cache"] is prompt and event[1]["inference_timesteps"] == 6
