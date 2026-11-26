@@ -17,6 +17,17 @@ _WHOLE_DRAFT = r"(?:todo(?:\s+el\s+borrador)?|el\s+borrador)"
 _UPPERCASE = r"en\s+may[úu]sculas"
 _REPLACE = re.compile(r"(?:cambia|sustituye|reemplaza)\s+(.+)", _FLAGS)
 _SEPARATOR = re.compile(r"(?<=\s)por(?=\s)", _FLAGS)
+_AUTO_ATOM = re.compile(r"\S+|[+-]?\d+(?:[.,]\d+)*\s+(?:€|EUR|euros?)", _FLAGS)
+_AUTO_WEEKDAY = re.compile(
+    r"(?:el\s+)?(?:(?:pr[óo]ximo|pasado)\s+)?"
+    r"(?:lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)",
+    _FLAGS,
+)
+_AUTO_ADJUNCT = re.compile(
+    r"ahora|entonces|temporadas?|turnos|momentos?|defecto|costumbre|necesidad|seguridad|suerte|error"
+    r"|(?:la|las|esta)\s+(?:ma[ñn]anas?|tardes?|noches?)|el\s+momento",
+    _FLAGS,
+)
 _UPPERCASE_BEFORE = re.compile(rf"(?:pon|escribe|pasa)\s+{_UPPERCASE}\s+(.+)", _FLAGS)
 _UPPERCASE_AFTER = re.compile(rf"(?:pon|escribe|pasa)\s+(.+?)\s+{_UPPERCASE}", _FLAGS)
 _UPPERCASE_ALL = re.compile(rf"(?:ponlo|escr[íi]belo|p[áa]salo)\s+{_UPPERCASE}", _FLAGS)
@@ -32,9 +43,11 @@ _CHAIN = re.compile(
     r"reemplaza|pon|escribe|pasa|deshaz|deshacer|repite|reescribe|retira|a[ñn]ade|agrega|acorta|resume)\b",
     _FLAGS,
 )
+_NON_LITERAL_PUNCTUATION = re.compile(r'[«»“”"\x60;¡!¿?…–—]|(?<!\d)[.,:]|[.,:](?!\d)')
 _SENTENCE_BREAK = re.compile(r"""[.!?…]+[»”")\]]*(?=\s|$)|\r?\n[ \t]*\r?\n""")
-_ABBREVIATION = re.compile(r"(?<!\w)(?:Sr|Sra|Srta|Dr|Dra|D|Dña|Ud|Uds|p|ej|núm|n.º)\.$", _FLAGS)
+_ABBREVIATION = re.compile(r"(?<!\w)(?:Sr|Sra|Srta|Dr|Dra|D|Dña|Ud|Uds|p|ej|núm|n.º|p[áa]gs?|pp)\.$", _FLAGS)
 _MASK = "\0"
+_JOINER = "\u200d"
 
 
 @dataclass(frozen=True)
@@ -55,14 +68,25 @@ def _literal(operand: str, *, target: bool = False) -> str | None:
     # Use quotes for delimiters, sentence boundaries and conjunctions that
     # could otherwise turn a mixed intervention into an edit.
     if (
-        not value or re.search(r'[«»“”"\x60;!?…]|\.(?=\s)|,(?=\s)', value)
+        not value or _NON_LITERAL_PUNCTUATION.search(value)
         or _CLAUSE.search(value) or _CHAIN.search(value)
     ):
         return None
     return value
 
 
-def _classify(text: str) -> Command | None:
+def _automatic_replacement(target: str, replacement: str) -> bool:
+    if _LITERAL_LABEL.match(target) or replacement != unquote(replacement):
+        return True
+    if _AUTO_ADJUNCT.fullmatch(replacement):
+        return False
+    return target != unquote(target) or any(
+        grammar.fullmatch(target) and grammar.fullmatch(replacement)
+        for grammar in (_AUTO_ATOM, _AUTO_WEEKDAY)
+    )
+
+
+def _classify(text: str, *, automatic: bool = False) -> Command | None:
     phrase = text.strip()
     if phrase.startswith("¿") or phrase.endswith("?"):
         return None
@@ -81,8 +105,10 @@ def _classify(text: str) -> Command | None:
         separators = list(_SEPARATOR.finditer(mask_quotes(operands, fill=_MASK)))
         if len(separators) == 1:
             split = separators[0]
-            target = _literal(operands[:split.start()], target=True)
-            replacement = _literal(operands[split.end():])
+            left, right = operands[:split.start()].strip(), operands[split.end():].strip()
+            if automatic and not _automatic_replacement(left, right):
+                return None
+            target, replacement = _literal(left, target=True), _literal(right)
             if target is not None and replacement is not None:
                 return Command("replace", target, replacement)
         return None
@@ -121,6 +147,27 @@ def _last_sentence(draft: str) -> tuple[int, int, int]:
     return separator, start, end
 
 
+def _joined_offsets(draft: str) -> set[int]:
+    """Find offsets inside combining sequences and composed emoji."""
+    joined = set()
+    regional_run = 0
+    previous = ""
+    for offset, character in enumerate(draft):
+        point = ord(character)
+        regional = 0x1F1E6 <= point <= 0x1F1FF
+        if offset and (
+            _JOINER in (previous, character)
+            or unicodedata.category(character).startswith("M")
+            or 0x1F3FB <= point <= 0x1F3FF
+            or 0xE0020 <= point <= 0xE007F
+            or (regional and regional_run % 2)
+        ):
+            joined.add(offset)
+        regional_run = regional_run + 1 if regional else 0
+        previous = character
+    return joined
+
+
 def _target_spans(draft: str, target: str):
     pattern = re.escape(target)
     if target[0].isalnum() or target[0] == "_":
@@ -128,11 +175,12 @@ def _target_spans(draft: str, target: str):
     if target[-1].isalnum() or target[-1] == "_":
         pattern = rf"{pattern}(?!\w)"
     folded = target.casefold()
+    joined = _joined_offsets(draft) if not draft.isascii() else set()
     for match in re.finditer(rf"(?=({pattern}))", draft, _FLAGS):
         if match[1].casefold() != folded:
             continue
         start, end = match.span(1)
-        if end < len(draft) and unicodedata.category(draft[end]).startswith("M"):
+        if start in joined or end in joined:
             continue
         if start and unicodedata.category(draft[start - 1]).startswith("M") and target[0].isalnum():
             continue
@@ -203,7 +251,7 @@ def propose(text: str, context: dict) -> tuple[Edit | None, str | None] | None:
         return None, "edit_mode_invalid"
     if mode == "dictation" or (mode == "auto" and not isinstance(draft, str)):
         return None
-    command = _classify(text)
+    command = _classify(text, automatic=mode == "auto")
     if command is None:
         return None
     if not isinstance(draft, str):

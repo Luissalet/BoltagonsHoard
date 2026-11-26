@@ -58,6 +58,13 @@ misma versión del texto. Las peticiones de estilo conservan la vía de
 reescritura. Consulta el [contrato v0](../../docs/CONTRACT.md#draft-edit-commands)
 para ver los ejemplos y los avisos.
 
+En `auto`, las sustituciones que pueden leerse como dictado se conservan como
+texto. Para marcar una sustitución, se puede citar el reemplazo, etiquetar
+el objetivo («la palabra», «la frase», «el texto») o elegir `command`. La
+puntuación entre cláusulas separa intervenciones aunque no haya espacios.
+Las abreviaturas como «pág.» cuentan como parte de la frase. Las
+coincidencias literales conservan los emojis compuestos.
+
 El banco `tests/fixtures/edit_commands_es.json` incluye el texto esperado,
 los parches, los avisos y el borrador resultante. Se prueba a través del
 contrato HTTP con `tests/test_edit_commands.py`.
