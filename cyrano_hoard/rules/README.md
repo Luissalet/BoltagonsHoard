@@ -59,10 +59,13 @@ reescritura. Consulta el [contrato v0](../../docs/CONTRACT.md#draft-edit-command
 para ver los ejemplos y los avisos.
 
 En `auto`, una sustitución literal exige una orden completa y un objetivo
-que aparezca una sola vez en el borrador. Puedes citar el reemplazo o
-etiquetar el objetivo con «la palabra», «la frase» o «el texto». Se aceptan
-también parejas inequívocas de cantidades, días de la semana, colores y
-pronombres. Lo demás se conserva como dictado. En `command`, un objetivo
+que aparezca una sola vez en el borrador. Cita el reemplazo completo para
+marcarlo como literal. Sin comillas, el reemplazo debe ser una cantidad, un
+día de la semana, un color común o un pronombre personal que encaje entero
+en la regla. El objetivo debe estar citado o pertenecer al mismo grupo. Una
+etiqueta como «la palabra» puede formar parte del dictado, igual que el
+texto que continúe tras un reemplazo sin comillas. En `command`, puedes
+usar un reemplazo sin comillas dentro de la gramática literal. Un objetivo
 ausente o repetido produce un aviso. Cita el operando para incluir barras
 que separen texto. Las barras entre cifras se conservan.
 
@@ -70,12 +73,14 @@ El clasificador y la selección analizan una vista NFC. El parche usa las
 posiciones en el borrador original. Al elegir la última frase, las
 abreviaturas citadas como «pág.» cuentan dentro de su frase, también con
 tilde descompuesta. Un punto pegado que pueda formar parte de un
-identificador, como «Factura.Total», devuelve un aviso sin parche.
+identificador, como «Factura.Total» o «pedido.Estado» al mencionar un campo,
+devuelve un aviso sin parche si afecta a la última frase.
 Las coincidencias literales conservan los emojis compuestos.
 
 El banco `tests/fixtures/edit_commands_es.json` incluye el texto esperado,
 los parches, los avisos y el borrador resultante. Se prueba a través del
-contrato HTTP con `tests/test_edit_commands.py`, junto con los 65 casos de revisión en `tests/fixtures/edit_commands_reviews_es.json`.
+contrato HTTP con `tests/test_edit_commands.py`, junto con los 82 casos de
+revisión en `tests/fixtures/edit_commands_reviews_es.json`.
 
 ## Evaluación sin audio
 
@@ -103,6 +108,9 @@ Run `python -m cyrano_hoard.rules.benchmark` to evaluate the text-only API.
 Free mode proposes draft edits for deleting the last sentence, replacing a
 unique literal, uppercasing text, undoing and repeating. Set `context.edit_mode`
 to `auto`, `dictation` or `command`. The caller owns the draft and its history.
+For an automatic substitution, quote the full replacement, or use a compact
+value with a quoted target or a target of the same type. Labels such as
+«la palabra» can occur in ordinary dictation.
 The [v0 contract](../../docs/CONTRACT.md#draft-edit-commands) specifies patch
 offsets, history and diagnostics. The Spanish command bank in
 `tests/fixtures/edit_commands_es.json` checks classification, patches and the

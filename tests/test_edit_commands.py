@@ -130,7 +130,8 @@ def test_auto_preserves_dictation_when_the_literal_target_is_absent(client):
         ))
         utterance = rng.choice((
             f"Cambia «{heard}» por «té».",
-            f"Cambia la palabra {heard} por té.",
+            f"Cambia la palabra {heard} por «té».",
+            f"Cambia la palabra «{heard}» por martes.",
             f"Pon en mayúsculas «{heard}».",
         ))
         response = client.post("/api/dictation/understand", json={

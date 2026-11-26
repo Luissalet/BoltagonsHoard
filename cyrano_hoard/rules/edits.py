@@ -46,6 +46,14 @@ _NON_LITERAL_PUNCTUATION = re.compile(
 _SENTENCE_BREAK = re.compile(r"""(?P<marks>[.!?…]+)[»”")\]\x60]*|\r?\n[ \t]*\r?\n""")
 _NEXT_NONSPACE = re.compile(r"\S")
 _SENTENCE_LEAD = re.compile(r"[^\W\d_]+\s+[^\W_]", re.UNICODE)
+_IDENTIFIER_NOUN = (
+    r"(?:atributos?|campos?|claves?|identificador(?:es)?|m[eé]todos?|propiedad(?:es)?|variables?|"
+    r"attributes?|fields?|identifiers?|keys?|methods?|propert(?:y|ies))"
+)
+_IDENTIFIER_CONTEXT = re.compile(rf"\b(?:JSON|XML|API|{_IDENTIFIER_NOUN})\b", _FLAGS)
+_IDENTIFIER_ROLE = re.compile(
+    rf"\w+\s+(?:como|as)\s+(?:(?:el|la|an?|the)\s+)?{_IDENTIFIER_NOUN}\b", _FLAGS,
+)
 _DOTTED_INITIALS = re.compile(r"(?<!\w)(?:[A-ZÁÉÍÓÚÑÜ]{1,2}\.){2,}")
 _ABBREVIATION = re.compile(r"(?<!\w)(?:Sr|Sra|Srta|Dr|Dra|D|Dña|Ud|Uds|p|ej|núm|n.º|p[áa]gs?|pp)\.$", _FLAGS)
 _MASK = "\0"
@@ -78,12 +86,14 @@ def _literal(operand: str, *, target: bool = False) -> str | None:
 
 
 def _automatic_replacement(target: str, replacement: str) -> bool:
-    if _LITERAL_LABEL.match(target) or replacement != unquote(replacement):
+    if replacement != unquote(replacement):
         return True
-    # Two arbitrary bare words can also be a third-person statement.
-    marked_target = target != unquote(target)
+    # A noun label can be part of dictation. An unquoted replacement must
+    # match a complete compact value, even when the target has a label.
+    target_operand = _LITERAL_LABEL.sub("", target, count=1)
+    marked_target = target_operand != unquote(target_operand)
     return any(
-        grammar.fullmatch(replacement) and (marked_target or grammar.fullmatch(target))
+        grammar.fullmatch(replacement) and (marked_target or grammar.fullmatch(target_operand))
         for grammar in (_AUTO_NUMBER, _AUTO_WEEKDAY, _AUTO_COLOR, _AUTO_PRONOUN)
     )
 
@@ -163,13 +173,25 @@ def _last_sentence(draft: str) -> tuple[int, int, int] | None:
                     token_start = point
                     while token_start and (draft[token_start - 1].isalnum() or draft[token_start - 1] == "_"):
                         token_start -= 1
-                    name_like = token_start < point and draft[token_start].isupper()
-                    one_letter_lead = draft[position + 1:position + 2].isspace()
-                    prose_lead = _SENTENCE_LEAD.match(draft, position, end)
+                    # A capital after a period also occurs in qualified names.
+                    # Keep the boundary uncertain in a naming context or chain.
+                    left = draft[token_start:point]
+                    dotted_left = token_start > separator and draft[token_start - 1] == "."
+                    name_context = bool(left) and bool(
+                        _IDENTIFIER_CONTEXT.search(masked, separator, token_start)
+                        or _IDENTIFIER_ROLE.match(masked, position, end)
+                    )
+                    single_letter_lead = draft[position + 1:position + 2].isspace()
+                    prose_end = not left or left.isdecimal() or (
+                        left.isalpha() and (left.islower() or (left.istitle() and single_letter_lead))
+                    )
+                    prose_break = (
+                        prose_end and not (dotted_left or name_context)
+                        and _SENTENCE_LEAD.match(draft, position, end)
+                    )
+                    initials_break = point in initial_ends and not name_context
                     explicit_break = next_char in '¡¿«“"' or (
-                        next_char.isupper()
-                        and (mark_end != position or point in initial_ends
-                             or (prose_lead and (not name_like or one_letter_lead)))
+                        next_char.isupper() and (mark_end != position or initials_break or prose_break)
                     )
                     if not explicit_break:
                         uncertain = True
