@@ -2,6 +2,7 @@
 
 El servicio usa las mismas reglas para texto escrito y para el texto que entrega
 el transcriptor. La limpieza conserva el idioma, las negaciones y las citas.
+Normaliza las palabras en mayúsculas según su posición y conserva las siglas conocidas.
 El esquema de la app decide qué campos se pueden proponer. Cada propuesta
 incluye una cita literal de la intervención y una confianza de coincidencia.
 Una coincidencia aproximada con el catálogo tiene menor confianza que una
