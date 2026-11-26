@@ -102,7 +102,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        if resident is not None and os.getenv("CYRANO_STT_PREWARM") == "1":
+        if resident is not None and os.getenv("CYRANO_STT_PREWARM", "1") != "0":
             resident.warm()
         try:
             yield

@@ -58,7 +58,7 @@ The optional arguments are `language`, `vocabulary`, `context`, `initial_prompt`
 
 The response contains `text`, `language`, `duration_s` (null when unavailable), `ms` and `engine` (`faster-whisper` or `family`). Silence yields an empty text result. Dictation uses the same adapter and reports silence as `no_speech`.
 
-`GET /api/health` exposes `stt.engine`, `stt.model`, `stt.gpu`, `stt.warm` and `stt.state`. The model starts cold, may load at startup or on the first request, and stays resident across calls. Requests use one inference worker on GPU 1. A failed lease or model uses the common transcription service when fallback is enabled.
+`GET /api/health` exposes `stt.engine`, `stt.model`, `stt.gpu`, `stt.warm` and `stt.state`. The worker loads `large-v3-turbo` on GPU 1 and completes a synthetic transcription at startup. Health reports the active model, or the preferred model before loading, and sets `warm:true` after a successful decode. If the preferred model fails, the worker tries `small` on the same GPU before using the common transcription service. Requests share one inference worker. A timeout drops queued work and is checked between decoded segments. `fallback:false` disables the common service while keeping the local model reserve.
 
 ## Incremental dictation
 

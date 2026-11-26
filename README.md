@@ -7,13 +7,13 @@ Cyrano is the Hoard family's local voice input service. It converts speech or ty
 ## What it does
 
 - Processes typed text and audio with the same versioned result. Its dictation rules cover Spanish (Spain).
-- Shares resident GPU speech recognition between plain transcription and dictation. The calling app supplies vocabulary, and the family transcription service handles a resident engine failure.
+- Shares speech recognition between transcription and dictation. `large-v3-turbo` warms up on GPU 1 at startup, with `small` and family transcription as fallbacks. The calling app supplies vocabulary.
 - Accumulates fields across utterances. Sessions support typed corrections, cancellation and undo.
 - Exposes a Python client, a JavaScript module, a local HTTP API and MCP tools. The calling app handles dialogue and confirmation.
 
 ## Run and connect
 
-Install the package in the app's Python environment and start it on demand from the Hub. The manifest declares port `5253` and the MCP bridge. Rename the app using `name` in `faustus-plugin.json`.
+Install the package in the app's Python environment and start it on demand from the Hub. The optional `speech` extra pins the resident engine and PyAV. Provision the two local models under `<data>/models/whisper` before opening Cyrano. The manifest declares port `5253` and the MCP bridge. Rename the app using `name` in `faustus-plugin.json`.
 
 Use `cyrano_hoard.client.DictationClient` from Python. Import `/cyrano-client.js` from a local web app or serve the module with your app and configure its local endpoint. Same-origin applications can use a local proxy. Direct browser calls from another local port require the exact origin in `CYRANO_WEB_ORIGINS`.
 
