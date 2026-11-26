@@ -98,14 +98,12 @@ def test_load_failure_reports_cause_through_agent_and_health(tmp_path):
         assert engine.closed
 
 
-@pytest.mark.parametrize("bad_setting", ["engine", "queue", "weights", "normalize"])
+@pytest.mark.parametrize("bad_setting", ["engine", "queue", "weights"])
 def test_bad_voice_configuration_preserves_dictation(tmp_path, monkeypatch, bad_setting):
-    engine = {"engine": "invalid", "queue": "tone-double", "weights": "voxcpm2", "normalize": "tone-double"}[bad_setting]
+    engine = {"engine": "invalid", "queue": "tone-double", "weights": "voxcpm2"}[bad_setting]
     monkeypatch.setenv("CYRANO_TTS_ENGINE", engine)
     if bad_setting == "queue":
         monkeypatch.setenv("CYRANO_TTS_QUEUE_LIMIT", "not-a-number")
-    elif bad_setting == "normalize":
-        monkeypatch.setenv("CYRANO_TTS_NORMALIZE", "wrong")
     elif bad_setting == "weights":
         monkeypatch.setenv("CYRANO_TTS_VOX_MODEL_DIR", str(tmp_path / "missing"))
         monkeypatch.setenv("CYRANO_TTS_VOX_REFERENCE_WAV", str(tmp_path / "reference.wav"))
@@ -194,7 +192,7 @@ def test_speech_is_normalized_once_before_chunking_and_cache(
 ):
     normalized = []
     rendered = []
-    original = voice_service.normalize_for_speech
+    original = voice_service.prepare_for_synthesis
 
     def normalize(text, *, language):
         normalized.append((text, language))
@@ -204,7 +202,7 @@ def test_speech_is_normalized_once_before_chunking_and_cache(
         rendered.append(text)
         return bytes(1600)
 
-    monkeypatch.setattr(voice_service, "normalize_for_speech", normalize)
+    monkeypatch.setattr(voice_service, "prepare_for_synthesis", normalize)
     engine = EngineDouble(synthesize=synthesize)
     voice = ResidentVoice(tmp_path, factory=lambda: engine, engine_id=engine_id)
     settings = VoiceSettings("default", lang, 1.0)
@@ -226,26 +224,21 @@ def test_speech_is_normalized_once_before_chunking_and_cache(
         voice.close()
 
 
-def test_debug_switch_puts_raw_speech_in_a_separate_cache(tmp_path, monkeypatch):
-    def speak():
-        voice = ResidentVoice.from_env(tmp_path)
-        try:
-            job = voice.submit("Confirma 25 €.", ES)
-            return job.text, voice.view(job, wait_s=2)
-        finally:
-            voice.close()
-
+def test_legacy_debug_flag_cannot_bypass_required_preparation(tmp_path, monkeypatch):
     monkeypatch.setenv("CYRANO_TTS_ENGINE", "tone-double")
-    text, enabled = speak()
-    assert text == "Confirma veinticinco euros."
     monkeypatch.setenv("CYRANO_TTS_NORMALIZE", "0")
-    text, disabled = speak()
-    assert text == "Confirma 25 €."
-    assert enabled["path"] != disabled["path"]
-    assert not disabled["cached"]
-
-    monkeypatch.delenv("CYRANO_TTS_NORMALIZE")
-    assert speak()[1]["cached"]
+    voice = ResidentVoice.from_env(tmp_path)
+    try:
+        job = voice.submit("ID A١٢. Emoji 2️⃣.", VoiceSettings("default", "en", 1.0))
+        assert job.text == "ID A one two. Emoji 2️⃣."
+        first = voice.view(job, wait_s=2)
+        assert first["state"] == "succeeded" and not first["cached"]
+        assert "figures" in voice.cache.namespace
+        equivalent = voice.submit(job.text, job.settings)
+        second = voice.view(equivalent, wait_s=2)
+        assert second["cached"] and second["path"] == first["path"]
+    finally:
+        voice.close()
 
 
 def test_warmup_and_preload_use_the_same_normalizer(tmp_path):

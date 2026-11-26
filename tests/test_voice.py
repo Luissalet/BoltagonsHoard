@@ -330,12 +330,13 @@ def test_slow_detection_uses_smaller_chunks_for_remaining_text(make_voice):
     engine = ShortClips()
     voice = make_voice(engine)
     text = " ".join(f"word{i}" for i in range(60))
-    view = completed(voice, voice.submit(text, ES))
+    job = voice.submit(text, ES)
+    view = completed(voice, job)
     lengths = [len(chunk) for chunk, _ in engine.calls]
     assert view["rtf"] > 1
     assert lengths[0] > 80
     assert all(length <= 80 for length in lengths[1:])
-    assert " ".join(chunk for chunk, _ in engine.calls) == text
+    assert " ".join(chunk for chunk, _ in engine.calls) == job.text
 
 def test_versioned_routes_and_family_mcp_tools(make_voice, tmp_path, monkeypatch):
     from urllib.parse import urlsplit
@@ -420,14 +421,22 @@ def test_versioned_routes_and_family_mcp_tools(make_voice, tmp_path, monkeypatch
     assert voice.health()["state"] == "closed"
     assert engine.closes == 1
 
-def test_application_disables_tts_unless_explicitly_configured(tmp_path, monkeypatch):
+def test_application_uses_qwen_by_default_and_respects_explicit_off(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from cyrano_hoard.main import create_app
 
     monkeypatch.delenv("CYRANO_TTS_ENGINE", raising=False)
-    monkeypatch.setenv("CYRANO_TTS_PREWARM", "1")
-    with TestClient(create_app(data_dir=tmp_path), base_url="http://127.0.0.1:5253") as client:
+    monkeypatch.delenv("CYRANO_TTS_PREWARM", raising=False)
+    origin = "http://127.0.0.1:59446"
+    with TestClient(create_app(port=59446, data_dir=tmp_path), base_url=origin) as client:
+        status = client.get("/api/voice/status").json()
+        assert status["engine_id"] == "qwen3-tts"
+        assert status["state"] == "no_hub"
+        assert client.post("/api/voice/speak", json={"text": "Hola"}).json()["detail"]["code"] == "no_hub"
+
+    monkeypatch.setenv("CYRANO_TTS_ENGINE", "off")
+    with TestClient(create_app(port=59446, data_dir=tmp_path), base_url=origin) as client:
         assert client.get("/api/voice/status").json()["state"] == "disabled"
         response = client.post("/api/voice/speak", json={"text": "Hola"})
         assert response.status_code == 503

@@ -20,11 +20,11 @@ from uuid import uuid4
 
 from .hoard_link.lease import LeaseError
 from .hub_client import NO_HUB, HubClient
-from .rules.speech import VERSION as SPEECH_VERSION
-from .rules.speech import normalize_for_speech
+from .rules.speech import SYNTHESIS_PROFILE, prepare_for_synthesis
 from .voice_engine import ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
 
 VERSION = "cyrano.voice/v0"
+DEFAULT_ENGINE = "qwen3-tts"
 PRELOAD = (("Vale.", "es-ES"), ("Un momento.", "es-ES"), ("Okay.", "en"), ("One moment.", "en"))
 TERMINAL = {"succeeded", "error", "cancelled"}
 NORMAL_CHARS = 180
@@ -205,19 +205,18 @@ class ResidentVoice:
         engine_id: str = "", cache_revision: str = "1", sample_rate: int = 8_000, queue_limit: int = 8,
         prewarm: bool = False, preload: tuple[tuple[str, str], ...] = (),
         voices: tuple[str, ...] | None = None, startup_error: VoiceError | None = None,
-        normalize_speech: bool = True, warmup: str | None = None,
+        warmup: str | None = None,
     ):
         if queue_limit < 1:
             raise ValueError("voice queue limit must be positive")
-        speech_profile = SPEECH_VERSION if normalize_speech else "raw-debug"
-        self.cache = PhraseCache(cache_dir.resolve(), f"{engine_id}/{cache_revision}/{speech_profile}", sample_rate)
+        namespace = f"{engine_id}/{cache_revision}/{SYNTHESIS_PROFILE}"
+        self.cache = PhraseCache(cache_dir.resolve(), namespace, sample_rate)
         self.sample_rate = sample_rate
         self.engine_id = engine_id
         self.queue_limit = queue_limit
         self.prewarm = prewarm
         self.preload = preload
         self.warmup = warmup
-        self.normalize_speech = normalize_speech
         self.voices = voices
         self._startup_error = startup_error
         self._factory = factory
@@ -239,7 +238,7 @@ class ResidentVoice:
 
     @classmethod
     def from_env(cls, data_dir: Path, *, hub_client: HubClient = NO_HUB) -> ResidentVoice:
-        engine = os.getenv("CYRANO_TTS_ENGINE", "off").strip().lower()
+        engine = os.getenv("CYRANO_TTS_ENGINE", DEFAULT_ENGINE).strip().lower()
         fallback = data_dir / "voice-cache"
         if engine == "off":
             return cls(fallback)
@@ -253,16 +252,12 @@ class ResidentVoice:
 
     @classmethod
     def _configured(cls, engine: str, folder: Path, hub_client: HubClient) -> ResidentVoice:
-        speech_mode = os.getenv("CYRANO_TTS_NORMALIZE", "1")
-        if speech_mode not in ("0", "1"):
-            raise ValueError("CYRANO_TTS_NORMALIZE must be 0 or 1")
-        prewarm = os.getenv("CYRANO_TTS_PREWARM", "1" if engine == "qwen3-tts" else "0")
+        prewarm = os.getenv("CYRANO_TTS_PREWARM", "1" if engine == DEFAULT_ENGINE else "0")
         if prewarm not in ("0", "1"):
             raise ValueError("CYRANO_TTS_PREWARM must be 0 or 1")
         common = {
             "queue_limit": int(os.getenv("CYRANO_TTS_QUEUE_LIMIT", "8")),
             "prewarm": prewarm == "1",
-            "normalize_speech": speech_mode == "1",
             "preload": PRELOAD if os.getenv("CYRANO_TTS_PRELOAD") == "1" else (),
         }
         if engine == ToneVoiceEngine.engine_id:
@@ -280,7 +275,7 @@ class ResidentVoice:
             from .vox_voice import VoxConfig as Config, VoxVoiceEngine as Backend
 
             warmup = PRELOAD[0][0] if common["prewarm"] else None
-        elif engine == "qwen3-tts":
+        elif engine == DEFAULT_ENGINE:
             from .qwen_voice import QwenConfig as Config, QwenVoiceEngine as Backend, WARM_TEXT
 
             warmup = WARM_TEXT
@@ -309,9 +304,9 @@ class ResidentVoice:
 
     def _speech_text(self, text: str, settings: VoiceSettings) -> str:
         body = normalize_text(text)
-        if body and self.normalize_speech:
+        if body:
             try:
-                body = normalize_text(normalize_for_speech(body, language=settings.lang))
+                body = normalize_text(prepare_for_synthesis(body, language=settings.lang))
             except (KeyError, OSError, TypeError, ValueError) as exc:
                 LOG.exception("Voice text normalization failed")
                 raise VoiceError("voice_normalization_failed", cause="speech_rules_unavailable", error=exc) from exc

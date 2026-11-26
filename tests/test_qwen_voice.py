@@ -26,7 +26,6 @@ def profile(tmp_path, monkeypatch):
     reference = tmp_path / "voice.wav"
     reference.write_bytes(b"audio double")
     env = {
-        "ENGINE": "qwen3-tts",
         "QWEN_MODEL_DIR": str(model),
         "QWEN_REFERENCE_WAV": str(reference),
         "QWEN_REFERENCE_TEXT": "Texto de ejemplo.",
@@ -37,6 +36,7 @@ def profile(tmp_path, monkeypatch):
     }
     for name, value in env.items():
         monkeypatch.setenv("CYRANO_TTS_" + name, value)
+    monkeypatch.delenv("CYRANO_TTS_ENGINE", raising=False)
     monkeypatch.delenv("CYRANO_TTS_PREWARM", raising=False)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
     return QwenConfig.from_env()
@@ -139,6 +139,12 @@ def test_default_prewarm_executes_one_request_and_shared_routes_serve_qwen_pcm(p
         assert job["state"] == "succeeded" and job["cached"] is False
         from_cache = client.post("/api/voice/speak", json={"text": " First  stop.  Second stop. ", "lang": "en-GB", "wait": True})
         assert from_cache.json()["cached"] and from_cache.json()["path"] == job["path"]
+        for changed, expected in (
+            ({"voice": "second-voice"}, "voice_unknown"),
+            ({"engine": "voxcpm2"}, "voice_engine_unavailable"),
+        ):
+            denied = client.post("/api/voice/speak", json={"text": "Same conversation.", **changed})
+            assert denied.json()["detail"]["code"] == expected
 
         frames = [json.loads(line) for line in client.get(job["stream_url"]).iter_lines()]
         assert frames[0]["type"] == "start" and frames[0]["sample_rate"] == 24_000

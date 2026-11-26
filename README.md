@@ -9,7 +9,7 @@ Cyrano provides local voice input and dictation services for the Hoard family. I
 - Processes typed text and audio with the same versioned result. Its dictation rules cover Spanish (Spain).
 - [Prepares written text for speech](docs/SPEECH-NORMALIZATION.md) in Spanish (Spain) and English. Deterministic rules expand amounts, dates, times, phone numbers, units and other recognized forms.
 - Shares speech recognition between transcription and dictation. `large-v3-turbo` warms up on GPU 1 at startup, with `small` and family transcription as fallbacks. The calling app supplies vocabulary.
-- Queues text to speech with a resident worker, cached phrases and buffered audio streaming. Both local engines, Qwen3-TTS 0.6B and VoxCPM2, normalize speech in Spanish (Spain) or English before splitting and caching it. TTS starts disabled. The local engines clone a configured reference voice. The test engine generates tones or silence.
+- Queues text to speech with a resident worker, cached phrases and buffered audio streaming. Qwen3-TTS 0.6B is the default and warms up on startup. Choose VoxCPM2 in configuration. Both engines use one configured reference voice and always prepare text in Spanish (Spain) or English before splitting and caching it. The test engine generates tones or silence.
 - Accumulates fields across utterances. Sessions support typed corrections, cancellation and undo.
 - Exposes a Python client, a JavaScript module, a local HTTP API and MCP tools. The calling app handles dialogue and confirmation.
 

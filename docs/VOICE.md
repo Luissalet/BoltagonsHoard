@@ -1,15 +1,14 @@
 # Resident text to speech
 
-The resident worker serves a FIFO queue, WAV cache and buffered PCM stream. Choose Qwen3-TTS 0.6B or VoxCPM2 with local weights and a configured reference voice. Restart with the selected engine to share the same tools, cache directory, and playback protocol. Each engine and PCM format has its own cache namespace. The CPU-only tone or silence double simulates synthesis time for automated tests. TTS starts disabled.
+The resident worker serves a FIFO queue, WAV cache and buffered PCM stream. Qwen3-TTS 0.6B is the default with local weights and a configured reference voice. VoxCPM2 is selectable in configuration. Both use the same tools, cache directory and playback protocol. Each engine and PCM format has its own cache namespace. The CPU-only tone or silence double simulates synthesis time for automated tests.
 
 ## Configure the worker
 
 | Environment variable | Default | Effect |
 |---|---|---|
-| `CYRANO_TTS_ENGINE` | `off` | Use `qwen3-tts` or `voxcpm2` for local speech synthesis, or `tone-double` for synthetic audio checks |
+| `CYRANO_TTS_ENGINE` | `qwen3-tts` | Set `voxcpm2` for the alternative, `off` to disable synthesis, or `tone-double` for synthetic audio checks |
 | `CYRANO_TTS_PREWARM` | `1` for `qwen3-tts`, `0` for other engines | Set `1` to load on startup and synthesize a short warm-up utterance on Qwen3-TTS or VoxCPM2. With `0`, the first cache miss loads the engine |
 | `CYRANO_TTS_PRELOAD` | `0` | Set `1` to prepare “Vale.”, “Un momento.”, “Okay.” and “One moment.” on startup in the default voice at speed 1 |
-| `CYRANO_TTS_NORMALIZE` | `1` | For debugging only, set `0` to bypass speech normalization and use a separate cache namespace |
 | `CYRANO_TTS_CACHE_DIR` | `<data>/voice-cache` | Directory for reusable mono PCM16 WAV files |
 | `CYRANO_TTS_QUEUE_LIMIT` | `8` | Maximum waiting jobs. The active job is separate |
 | `CYRANO_TTS_DRAIN_ON_CLOSE` | `0` | Set `1` to finish accepted work on shutdown. The default cancels queued jobs and signals the active engine to stop |
@@ -21,11 +20,11 @@ Load, synthesis and release run on the same worker thread. The service applies i
 
 The product entry point resolves the Hub address at launch and passes a shared client to the voice and transcription workers. `create_app()` and `ResidentVoice.from_env()` accept `hub_client` explicitly. With Qwen3-TTS or VoxCPM2 configured and no client supplied, health reports `no_hub` and synthesis returns HTTP 503. This mode skips model loading, warm-up and phrase preload, and opens no sockets or GPU reservations. The CPU-only tone double remains available in-process.
 
-Both local engines use [speech normalization](SPEECH-NORMALIZATION.md) in the selected locale before splitting text or looking it up in the cache. The same rules apply to warm-up and preload phrases. Cache keys include the normalized utterance with NFC and collapsed whitespace, the rules version, voice, locale, speed, engine revision and sample rate. Complete utterances and chunks are cached. Use `speech_normalize` to preview the spoken text. An invalid pronunciation dictionary returns `voice_normalization_failed` before inference. You can correct the dictionary and retry.
+All utterances go through [speech preparation](SPEECH-NORMALIZATION.md) in the selected locale before splitting text or looking it up in the cache. The same rules apply to warm-up and preload phrases. Cache keys include the prepared utterance with NFC and collapsed whitespace, `SYNTHESIS_PROFILE`, voice, locale, speed, engine revision and sample rate. Complete utterances and chunks are cached. Use `speech_normalize` to preview the spoken text. An invalid pronunciation dictionary returns `voice_normalization_failed` before inference. You can correct the dictionary and retry.
 
 ## Configure Qwen3-TTS 0.6B
 
-Set `CYRANO_TTS_ENGINE=qwen3-tts` and provision the local Base snapshot, its speech tokenizer, and a compatible `faster-qwen3-tts` PyTorch/CUDA runtime. At startup the worker loads the model and runs one short Spanish utterance to prepare the reference and capture CUDA graphs. Health reports `loading` while that utterance runs. The warm-up runs even if its text already has a cached WAV.
+Provision the local Base snapshot, its speech tokenizer and a compatible `faster-qwen3-tts` PyTorch/CUDA runtime for the default engine. At startup the worker loads the model and runs one short Spanish utterance to prepare the reference and capture CUDA graphs. Health reports `loading` while that utterance runs. The warm-up runs even if its text already has a cached WAV.
 
 | Environment variable | Default | Effect |
 |---|---|---|
@@ -35,7 +34,7 @@ Set `CYRANO_TTS_ENGINE=qwen3-tts` and provision the local Base snapshot, its spe
 | `CYRANO_TTS_QWEN_GPU` | `2` | Physical GPU index, 1 or 2 |
 | `CYRANO_TTS_QWEN_VRAM_MB` | `4096` | GPU reservation in MiB |
 
-The worker reserves the configured GPU through the family service before loading the weights. For a GPU 2-only process, set `CUDA_VISIBLE_DEVICES=2`. A deployment sharing GPU 1 with recognition must preserve CUDA ordinal 1 for the recognizer, for example with the native `0,1` mapping. The adapter emits PCM at 24 kHz and maps the contract's Spanish and English locales to the corresponding model languages. It serves the configured reference under `default`. The weights are Apache-2.0 and the Faster runtime is MIT. [Model snapshot](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) · [Runtime](https://github.com/andimarafioti/faster-qwen3-tts)
+The worker reserves the configured GPU through the family service before loading the weights. For a GPU 2-only process, set `CUDA_VISIBLE_DEVICES=2`. To share GPU 1 with recognition, set `CYRANO_TTS_QWEN_GPU=1` and preserve CUDA ordinal 1 for the recognizer, for example with the native `0,1` mapping. The combined admission budget is 10,240 MiB, with 4,096 MiB for Qwen and 6,144 MiB for Whisper large-v3-turbo. The adapter emits PCM at 24 kHz and maps the contract's Spanish and English locales to the corresponding model languages. It serves the configured reference under `default`. The weights are Apache-2.0 and the Faster runtime is MIT. [Model snapshot](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) · [Runtime](https://github.com/andimarafioti/faster-qwen3-tts)
 
 ## Configure VoxCPM2
 
@@ -54,7 +53,7 @@ The reference is encoded once per load and reused by every utterance. Set `CYRAN
 
 ## Versioned API
 
-Requests and replies use `cyrano.voice/v0`. `voice_speak` shares the family TTS fields `text`, `voice`, `lang`, `speed` and optional `engine`. `text` has a 20,000-character limit, `voice` defaults to `default`, `lang` defaults to Spanish (Spain) and accepts `es`, `es-ES`, `en`, `en-GB` and `en-US`. `speed` ranges from 0.5 to 2.0 with 1.0 as the default.
+Requests and replies use `cyrano.voice/v0`. `voice_speak` shares the family TTS fields `text`, `voice`, `lang`, `speed` and optional `engine`. `text` has a 20,000-character limit, `voice` defaults to `default`, `lang` defaults to Spanish (Spain) and accepts `es`, `es-ES`, `en`, `en-GB` and `en-US`. `speed` ranges from 0.5 to 2.0 with 1.0 as the default. Both local adapters use the configured reference as `default` throughout a conversation. The optional `engine` field asserts the active engine. Model or reference changes take effect on restart.
 
 | Agent tool | HTTP | Use |
 |---|---|---|
