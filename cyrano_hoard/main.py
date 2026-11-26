@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import APP_ID, DEFAULT_PORT, SERVICE, VERSION, __version__, display_name, manifest_path
+from . import probar
 from .contract import (
     Ambiguity, AudioArguments, DictationOptions, DictationRequest, DictationResult, FieldValue,
     RulesResult, SessionAgentFix, SessionAgentTurn, SessionAgentUndo, SessionFix, SessionOpen,
@@ -204,6 +205,7 @@ def create_app(
         return store.turn(args.session_id, revision, result)
 
     tools = (
+        probar.PHRASE_BANK_TOOL,
         Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
         Tool("dictation_understand", "Polish dictated text and extract fields / Limpiar dictado y extraer campos.",
@@ -243,5 +245,6 @@ def create_app(
     def icon() -> FileResponse:
         return FileResponse(manifest_path().with_name("app-icon.png"), media_type="image/png")
 
+    app.include_router(probar.router)
     install_spa(app, STATIC)
     return app

@@ -1,0 +1,497 @@
+import { DictationClient } from "/cyrano-client.js";
+
+const copy = {
+  es: {
+    try: "Probar", intro: "Procesa texto o audio y revisa el contrato de dictado.",
+    engineStatus: "Estado de los motores", speech: "Transcripción", voice: "Voz", contract: "Contrato",
+    refresh: "Actualizar estado", checking: "Consultando…", ready: "Disponible", unavailable: "No disponible",
+    family: "Servicio común", cold: "Por cargar", loading: "Cargando", warming: "Calentando",
+    busy: "En uso", disabled: "Desactivado", error: "Error del motor", closed: "Cerrado", stopping: "Cerrando",
+    voiceAbsent: "Sin servicio de voz local", rulesReady: "Reglas disponibles", rulesAbsent: "Reglas sin cargar",
+    input: "Entrada", mode: "Modo", free: "Libre", structured: "Estructurado", dictationLanguage: "Idioma del dictado",
+    es: "Castellano (España)", en: "Inglés", schema: "Esquema de campos (JSON)", context: "Contexto del turno (JSON)",
+    contextHelp: "Puedes pasar un borrador o un campo activo, por ejemplo { \"field\": \"concept\" }.",
+    source: "Origen", text: "Texto", audio: "Audio", utterance: "Texto dictado", audioFile: "Fichero de audio",
+    chooseFile: "Elegir fichero", chooseFiles: "Elegir ficheros", noFile: "Ningún fichero",
+    selectedFiles: count => `${count} ficheros seleccionados`,
+    audioHelp: "WAV, WebM, Ogg, MP3, M4A, MP4, AAC o FLAC. Hasta 12 MiB.",
+    process: "Procesar", addTurn: "Añadir turno", processing: "Procesando…", processed: "Resultado actualizado.",
+    session: "Sesión incremental", start: "Abrir sesión", undo: "Deshacer", cancel: "Cancelar sesión",
+    noSession: "Abre una sesión para acumular campos entre turnos.",
+    activeSession: (rev, time) => `Revisión ${rev} · Caduca a las ${time}`,
+    cancelled: "Sesión cancelada.", expired: "La sesión ha caducado. Puedes abrir otra.",
+    emptyText: "Escribe una frase.", emptyAudio: "Elige un fichero de audio.",
+    badAudio: "Elige un fichero de audio compatible de hasta 12 MiB.", noSpeech: "No se ha detectado voz.",
+    transcriptionUnavailable: "La transcripción no está disponible. Puedes escribir el dictado.",
+    invalidRequest: "El servicio ha rechazado la entrada. Revisa el esquema y el contexto.",
+    badJson: title => `${title} debe ser un objeto JSON válido.`, example: "Eh, quiero revisar los movimientos",
+    result: "Resultado", noResult: "Aquí aparecerá el contrato al procesar una entrada.",
+    clean: "Texto limpio", raw: "Transcripción original", fullJson: "Contrato completo (JSON)",
+    final: "Final", partial: "Provisional", empty: "(vacío)",
+    bank: "Banco de frases", runText: "Ejecutar con texto", runAudio: "Ejecutar con audio",
+    bankAudio: "Grabaciones del banco",
+    bankAudioHelp: "Da a cada grabación el nombre del identificador de su frase, por ejemplo initial_fillers.wav.",
+    audioMatches: (found, ignored) => `Grabaciones asociadas: ${found}. Sin asociar o repetidas: ${ignored}.`,
+    filter: "Filtrar por frase o identificador", bankLoading: "Cargando frases…", bankFailed: "No se pudo cargar el banco de frases.",
+    bankCount: count => `Frases disponibles: ${count}`,
+    bankProgress: (done, total) => `Ejecutadas: ${done}/${total}`,
+    bankSummary: (matched, total, failed) => `Coinciden ${matched}/${total} · Diferencias ${total - matched - failed} · Errores ${failed}`,
+    match: "Coincide", different: "Difiere", failed: "Error", pending: "Sin ejecutar",
+    expected: "Resultado esperado", observed: "Contrato recibido", differences: "Diferencias",
+    attached: "Grabación asociada", noCases: "Ninguna frase coincide con el filtro.", switch: "English",
+  },
+  en: {
+    try: "Try it", intro: "Process text or audio and inspect the dictation contract.",
+    engineStatus: "Engine status", speech: "Transcription", voice: "Voice", contract: "Contract",
+    refresh: "Refresh status", checking: "Checking…", ready: "Available", unavailable: "Unavailable",
+    family: "Shared service", cold: "Not yet loaded", loading: "Loading", warming: "Warming up",
+    busy: "In use", disabled: "Disabled", error: "Engine error", closed: "Closed", stopping: "Closing",
+    voiceAbsent: "Local voice service unavailable", rulesReady: "Rules available", rulesAbsent: "Rules unavailable",
+    input: "Input", mode: "Mode", free: "Free", structured: "Structured", dictationLanguage: "Dictation language",
+    es: "Spanish (Spain)", en: "English", schema: "Field schema (JSON)", context: "Turn context (JSON)",
+    contextHelp: "You can pass a draft or an active field, for example { \"field\": \"concept\" }.",
+    source: "Source", text: "Text", audio: "Audio", utterance: "Dictated text", audioFile: "Audio file",
+    chooseFile: "Choose file", chooseFiles: "Choose files", noFile: "No file selected",
+    selectedFiles: count => `${count} files selected`,
+    audioHelp: "WAV, WebM, Ogg, MP3, M4A, MP4, AAC or FLAC. Up to 12 MiB.",
+    process: "Process", addTurn: "Add turn", processing: "Processing…", processed: "Result updated.",
+    session: "Incremental session", start: "Open session", undo: "Undo", cancel: "Cancel session",
+    noSession: "Open a session to accumulate fields across turns.",
+    activeSession: (rev, time) => `Revision ${rev} · Expires at ${time}`,
+    cancelled: "Session cancelled.", expired: "The session expired. You can open a new one.",
+    emptyText: "Enter a phrase.", emptyAudio: "Choose an audio file.",
+    badAudio: "Choose a supported audio file up to 12 MiB.", noSpeech: "No speech detected.",
+    transcriptionUnavailable: serverMessage => serverMessage,
+    invalidRequest: "The service rejected the input. Check the schema and context.",
+    badJson: title => `${title} must be a valid JSON object.`, example: "Um, I'd like to review the transactions",
+    result: "Result", noResult: "The contract will appear here after you process an input.",
+    clean: "Clean text", raw: "Original transcript", fullJson: "Full contract (JSON)",
+    final: "Final", partial: "Provisional", empty: "(empty)",
+    bank: "Phrase bank", runText: "Run with text", runAudio: "Run with audio",
+    bankAudio: "Phrase bank recordings",
+    bankAudioHelp: "Name each recording after its phrase ID, for example initial_fillers.wav.",
+    audioMatches: (found, ignored) => `Matched recordings: ${found}. Unmatched or duplicate: ${ignored}.`,
+    filter: "Filter by phrase or ID", bankLoading: "Loading phrases…", bankFailed: "Could not load the phrase bank.",
+    bankCount: count => `Available phrases: ${count}`,
+    bankProgress: (done, total) => `Completed: ${done}/${total}`,
+    bankSummary: (matched, total, failed) => `Matches ${matched}/${total} · Differences ${total - matched - failed} · Errors ${failed}`,
+    match: "Match", different: "Different", failed: "Error", pending: "Pending",
+    expected: "Expected result", observed: "Returned contract", differences: "Differences",
+    attached: "Recording matched", noCases: "No phrases match the filter.", switch: "Castellano",
+  },
+};
+
+const client = new DictationClient();
+const el = id => document.getElementById(id);
+const json = value => JSON.stringify(value, null, 2);
+const preferred = new URLSearchParams(location.search).get("lang");
+let locale = ["es", "en"].includes(preferred) ? preferred : navigator.language.startsWith("es") ? "es" : "en";
+const t = () => copy[locale];
+const audioTypes = new Map(Object.entries({
+  wav: "audio/wav", webm: "audio/webm", ogg: "audio/ogg", mp3: "audio/mpeg",
+  m4a: "audio/m4a", mp4: "audio/mp4", aac: "audio/aac", flac: "audio/flac",
+}));
+const resultKeys = ["edits", "fields", "missing", "ambiguous", "changed", "is_final", "timings_ms", "warnings"];
+const state = {
+  health: undefined, voice: undefined, healthLoading: false, result: null,
+  session: null, inputBusy: false, inputMessage: [], inputError: false,
+  cases: [], rows: new Map(), files: new Map(), ignored: 0, bankBusy: false,
+  bankMessage: ["bankLoading"], bankResults: new Map(),
+};
+
+function messageText([key, ...args]) {
+  const message = Object.hasOwn(t(), key) ? t()[key] : key;
+  return typeof message === "function" ? message(...args) : message ?? "";
+}
+
+function renderMessage(id, message, error = false) {
+  el(id).textContent = messageText(message);
+  el(id).dataset.error = String(error);
+}
+
+function renderHealth() {
+  const { health, voice } = state;
+  const stt = health?.stt;
+  const voiceKey = voice === undefined ? "checking" : voice?.missing ? "voiceAbsent" : voice?.state ?? "unavailable";
+  const speechKey = health === undefined ? "checking"
+    : health?.transcription === "family" ? "family" : stt?.state ?? "unavailable";
+  renderMessage("speech-state", [speechKey]);
+  renderMessage("voice-state", [voiceKey]);
+  el("speech-state").dataset.tone = tone(speechKey);
+  el("voice-state").dataset.tone = tone(voiceKey);
+  el("speech-engine").textContent = stt?.engine === "family" ? "" :
+    [stt?.engine, stt?.model, stt?.gpu == null ? "" : `GPU ${stt.gpu}`].filter(Boolean).join(" · ");
+  el("voice-engine").textContent = voice?.engine_id ?? "";
+  renderMessage("service-version", [health === undefined ? "checking" : health?.dictation_version ?? "unavailable"]);
+  renderMessage("rules-state", [health ? health.rules_ready ? "rulesReady" : "rulesAbsent" : ""]);
+  const name = health?.name || "Boltagon's Hoard";
+  el("app-name").textContent = name;
+  document.title = `${t().try} · ${name}`;
+  el("refresh").disabled = state.healthLoading;
+}
+
+function tone(key) {
+  if (["ready", "busy"].includes(key)) return "ready";
+  if (["error", "unavailable", "voiceAbsent", "disabled"].includes(key)) return "problem";
+  return "";
+}
+
+async function refreshHealth() {
+  state.healthLoading = true;
+  renderHealth();
+  await Promise.all([
+    client.health({ signal: AbortSignal.timeout(4000) })
+      .then(health => { state.health = health; }, () => { state.health = null; }),
+    client.request("/api/voice/status", "GET", undefined, AbortSignal.timeout(4000))
+      .then(voice => { state.voice = voice; }, error => { state.voice = error.status === 404 ? { missing: true } : null; }),
+  ]);
+  state.healthLoading = false;
+  renderHealth();
+}
+
+function renderInput() {
+  const active = state.session?.state === "active";
+  const audio = el("input-form").elements.source.value === "audio";
+  el("schema-panel").hidden = el("mode").value !== "structured";
+  for (const id of ["mode", "dictation-language", "schema"]) el(id).disabled = active || state.inputBusy;
+  el("text-panel").hidden = audio;
+  el("audio-panel").hidden = !audio;
+  el("audio-selection").textContent = el("audio").files[0]?.name ?? t().noFile;
+  el("process").textContent = active ? t().addTurn : t().process;
+  el("start-session").hidden = active;
+  el("cancel-session").hidden = !active;
+  el("undo-session").hidden = !state.session?.undo_token;
+  for (const id of ["process", "start-session", "cancel-session", "undo-session"]) el(id).disabled = state.inputBusy;
+  const { revision, expires, state: sessionState } = state.session ?? {};
+  const time = expires?.toLocaleTimeString(document.documentElement.lang, { hour: "2-digit", minute: "2-digit" });
+  renderMessage("session-info", [active ? "activeSession" : sessionState === "cancelled" ? "cancelled" : "noSession", revision, time]);
+  renderMessage("input-status", state.inputMessage, state.inputError);
+}
+
+function renderResult() {
+  const { result } = state;
+  el("no-result").hidden = Boolean(result);
+  el("result").hidden = !result;
+  renderMessage("result-status", [result ? result.is_final ? "final" : "partial" : ""]);
+  if (!result) return;
+  el("clean-result").textContent = result.text_clean || t().empty;
+  el("raw-result").textContent = result.raw_transcript || t().empty;
+  el("result-fields").replaceChildren(...resultKeys.filter(key => Object.hasOwn(result, key)).map(key => {
+    const row = document.createElement("div");
+    const label = document.createElement("dt");
+    const value = document.createElement("dd");
+    const code = document.createElement("code");
+    const pre = document.createElement("pre");
+    code.textContent = key;
+    pre.textContent = json(result[key]);
+    label.append(code);
+    value.append(pre);
+    row.append(label, value);
+    return row;
+  }));
+  el("result-json").textContent = json(result);
+}
+
+function jsonObject(id, label) {
+  try {
+    const value = JSON.parse(el(id).value);
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  } catch {
+    // The same message covers invalid JSON syntax and non-object values.
+  }
+  throw new Error(t().badJson(t()[label]));
+}
+
+function options() {
+  const language = el("dictation-language").value;
+  const schema = el("mode").value === "structured" ? jsonObject("schema", "schema") : undefined;
+  return { language, schema };
+}
+
+function showSession(view, settings = state.session?.settings) {
+  const restoring = state.session?.state === "cancelled" && view.state === "active";
+  state.session = view.state === "removed" ? null :
+    { ...view, settings, expires: new Date(Date.now() + view.expires_in_s * 1000) };
+  if (restoring) {
+    el("mode").value = settings.schema ? "structured" : "free";
+    el("dictation-language").value = settings.language;
+    if (settings.schema) el("schema").value = json(settings.schema);
+  }
+  state.result = view.result;
+}
+
+function errorNotice(error) {
+  const translated = {
+    invalid_audio: "badAudio", no_speech: "noSpeech", invalid_arguments: "invalidRequest",
+    service_unavailable: "unavailable", transcription_unavailable: "transcriptionUnavailable",
+  }[error.code];
+  return [translated ?? error.message, error.message];
+}
+
+async function withInput(operation) {
+  if (state.inputBusy) return;
+  state.inputBusy = true;
+  state.inputMessage = ["processing"];
+  state.inputError = false;
+  renderInput();
+  try {
+    await operation();
+    state.inputMessage = ["processed"];
+  } catch (error) {
+    if (error.code === "session_missing") {
+      state.session = null;
+      state.inputMessage = ["expired"];
+    } else {
+      state.inputMessage = errorNotice(error);
+    }
+    state.inputError = true;
+  } finally {
+    state.inputBusy = false;
+    renderInput();
+    renderResult();
+  }
+}
+
+function suffix(file) {
+  return file.name.split(".").at(-1).toLowerCase();
+}
+
+function audioOptions(file) {
+  if (!file) throw new Error(t().emptyAudio);
+  return { mimeType: audioTypes.get(suffix(file)) ?? file.type };
+}
+
+async function processInput() {
+  const session = state.session?.state === "active" ? state.session : null;
+  const text = el("text").value;
+  const file = el("audio").files[0];
+  const useAudio = el("input-form").elements.source.value === "audio";
+  if (!useAudio && !text.trim()) throw new Error(t().emptyText);
+  const context = jsonObject("context", "context");
+  const args = {
+    ...(session ? { revision: session.revision } : options()),
+    ...(useAudio ? audioOptions(file) : {}),
+    context,
+  };
+  if (session) {
+    showSession(await (useAudio
+      ? client.sessionAudio(session.session_id, file, args)
+      : client.sessionText(session.session_id, text, args)));
+  } else {
+    state.result = await (useAudio ? client.understandAudio(file, args) : client.understandText(text, args));
+  }
+}
+
+function same(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
+      Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length &&
+    keys.every(key => Object.hasOwn(right, key) && same(left[key], right[key]));
+}
+
+function differences(phrase, result, source) {
+  const { expected, request } = phrase;
+  const actualFields = Object.fromEntries(Object.entries(result.fields).map(([key, entry]) => [key, entry.value]));
+  const unexpected = ["text_clean", "edits", "missing", "ambiguous"].filter(key => !same(expected[key], result[key]));
+  if (!same(expected.fields, actualFields)) unexpected.push("fields");
+  if (!same(Object.keys(expected.fields).sort(), [...result.changed].sort())) unexpected.push("changed");
+  if (!result.is_final) unexpected.push("is_final");
+  if (source === "text" && request.text !== result.raw_transcript) unexpected.push("raw_transcript");
+  if (expected.warning && !result.warnings?.includes(expected.warning)) unexpected.push("warnings");
+  if (Object.entries(expected.evidence ?? {}).some(([key, quote]) => result.fields[key]?.quote !== quote) ||
+      Object.values(result.fields).some(({ quote }) => !quote || !result.raw_transcript.includes(quote))) {
+    unexpected.push("fields.quote");
+  }
+  return unexpected;
+}
+
+function create(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function caseBox(label, value) {
+  const box = create("div");
+  const pre = create("pre", "", json(value));
+  pre.tabIndex = 0;
+  box.append(create("h3", "", label), pre);
+  return box;
+}
+
+function renderCase(phrase) {
+  const entry = state.rows.get(phrase.case);
+  const observed = state.bankResults.get(phrase.case);
+  const verdict = observed?.error ? "failed" : !observed ? "pending" :
+    observed.differences.length ? "different" : "match";
+  entry.badge.dataset.tone = observed?.error ? "error" : verdict;
+  entry.badge.textContent = observed ? `${t()[observed.source]} · ${t()[verdict]}` : t().pending;
+  const file = state.files.get(phrase.case);
+  entry.attached.textContent = file ? `${t().attached} · ${file.name}` : "";
+  entry.differences.textContent = observed?.differences?.length
+    ? `${t().differences} · ${observed.differences.join(", ")}` : "";
+  entry.data.replaceChildren(caseBox(t().expected, phrase.expected));
+  if (observed?.result) entry.data.append(caseBox(t().observed, observed.result));
+  if (observed?.error) entry.data.append(create("p", "meta", messageText(errorNotice(observed.error))));
+}
+
+function filterCases() {
+  const query = el("case-filter").value.trim().toLowerCase();
+  let count = 0;
+  for (const { row, key } of state.rows.values()) {
+    row.hidden = !key.includes(query);
+    if (!row.hidden) count++;
+  }
+  const message = el("no-cases");
+  message.hidden = count > 0 || !state.cases.length;
+  message.textContent = t().noCases;
+}
+
+function renderBank() {
+  el("run-text").disabled = state.bankBusy || !state.cases.length;
+  el("run-audio").disabled = state.bankBusy || !state.files.size;
+  el("bank-audio").disabled = state.bankBusy || !state.cases.length;
+  const selected = el("bank-audio").files;
+  el("bank-selection").textContent = selected.length > 1 ? t().selectedFiles(selected.length) :
+    selected[0]?.name ?? t().noFile;
+  renderMessage("bank-status", state.bankMessage, state.bankMessage[0] === "bankFailed");
+  renderMessage("audio-matches", state.files.size || state.ignored ? ["audioMatches", state.files.size, state.ignored] : []);
+}
+
+function renderLocale() {
+  document.documentElement.lang = locale === "es" ? "es-ES" : "en";
+  for (const node of document.querySelectorAll("[data-copy]")) node.textContent = t()[node.dataset.copy];
+  for (const node of document.querySelectorAll("[data-aria]")) node.setAttribute("aria-label", t()[node.dataset.aria]);
+  el("ui-language").textContent = t().switch;
+  el("ui-language").lang = locale === "es" ? "en" : "es-ES";
+  el("home").href = "/?lang=" + locale;
+  el("text").placeholder = t().example;
+  el("case-filter").placeholder = t().filter;
+  renderHealth();
+  renderInput();
+  renderResult();
+  renderBank();
+  for (const phrase of state.cases) renderCase(phrase);
+  filterCases();
+}
+
+async function loadBank() {
+  try {
+    const { cases } = await client.request("/api/probar/cases", "GET", undefined, AbortSignal.timeout(4000));
+    state.cases = cases;
+    for (const phrase of cases) {
+      const row = create("details", "case");
+      const summary = create("summary");
+      const badge = create("span", "badge");
+      const label = create("span", "case-label", phrase.request.text);
+      label.lang = phrase.request.language;
+      summary.append(badge, label, create("code", "case-id", phrase.case));
+      const body = create("div", "case-body");
+      const attached = create("p", "meta");
+      const differences = create("p", "meta");
+      const data = create("div", "case-data");
+      body.append(attached, differences, data);
+      row.append(summary, body);
+      const key = `${phrase.case} ${phrase.request.text}`.toLowerCase();
+      state.rows.set(phrase.case, { row, badge, attached, differences, data, key });
+      el("cases").append(row);
+      renderCase(phrase);
+    }
+    state.bankMessage = ["bankCount", cases.length];
+  } catch {
+    state.bankMessage = ["bankFailed"];
+  }
+  renderBank();
+  filterCases();
+}
+
+function attachFiles() {
+  state.files.clear();
+  state.ignored = 0;
+  for (const file of el("bank-audio").files) {
+    const id = file.name.slice(0, file.name.lastIndexOf(".")).toLowerCase();
+    if (!audioTypes.has(suffix(file)) || !state.rows.has(id) || state.files.has(id)) state.ignored++;
+    else state.files.set(id, file);
+  }
+  for (const phrase of state.cases) renderCase(phrase);
+  renderBank();
+}
+
+async function runBank(source) {
+  if (state.bankBusy) return;
+  const cases = source === "audio" ? state.cases.filter(phrase => state.files.has(phrase.case)) : state.cases;
+  if (!cases.length) return;
+  state.bankBusy = true;
+  state.bankResults.clear();
+  for (const phrase of state.cases) renderCase(phrase);
+  let done = 0, matched = 0, failed = 0;
+  state.bankMessage = ["bankProgress", done, cases.length];
+  renderBank();
+  for (const phrase of cases) {
+    const { text, ...args } = phrase.request;
+    const file = state.files.get(phrase.case);
+    const signal = AbortSignal.timeout(65000);
+    try {
+      const result = await (source === "audio"
+        ? client.understandAudio(file, { ...args, ...audioOptions(file), signal })
+        : client.understandText(text, { ...args, signal }));
+      const mismatches = differences(phrase, result, source);
+      if (!mismatches.length) matched++;
+      state.bankResults.set(phrase.case, { source, result, differences: mismatches });
+    } catch (error) {
+      failed++;
+      state.bankResults.set(phrase.case, { source, error });
+    }
+    renderCase(phrase);
+    state.bankMessage = ["bankProgress", ++done, cases.length];
+    renderBank();
+  }
+  state.bankBusy = false;
+  state.bankMessage = ["bankSummary", matched, cases.length, failed];
+  renderBank();
+}
+
+el("schema").value = json({
+  type: "object",
+  properties: {
+    amount_cents: { type: "integer", format: "amount_cents", minimum: 1 },
+    concept: { type: "string" },
+  },
+  required: ["amount_cents", "concept"],
+});
+el("context").value = "{}";
+el("dictation-language").value = locale === "es" ? "es-ES" : "en";
+el("ui-language").addEventListener("click", () => {
+  locale = locale === "es" ? "en" : "es";
+  const url = new URL(location.href);
+  url.searchParams.set("lang", locale);
+  history.replaceState(null, "", url);
+  renderLocale();
+});
+el("refresh").addEventListener("click", refreshHealth);
+el("input-form").addEventListener("change", renderInput);
+el("input-form").addEventListener("submit", event => {
+  event.preventDefault();
+  withInput(processInput);
+});
+el("start-session").addEventListener("click", () => withInput(async () => {
+  const settings = options();
+  showSession(await client.openSession(settings), settings);
+}));
+el("cancel-session").addEventListener("click", () => withInput(async () => {
+  showSession(await client.cancelSession(state.session.session_id));
+}));
+el("undo-session").addEventListener("click", () => withInput(async () => {
+  const { session_id: id, undo_token: token } = state.session;
+  showSession(await client.undoSession(id, token));
+}));
+el("bank-audio").addEventListener("change", attachFiles);
+el("run-text").addEventListener("click", () => runBank("text"));
+el("run-audio").addEventListener("click", () => runBank("audio"));
+el("case-filter").addEventListener("input", filterCases);
+renderLocale();
+refreshHealth();
+loadBank();
