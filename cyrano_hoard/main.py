@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from contextlib import asynccontextmanager
+from functools import partial
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
@@ -29,6 +30,7 @@ from .hoard_link.guard import install_guard
 from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
 from .resident_stt import ResidentSpeech
+from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
 from .sessions import SessionStore
 from .transcription import SpeechTranscription, Transcriber, require_text
 
@@ -51,9 +53,15 @@ def _rules(text: str, options: DictationOptions) -> RulesResult:
 
 def _understand(
     text: str, options: DictationOptions, start: float, transcription: float | None, is_final: bool,
+    *, rewrite_model: RewriteModel,
 ) -> DictationResult:
     rules_start = perf_counter()
     output = _rules(text, options)
+    rules_end = perf_counter()
+    if is_final and not output.operations:
+        rewritten = rewrite_turn(output.text, options, rewrite_model)
+        if rewritten is not None:
+            output = rewritten
     validation_start = perf_counter()
     schema = options.field_schema
     fields = {}
@@ -79,7 +87,7 @@ def _understand(
         missing=[name for name in schema.get("required", []) if name not in fields],
         ambiguous=ambiguous, changed=list(fields), is_final=is_final, warnings=output.warnings,
         timings_ms=Timings(
-            transcription=transcription, rules=(validation_start - rules_start) * 1000,
+            transcription=transcription, rules=(rules_end - rules_start) * 1000,
             validation=(end - validation_start) * 1000, total=(end - start) * 1000,
         ),
     )
@@ -88,6 +96,7 @@ def _understand(
 def create_app(
     port: int = DEFAULT_PORT, *, data_dir: Path | None = None, transcriber: Transcriber | None = None,
     sessions: SessionStore | None = None, resident_stt: ResidentSpeech | None = None,
+    rewrite_model: RewriteModel | None = None,
 ) -> FastAPI:
     folder = data_dir or Path(os.environ.get("CYRANO_DATA_DIR") or PACKAGE.parent / "data")
     token_path = folder / "mcp-token"
@@ -98,6 +107,8 @@ def create_app(
         resident = ResidentSpeech.from_env(folder)
     speech = SpeechTranscription(resident, transcriber if transcriber is not None else fam_media.transcribe)
     store = sessions if sessions is not None else SessionStore()
+    model = rewrite_model if rewrite_model is not None else HubRewriteModel(token)
+    understand_turn = partial(_understand, rewrite_model=model)
     name = display_name()
 
     @asynccontextmanager
@@ -141,14 +152,14 @@ def create_app(
         start = perf_counter()
         if turn.audio is None:
             assert turn.text is not None
-            return _understand(turn.text, options, start, None, turn.is_final)
+            return understand_turn(turn.text, options, start, None, turn.is_final)
         text = require_text(speech.upload(turn.audio, options))
-        return _understand(text, options, start, (perf_counter() - start) * 1000, turn.is_final)
+        return understand_turn(text, options, start, (perf_counter() - start) * 1000, turn.is_final)
 
     def from_file(path: str, options: DictationOptions, is_final: bool) -> DictationResult:
         start = perf_counter()
         text = require_text(speech.file(path, options))
-        return _understand(text, options, start, (perf_counter() - start) * 1000, is_final)
+        return understand_turn(text, options, start, (perf_counter() - start) * 1000, is_final)
 
     def raw_speech(args: SpeechRequest) -> SpeechResult:
         settings = dict(initial_prompt=args.initial_prompt, vad=args.vad, fallback=args.fallback, timeout_s=args.timeout_s)
@@ -200,15 +211,17 @@ def create_app(
             result = from_file(args.path, options, args.is_final)
         else:
             assert args.text is not None
-            result = _understand(args.text, options, perf_counter(), None, args.is_final)
+            result = understand_turn(args.text, options, perf_counter(), None, args.is_final)
         return store.turn(args.session_id, revision, result)
 
     tools = (
         Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
-        Tool("dictation_understand", "Polish dictated text and extract fields / Limpiar dictado y extraer campos.",
+        Tool("dictation_understand",
+             "Clean dictation, extract fields or suggest tone edits on context.draft / "
+             "Limpiar dictado, extraer campos o proponer cambios de tono sobre context.draft.",
              TextArguments, ann(read_only=True),
-             lambda _, args: _understand(args.text, args, perf_counter(), None, args.is_final), capped=False),
+             lambda _, args: understand_turn(args.text, args, perf_counter(), None, args.is_final), capped=False),
         Tool("dictation_audio", "Transcribe local audio and extract fields / Transcribir audio y extraer campos.",
              AudioArguments, ann(read_only=True),
              lambda _, args: from_file(args.path, args, args.is_final), timeout_s=65, capped=False),
