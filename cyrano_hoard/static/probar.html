@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="es-ES" data-hoard-app="boltagon">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Probar · Boltagon's Hoard</title>
+  <link rel="icon" href="/app-icon.png" type="image/png">
+  <link rel="stylesheet" href="/hoard-theme.css">
+  <link rel="stylesheet" href="/probar.css">
+  <script type="module" src="/probar.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame masthead-inner">
+      <a id="home" class="brand" href="/">
+        <img src="/app-icon.png" alt="" width="36" height="36">
+        <span id="app-name">Boltagon's Hoard</span>
+      </a>
+      <nav class="toolbar" aria-label="Probar" data-aria="try">
+        <a href="#bank" data-copy="bank">Banco de frases</a>
+        <button type="button" id="ui-language" lang="en">English</button>
+      </nav>
+    </div>
+  </header>
+  <main class="frame">
+    <div class="page-heading">
+      <h1 data-copy="try">Probar</h1>
+      <p data-copy="intro">Procesa texto o audio y revisa el contrato de dictado.</p>
+    </div>
+    <section class="health" aria-label="Estado de los motores" data-aria="engineStatus">
+      <dl class="health-list" aria-live="polite">
+        <div><dt data-copy="speech">Transcripción</dt><dd id="speech-state">Consultando…</dd><dd id="speech-engine" class="meta"></dd></div>
+        <div><dt data-copy="voice">Voz</dt><dd id="voice-state">Consultando…</dd><dd id="voice-engine" class="meta"></dd></div>
+        <div><dt data-copy="contract">Contrato</dt><dd id="service-version">Consultando…</dd><dd id="rules-state" class="meta"></dd></div>
+      </dl>
+      <button type="button" id="refresh" data-copy="refresh">Actualizar estado</button>
+    </section>
+
+    <div class="workspace">
+      <section class="panel" aria-labelledby="input-heading">
+        <div class="section-heading"><h2 id="input-heading" data-copy="input">Entrada</h2></div>
+        <form id="input-form">
+          <div class="controls">
+            <label for="mode"><span data-copy="mode">Modo</span>
+              <select id="mode">
+                <option value="free" data-copy="free">Libre</option>
+                <option value="structured" data-copy="structured">Estructurado</option>
+              </select>
+            </label>
+            <label for="dictation-language"><span data-copy="dictationLanguage">Idioma del dictado</span>
+              <select id="dictation-language">
+                <option value="es-ES" data-copy="es">Castellano (España)</option>
+                <option value="en" data-copy="en">Inglés</option>
+              </select>
+            </label>
+          </div>
+          <div id="schema-panel" hidden>
+            <label for="schema" data-copy="schema">Esquema de campos (JSON)</label>
+            <textarea id="schema" rows="8" spellcheck="false" class="code-input"></textarea>
+          </div>
+          <details class="context">
+            <summary data-copy="context">Contexto del turno (JSON)</summary>
+            <label for="context" id="context-help" class="meta" data-copy="contextHelp">Puedes pasar un borrador o un campo activo.</label>
+            <textarea id="context" rows="4" spellcheck="false" class="code-input" aria-describedby="context-help"></textarea>
+          </details>
+          <fieldset class="source">
+            <legend class="visually-hidden" data-copy="source">Origen</legend>
+            <label><input type="radio" name="source" value="text" checked><span data-copy="text">Texto</span></label>
+            <label><input type="radio" name="source" value="audio"><span data-copy="audio">Audio</span></label>
+          </fieldset>
+          <div id="text-panel">
+            <label for="text" class="visually-hidden" data-copy="utterance">Texto dictado</label>
+            <textarea id="text" rows="5" maxlength="20000" spellcheck="false" placeholder="Eh, quiero revisar los movimientos"></textarea>
+          </div>
+          <div id="audio-panel" hidden>
+            <span class="field-label" data-copy="audioFile">Fichero de audio</span>
+            <div class="file-control">
+              <input id="audio" class="visually-hidden" type="file" accept="audio/*,.wav,.webm,.ogg,.mp3,.m4a,.mp4,.aac,.flac" aria-describedby="audio-help">
+              <label for="audio" class="file-trigger" data-copy="chooseFile">Elegir fichero</label>
+              <span id="audio-selection" class="meta" aria-hidden="true"></span>
+            </div>
+            <p id="audio-help" class="meta" data-copy="audioHelp">WAV, WebM, Ogg, MP3, M4A, MP4, AAC o FLAC. Hasta 12 MiB.</p>
+          </div>
+          <div class="toolbar">
+            <button type="submit" id="process" class="primary" data-copy="process">Procesar</button>
+            <p id="input-status" class="meta" role="status"></p>
+          </div>
+        </form>
+        <section class="session" aria-labelledby="session-heading">
+          <h3 id="session-heading" data-copy="session">Sesión incremental</h3>
+          <p id="session-info" class="meta" role="status"></p>
+          <div class="toolbar">
+            <button id="start-session" type="button" data-copy="start">Abrir sesión</button>
+            <button id="undo-session" type="button" data-copy="undo" hidden>Deshacer</button>
+            <button id="cancel-session" type="button" data-copy="cancel" hidden>Cancelar sesión</button>
+          </div>
+        </section>
+      </section>
+
+      <section class="panel" id="result-panel" aria-labelledby="result-heading">
+        <div class="section-heading">
+          <h2 id="result-heading" data-copy="result">Resultado</h2>
+          <span class="meta" role="status" id="result-status"></span>
+        </div>
+        <p id="no-result" class="empty" data-copy="noResult">Aquí aparecerá el contrato al procesar una entrada.</p>
+        <div id="result" hidden>
+          <div class="transcripts">
+            <div><h3 data-copy="clean">Texto limpio</h3><code>text_clean</code><p id="clean-result"></p></div>
+            <div><h3 data-copy="raw">Transcripción original</h3><code>raw_transcript</code><p id="raw-result"></p></div>
+          </div>
+          <dl id="result-fields" class="result-fields"></dl>
+          <details class="wire">
+            <summary data-copy="fullJson">Contrato completo (JSON)</summary>
+            <pre id="result-json" tabindex="0"></pre>
+          </details>
+        </div>
+      </section>
+    </div>
+
+    <section id="bank" class="panel" aria-labelledby="bank-heading">
+      <div class="section-heading"><h2 id="bank-heading" data-copy="bank">Banco de frases</h2></div>
+      <div class="bank-controls">
+        <div class="toolbar">
+          <button type="button" id="run-text" class="primary" data-copy="runText" disabled>Ejecutar con texto</button>
+          <button type="button" id="run-audio" data-copy="runAudio" disabled>Ejecutar con audio</button>
+        </div>
+        <div>
+          <span class="field-label" data-copy="bankAudio">Grabaciones del banco</span>
+          <div class="file-control">
+            <input type="file" id="bank-audio" class="visually-hidden" multiple accept="audio/*,.wav,.webm,.ogg,.mp3,.m4a,.mp4,.aac,.flac" aria-describedby="bank-audio-help audio-matches">
+            <label for="bank-audio" class="file-trigger" data-copy="chooseFiles">Elegir ficheros</label>
+            <span id="bank-selection" class="meta" aria-hidden="true"></span>
+          </div>
+          <p id="bank-audio-help" class="meta" data-copy="bankAudioHelp">Para ejecutar con audio, da a cada grabación el nombre del identificador de su frase, por ejemplo initial_fillers.wav.</p>
+          <p id="audio-matches" class="meta" role="status"></p>
+        </div>
+      </div>
+      <div class="bank-list-heading">
+        <label for="case-filter"><span class="visually-hidden" data-copy="filter">Filtrar frases</span>
+          <input type="search" id="case-filter" placeholder="Filtrar frases">
+        </label>
+        <p id="bank-status" class="meta" role="status">Cargando frases…</p>
+      </div>
+      <div id="cases"></div>
+      <p id="no-cases" class="meta" hidden></p>
+    </section>
+  </main>
+</body>
+</html>

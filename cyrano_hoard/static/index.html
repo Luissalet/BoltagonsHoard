@@ -36,7 +36,7 @@
         <dt id="rules-label">Reglas de dictado</dt><dd id="rules">—</dd>
       </dl>
     </section>
-    <nav><button type="button" id="language" lang="en">English</button></nav>
+    <nav><a href="/probar" id="try">Probar</a> · <button type="button" id="language" lang="en">English</button></nav>
   </main>
   <script type="module">
     import { DictationClient } from "/cyrano-client.js";
@@ -44,12 +44,13 @@
     const strings = {
       es: {title:"Dictado local", description:"Entrada por voz y extracción de campos.", service:"Servicio",
         waiting:"Consultando…", up:"Disponible", down:"Sin conexión", version:"Contrato", rules:"Reglas de dictado",
-        ready:"Disponibles", absent:"Sin cargar", switchLabel:"English", other:"en"},
+        ready:"Disponibles", absent:"Sin cargar", tryLabel:"Probar", switchLabel:"English", other:"en"},
       en: {title:"Local dictation", description:"Voice input and field extraction.", service:"Service",
         waiting:"Checking…", up:"Available", down:"Unavailable", version:"Contract", rules:"Dictation rules",
-        ready:"Available", absent:"Unloaded", switchLabel:"Castellano", other:"es"},
+        ready:"Available", absent:"Unloaded", tryLabel:"Try it", switchLabel:"Castellano", other:"es"},
     };
-    let language = navigator.language.startsWith("es") ? "es" : "en";
+    const preferred = new URLSearchParams(location.search).get("lang");
+    let language = Object.hasOwn(strings, preferred) ? preferred : navigator.language.startsWith("es") ? "es" : "en";
     let health;
     function render() {
       const copy = strings[language];
@@ -64,6 +65,8 @@
       el("version").textContent = health?.dictation_version || "—";
       el("rules-label").textContent = copy.rules;
       el("rules").textContent = health ? (health.rules_ready ? copy.ready : copy.absent) : "—";
+      el("try").textContent = copy.tryLabel;
+      el("try").href = "/probar?lang=" + language;
       el("language").textContent = copy.switchLabel;
       el("language").lang = copy.other;
     }
