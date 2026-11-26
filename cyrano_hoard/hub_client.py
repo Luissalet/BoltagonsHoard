@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
@@ -27,11 +28,15 @@ class HubClient:
     def call_app(self, app: str, tool: str, arguments: dict[str, Any], *, token: str, timeout_s: float) -> dict:
         if not self.available:
             raise AppError("no_hub", "No Hub configured / Sin Hub", status=503)
-        status, response, reason = fetch_detailed(
-            f"{self.url.rstrip('/')}/api/apps/{app}/call",
-            {"tool": tool, "arguments": arguments, "timeout_s": timeout_s},
-            headers={"Authorization": f"Bearer {token}"}, timeout=timeout_s + 3,
-        )
+        provider_url = f"{self.url.rstrip('/')}/api/apps/{app}"
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            status, response, reason = fetch_detailed(
+                provider_url + "/call", {"tool": tool, "arguments": arguments, "timeout_s": timeout_s},
+                headers=headers, timeout=timeout_s + 3,
+            )
+        except RecursionError:
+            raise _tool_error("invalid_provider_response", app, tool) from None
         if status is None:
             code = "timeout" if reason == "timeout" else "hub_down"
             raise _tool_error(code, app, tool)
@@ -45,16 +50,40 @@ class HubClient:
 
         provider_status = response.get("status", status)
         error = response.get("error") or response.get("result") or response
-        report = error.get("detail", error) if isinstance(error, dict) else {}
-        if not isinstance(report, dict):
-            report = {}
-        message = report.get("message")
-        code = report.get("code") or response.get("code") or (report.get("error") if message else "")
-        message = message or report.get("error") or (error if isinstance(error, str) else "")
-        raise _provider_error(
-            app, tool, provider_status if isinstance(provider_status, int) else None,
-            code if isinstance(code, str) else "", str(message),
-        )
+        report = error.get("detail", error) if isinstance(error, dict) else error
+        if isinstance(report, dict):
+            message = str(report.get("message") or report.get("error") or "")
+            code = report.get("code") or response.get("code") or report.get("error")
+        else:
+            message = str(report or "")
+            code = response.get("code") or message
+        code = code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]*", code) else ""
+
+        if response.get("submission_unknown") is True:
+            # The proxy already sent the work. Never submit again or infer a provider failure.
+            uncertain = "timeout" if _is_timeout(message) else "outcome_unknown"
+            raise _tool_error(uncertain, app, tool, message, outcome_unknown=True)
+
+        if provider_status is None and message.lower() == "voice provider not reachable or tool unavailable":
+            raise self._catalogue_error(provider_url, headers, app, tool, message)
+
+        raise _provider_error(app, tool, provider_status if isinstance(provider_status, int) else None, code, message)
+
+    @staticmethod
+    def _catalogue_error(provider_url: str, headers: dict, app: str, tool: str, message: str) -> AppError:
+        # One read-only check separates a reachable catalogue with missing tools from a stopped provider.
+        try:
+            status, catalogue, _ = fetch_detailed(provider_url + "/tools", headers=headers, timeout=2)
+        except RecursionError:
+            return _tool_error("app_down", app, tool, message)
+        if status == 200 and isinstance(catalogue, dict) and catalogue.get("ok") is True:
+            entries = catalogue.get("tools")
+            if isinstance(entries, list):
+                required = {"transcribe_file", "transcribe_status", "transcribe_cancel"} if tool == "transcribe_file" else {tool}
+                names = {entry["name"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
+                if required - names:
+                    return _tool_error("tool_missing", app, tool, message)
+        return _tool_error("app_down", app, tool, message)
 
     def transcribe(
         self, path: str, *, token: str, language: str, initial_prompt: str, word_timestamps: bool,
@@ -83,7 +112,8 @@ class HubClient:
                     if result.get("job_id") != job_id:
                         return {"ok": False, "kind": "invalid_provider_response", "job_id": job_id, "still_running": True}
         except AppError as exc:
-            return {"ok": False, "kind": exc.code, "job_id": job_id, "still_running": job_id is not None}
+            return {**exc.details.get("details", {}), "ok": False, "cause": exc.code,
+                    "kind": exc.details.get("kind", exc.code), "job_id": job_id, "still_running": job_id is not None}
 
         status = result.get("status")
         if status == "done":
@@ -104,30 +134,40 @@ class HubClient:
             return
 
 
-def _tool_error(code: str, app: str, tool: str, message: str = "", *, status: int | None = None) -> AppError:
+def _tool_error(
+    code: str, app: str, tool: str, message: str = "", *,
+    status: int | None = None, kind: str | None = None, outcome_unknown: bool = False,
+) -> AppError:
     http_status = {
         "timeout": 504, "hub_down": 503, "app_down": 503, "app_missing": 503,
         "tool_missing": 404, "auth": 502,
     }.get(code, 502)
-    details: dict[str, Any] = {"provider": app, "kind": code}
-    if code == "timeout" and tool in {"transcribe_file", "voice_tts"}:
+    details: dict[str, Any] = {"provider": app, "kind": kind or code}
+    if outcome_unknown or (code == "timeout" and tool in {"transcribe_file", "voice_tts"}):
         details["outcome_unknown"] = True
     return AppError(code, message or f"{app}.{tool}: {code}", status=status or http_status,
                     details={**details, "details": details})
 
 
+def _is_timeout(message: str) -> bool:
+    lower = message.lower()
+    return "timeout" in lower or "timed out" in lower
+
+
 def _provider_error(app: str, tool: str, status: int | None, code: str, message: str) -> AppError:
     lower = message.lower()
-    if status in (408, 504) or code in {"timeout", "app_timeout"} or (status is None and "timed out" in lower):
+    if status in (408, 504) or code in {"timeout", "app_timeout"} or (status is None and _is_timeout(message)):
         return _tool_error("timeout", app, tool, message)
     if code in {"unknown_app", "app_missing"} or (status == 404 and "unknown app" in lower):
         return _tool_error("app_missing", app, tool, message)
+    if code == "module_disabled":
+        return _tool_error(code, app, tool, message, status=status or 409, kind="app_down")
     if code in {"app_down", "app_not_running", "not_running", "offline"} or status is None or (
         status in (502, 503) and any(mark in lower for mark in ("not running", "unreachable", "connection refused"))
     ):
         return _tool_error("app_down", app, tool, message)
     if code in {"tool_missing", "tool_not_found", "unknown_tool"} or (
-        status == 404 and (lower in {"", "not found", "http 404"} or "unknown tool" in lower
+        status == 404 and (lower in {"", "not found", "http 404"} or re.search(r"\bunknown\b.*\btool\b", lower)
                            or "no such tool" in lower or "tool not found" in lower)
     ):
         return _tool_error("tool_missing", app, tool, message)
@@ -135,6 +175,11 @@ def _provider_error(app: str, tool: str, status: int | None, code: str, message:
         return _tool_error("auth", app, tool)
     if status == 503 and code in {"no_model", "unavailable"}:
         return _tool_error(code, app, tool, message, status=status)
+    if status == 400 and tool == "voice_tts" and not code:
+        if "is not an installed speech engine" in lower:
+            code = "unknown_engine"
+        elif "no text-to-speech engine is installed" in lower:
+            code = "tts_not_installed"
     if code and status is not None and 400 <= status < 500:
         return _tool_error(code, app, tool, message, status=status)
     if status == 404:

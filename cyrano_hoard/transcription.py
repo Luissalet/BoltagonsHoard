@@ -118,6 +118,7 @@ class SpeechTranscription:
         language = options.language.partition("-")[0].partition("_")[0].lower()
         prompt, hotwords = _hints(options, initial_prompt)
         cause = "resident_disabled"
+        details = {}
         if self.resident is not None and self.resident.enabled:
             try:
                 if isinstance(source, Path):
@@ -154,6 +155,9 @@ class SpeechTranscription:
                 return SpeechResult(text=result.get("text") or "", language=result.get("language") or language,
                                     duration_s=result.get("duration_s"), ms=(perf_counter() - start) * 1000,
                                     engine="family")
-            cause = result.get("kind", "unknown")
+            cause = result.get("cause", result.get("kind", "unknown"))
+            details = {key: result[key] for key in ("kind", "provider", "outcome_unknown", "job_id")
+                       if result.get(key) is not None}
+        diagnostics = {"cause": cause, **details}
         raise AppError("transcription_unavailable", "Transcription is unavailable. Type your dictation.",
-                       status=503, details={"cause": cause})
+                       status=503, details={**diagnostics, "details": diagnostics})
