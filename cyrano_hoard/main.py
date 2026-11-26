@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import asynccontextmanager
 from functools import partial
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 from typing import Any
 
@@ -25,11 +27,13 @@ from .contract import (
     SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments, Timings, UploadTurn,
     checked_fields, checked_operations,
 )
-from .hoard_link import family
+from .hoard_link import skills
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool, make_agent_router, tool_catalog
-from .hoard_link.guard import install_guard
+from .hoard_link.copilot import install_copilot
+from .hoard_link.guard import FaustusOrigins, install_guard
 from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
+from .hub_audit import HubAudit, env_enabled
 from .hub_client import NO_HUB, HubClient
 from .resident_stt import ResidentSpeech
 from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
@@ -38,9 +42,26 @@ from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
 from .voice_api import voice_entry_points
+from .voice_gateway import FILE_PROVIDER, VoiceGateway
 
 PACKAGE = Path(__file__).resolve().parent
 STATIC = PACKAGE / "static"
+
+
+class _DockOrigins:
+    def __init__(self, hub_address: str | None, folder: Path):
+        self._hub_address = hub_address
+        self._cache = folder / "dock-origins.json"
+        self._lock = Lock()
+        self._resolver: FaustusOrigins | None = None
+
+    def current(self, parent: str = "") -> frozenset[str]:
+        if self._hub_address is None:
+            return frozenset()
+        with self._lock:
+            if self._resolver is None:
+                self._resolver = FaustusOrigins(hub_url=self._hub_address, cache_path=self._cache)
+        return self._resolver.current(parent)
 
 
 def _rules(text: str, options: DictationOptions) -> RulesResult:
@@ -107,9 +128,8 @@ def create_app(
     folder = data_dir or Path(os.environ.get("CYRANO_DATA_DIR") or PACKAGE.parent / "data")
     token_path = folder / "mcp-token"
     token = read_or_create_token(token_path)
-    # A non-address also prevents the shared health block from discovering the default Hub.
-    family.configure(APP_ID, str(folder), token_file=str(token_path), hub=hub_client.url if hub_client.available else "no_hub",
-                     enabled=None if hub_client.available else False)
+    audit = HubAudit(APP_ID, hub_client, token)
+    hub_address = hub_client.url if hub_client.available else None
     resident = resident_stt
     if resident is None and transcriber is None:
         resident = ResidentSpeech.from_env(folder, hub_client=hub_client)
@@ -119,7 +139,7 @@ def create_app(
         cancel_common = partial(hub_client.cancel_transcription, token=token)
     speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common)
     store = sessions if sessions is not None else SessionStore()
-    model = rewrite_model if rewrite_model is not None else HubRewriteModel(token)
+    model = rewrite_model if rewrite_model is not None else HubRewriteModel(token, hub_address)
     understand_turn = partial(_understand, rewrite_model=model)
     name = display_name()
     voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(folder, hub_client=hub_client)
@@ -145,7 +165,8 @@ def create_app(
     origins = [origin.strip() for origin in os.environ.get("CYRANO_WEB_ORIGINS", "").split(",") if origin.strip()]
     if "*" in origins or "null" in origins:
         raise ValueError("CYRANO_WEB_ORIGINS requires explicit browser origins")
-    install_guard(app, port_getter=lambda: port, dev_origins=origins, strict_ports=True)
+    install_guard(app, port_getter=lambda: port, dev_origins=origins, strict_ports=True,
+                  faustus_origins=_DockOrigins(hub_address, folder))
     if origins:
         app.add_middleware(
             CORSMiddleware, allow_origins=origins,
@@ -239,7 +260,10 @@ def create_app(
         return store.turn(args.session_id, revision, result)
 
     voice_router, voice_tools = voice_entry_points(voice)
+    voice_speak = next(tool for tool in voice_tools if tool.name == "voice_speak")
+    gateway = VoiceGateway(hub_client, token, voice_speak=voice_speak)
     app.include_router(voice_router)
+    app.include_router(gateway.routes())
     tools = (
         probar.PHRASE_BANK_TOOL,
         Tool("speech_normalize", "Prepare text for speech / Preparar texto para voz.",
@@ -266,19 +290,22 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + voice_tools
+    ) + voice_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "name": name, "dictation_version": VERSION, "transcription": "resident-then-family" if resident else "family",
         "rules_ready": rules_ready,
         "tts": voice.health(),
+        "voice_gateway": {"state": "configured" if hub_client.available else "no_hub",
+                          "transcribe_provider": FILE_PROVIDER, "tts_provider": APP_ID},
         "stt": resident.health() if resident else {
             "engine": "family", "model": None, "gpu": None, "warm": False, "state": "disabled",
         },
-    }))
+    }, family_health=audit.health))
     app.include_router(make_agent_router(
         tools_fn=lambda: tool_catalog(tools), token_fn=lambda: token, app_name=name,
         call_fn=lambda tool, args: call_tool(tools, None, tool, args),
+        audit_call=audit.record_call, skills=skills.auto(name, folder) or False,
         instructions=(
             "Use the versioned dictation result. Session changes return undo_token. The caller owns dialogue and actions. "
             "Use voice_status to follow voice jobs and voice_cancel to cancel queued or active speech."
@@ -290,5 +317,10 @@ def create_app(
         return FileResponse(manifest_path().with_name("app-icon.png"), media_type="image/png")
 
     app.include_router(probar.router)
-    install_spa(app, STATIC, copilot=None if hub_client.available else False)
+    if hub_client.available and env_enabled("HOARD_COPILOT"):
+        try:
+            install_copilot(app, APP_ID, folder, app_name=name)
+        except Exception:
+            logging.getLogger(__name__).warning("Copilot could not be mounted", exc_info=True)
+    install_spa(app, STATIC, copilot=False)
     return app

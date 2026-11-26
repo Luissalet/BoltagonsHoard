@@ -62,6 +62,23 @@ The response contains `text`, `language`, `duration_s` (null when unavailable), 
 
 Production startup (`python -m cyrano_hoard` or `cyrano-hoard`) resolves the Hub address and passes an explicit `hub_client` to the app factory. Programmatic construction with `create_app(...)` or `ResidentSpeech.from_env(...)` defaults to `NO_HUB`. The resident reports `stt.state: "no_hub"` (sin Hub) when enabled, and skips GPU reservation, model load and startup warm-up. The common transcription service also requires a client. Each app sends both fallback transcription and cancellation to the injected client's Hub address with its own app token. Concurrent app instances do not share those credentials. The fallback starts one job on the explicit `funes` app and polls or cancels that same job. Audio without a resident or an explicit transcriber returns 503; text and session operations remain available. Tests can pass a `transcriber` or a `hub_client` double. A resident client double exposes `available` and `reserve(**options)`, which returns an unacquired lease.
 
+## Family voice tools
+
+The shared catalogue, MCP bridge and authenticated `POST /api/agent/<tool>` routes publish these tools alongside dictation, the phrase bank and the resident voice API. Direct transcription routes retain the `detail` error envelope. The direct synthesis route retains top-level `error` and `message`.
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `transcribe_file` | Shared absolute `path`; `language`, `model`, `engine` (`auto`, `whisper`, `whistle`), `word_timestamps`, `initial_prompt`, `vad`, `wait_s` (0–150, default 0) | The Funes job ID, state, progress and engine. A completed job includes the transcript, duration, language, segments and any word timings from the engine. |
+| `transcribe_status` | `job_id`, optional `wait_s` (0–150) | The existing job view. Empty text in a completed job is silence. A failed job retains its error and has `kind: "inference_failed"`. |
+| `transcribe_cancel` | `job_id` | Requests cancellation. Repeated cancellation is safe and a terminal job retains its status. |
+| `voice_tts` | `text`, optional `voice`, `lang`, `engine` and `speed` (0.5–2) | A readable shared WAV, its path and engine ID, plus the resident job receipt. |
+
+File jobs and the rapid recognition fallback use the explicit `funes` app address. Initial submission happens once and returns its ID before any optional wait. If the wait fails, the last view carries `wait_error` and the existing ID. If a submission reply is lost, `details.outcome_unknown` warns against resubmitting. An explicit Hub report of an uncertain submission takes priority over status or message heuristics. When the Hub reports a missing tool or stopped provider ambiguously, the app checks that provider's catalogue without resending the job. HTTP and MCP preserve typed errors such as `tool_missing`, `app_down`, `module_disabled` and `inference_failed`.
+
+`voice_tts` invokes the resident's public `voice_speak` once with `wait: true`. With no explicit engine, the resident uses the configured default (Qwen3-TTS). Mandatory speech preparation precedes chunking and caching. Use the same `voice_status` and `voice_cancel` for a pending job. A wait timeout includes the existing job ID and status URL. The resident presently accepts Spanish and English and uses the configured reference voice.
+
+Health and tool audit events use each app's injected Hub address and its own token. A `NO_HUB` app reports events disabled even if other instances in the same process use the Hub. Treat `/api/health` as local status. It does not probe providers.
+
 ## Incremental dictation
 
 Session creation accepts version, language, vocabulary, schema and context. Routes below are relative to `/api/dictation/sessions`.

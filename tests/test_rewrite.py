@@ -12,6 +12,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from cyrano_hoard import APP_ID, SERVICE, VERSION, rewrite
 from cyrano_hoard.contract import TextArguments
 from cyrano_hoard.hoard_link import _hubclient, bridge
+from cyrano_hoard.hub_client import HubClient
 from cyrano_hoard.main import create_app
 from cyrano_hoard.mcp import _DisplayNameBridge
 
@@ -377,13 +378,12 @@ def test_hub_adapter_uses_schema_and_raw_text_without_network(monkeypatch, statu
         return status, answer
 
     monkeypatch.setattr(rewrite, "fetch", fetch)
-    monkeypatch.setattr(rewrite, "hub_url", lambda: "http://127.0.0.1:1")
     schema = rewrite.RewriteProposal.model_json_schema()
     messages = [{"role": "user", "content": "synthetic draft"}]
-    assert rewrite.HubRewriteModel("test-token").propose(messages, schema) == expected
+    assert rewrite.HubRewriteModel("test-token", "http://127.0.0.1:9").propose(messages, schema) == expected
     assert len(calls) == 1
     url, payload = calls[0]
-    assert url == "http://127.0.0.1:1/api/link/chat"
+    assert url == "http://127.0.0.1:9/api/link/chat"
     assert payload["messages"] == messages and payload["json"] == schema and payload["capability"] == "llm"
 
 
@@ -436,15 +436,15 @@ def test_review_deep_transport_envelope_falls_back_over_http(tmp_path, monkeypat
     reply.status = 200
     reply.read.return_value = raw
     monkeypatch.setattr(_hubclient, "_opener", lambda _: opener)
-    monkeypatch.setattr(rewrite, "hub_url", lambda: "http://127.0.0.1:1")
     with TestClient(
-        create_app(PORT, data_dir=tmp_path), base_url=BASE_URL, raise_server_exceptions=False,
+        create_app(PORT, data_dir=tmp_path, hub_client=HubClient("http://127.0.0.1:9")),
+        base_url=BASE_URL, raise_server_exceptions=False,
     ) as client:
         response = client.post(ENDPOINT, json={
             "version": VERSION, "text": "más corto", "context": {"draft": DRAFT},
         })
     request = opener.open.call_args.args[0]
-    assert request.full_url == "http://127.0.0.1:1/api/link/chat"
+    assert request.full_url == "http://127.0.0.1:9/api/link/chat"
     assert json.loads(request.data)["json"] == rewrite.RewriteProposal.model_json_schema()
     assert response.status_code == 200
     result = response.json()
