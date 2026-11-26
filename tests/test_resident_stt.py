@@ -1,0 +1,374 @@
+import base64
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event, get_ident
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from cyrano_hoard import VERSION, main, resident_stt
+
+ORIGIN = "http://127.0.0.1:59452"
+AUDIO = {"mime_type": "audio/webm;codecs=opus", "data_base64": base64.b64encode(b"synthetic").decode()}
+
+
+class LeaseDouble:
+    via = "hub"
+    gpu = 1
+    state = "granted"
+
+    def acquire(self):
+        return self
+
+    def release(self):
+        self.state = "released"
+
+
+def test_one_resident_model_drives_http_dictation_and_agent_audio(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    reservations, loads, decodes = [], [], []
+    lease = LeaseDouble()
+
+    def reserve(**options):
+        reservations.append(options)
+        return lease
+
+    def load(name, directory, gpu):
+        loads.append((name, directory, gpu, get_ident()))
+        return SimpleNamespace(transcribe=transcribe)
+
+    phrases = iter(("Haz una transferencia", "Concepto cena", "A Lucía"))
+
+    def transcribe(audio, **options):
+        assert audio.read() == b"synthetic"
+        decodes.append((get_ident(), options))
+        return (SimpleNamespace(text=next(phrases)),), SimpleNamespace(language="es", duration=0.9)
+
+    resident = resident_stt.ResidentSpeech("small", tmp_path, loader=load, reserve=reserve)
+    def unexpected(*_args, **_options):
+        raise AssertionError("Resident success must not contact fallback")
+
+    app = main.create_app(59452, data_dir=tmp_path, transcriber=unexpected, resident_stt=resident)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/api/health").json()["stt"] == {
+            "engine": "faster-whisper", "model": "small", "gpu": 1, "warm": False, "state": "cold",
+        }
+        options = {
+            "language": "es-ES", "vocabulary": ["Haz una transferencia", "Concepto cena"],
+            "context": {"contacts": [{"name": "Lucía"}], "accounts": [{"name": "Cuenta diaria"}]},
+        }
+        raw = client.post("/api/speech/transcribe", json={"audio": AUDIO, **options})
+        assert raw.status_code == 200, raw.text
+        assert raw.json() == {"text": "Haz una transferencia", "language": "es", "duration_s": 0.9,
+                              "ms": raw.json()["ms"], "engine": "faster-whisper"}
+        assert raw.json()["ms"] >= 0
+        shaped = client.post("/api/dictation/understand", json={"audio": AUDIO, "version": VERSION, **options})
+        assert shaped.status_code == 200, shaped.text
+        assert shaped.json()["raw_transcript"] == "Concepto cena"
+        source = tmp_path / "fixture.webm"
+        source.write_bytes(b"synthetic")
+        assert client.post("/api/speech/transcribe", json={"path": str(source)}).status_code == 401
+        token = (tmp_path / "mcp-token").read_text().strip()
+        result = client.post("/api/agent/call", headers={"Authorization": f"Bearer {token}"}, json={
+            "name": "speech_transcribe", "arguments": {"path": str(source), "vad": False, **options},
+        })
+        assert result.status_code == 200, result.text
+        assert result.json()["text"] == "A Lucía"
+        assert source.read_bytes() == b"synthetic"
+        assert client.get("/api/health").json()["stt"]["warm"]
+    assert lease.state == "released" and len(loads) == 1
+    assert loads[0][:3] == ("small", tmp_path, 1)
+    assert [options["gpu"] for options in reservations] == [1]
+    assert [thread for thread, _ in decodes] == [loads[0][-1]] * 3
+    expected = "Haz una transferencia, Concepto cena, Lucía, Cuenta diaria"
+    assert [args["initial_prompt"] for _, args in decodes] == [expected] * 3
+    assert [args["hotwords"] for _, args in decodes] == [expected] * 3
+    assert [args["vad_filter"] for _, args in decodes] == [True, True, False]
+
+
+def test_load_failure_releases_gpu_and_uses_family_with_same_hints(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    lease, attempts, copied = LeaseDouble(), [], []
+
+    def missing_cuda(*args):
+        attempts.append(args)
+        raise OSError("cublas64_12.dll not found")
+
+    def family_double(path, **options):
+        saved = Path(path)
+        assert saved.read_bytes() == b"synthetic"
+        copied.append((saved, options))
+        return {"ok": True, "text": "A Lucía", "language": "es", "duration_s": 1.2}
+
+    resident = resident_stt.ResidentSpeech("small", tmp_path, loader=missing_cuda, reserve=lambda **_: lease)
+    with TestClient(main.create_app(59452, data_dir=tmp_path, transcriber=family_double, resident_stt=resident),
+                    base_url=ORIGIN) as client:
+        request = {"audio": AUDIO, "initial_prompt": "A Lucía", "vad": False}
+        reply = client.post("/api/speech/transcribe", json=request)
+        assert reply.status_code == 200 and reply.json()["engine"] == "family", reply.text
+        assert reply.json()["duration_s"] == 1.2
+        assert client.post("/api/speech/transcribe", json={**request, "fallback": False}).status_code == 503
+        assert client.get("/api/health").json()["stt"]["state"] == "unavailable"
+    assert lease.state == "released" and len(attempts) == len(copied) == 1
+    path, options = copied[0]
+    assert not path.exists()
+    assert options["initial_prompt"] == "A Lucía" and not options["local_fallback"] and not options["vad"]
+
+
+def test_queued_inference_serializes_iteration_not_just_the_model_call(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    first_started, release_first = Event(), Event()
+    events = []
+
+    def transcribe(audio, **_options):
+        label = audio.read().decode()
+
+        def segments():
+            events.append(("start", label))
+            if label == "one":
+                first_started.set()
+                assert release_first.wait(4)
+            yield SimpleNamespace(text=label)
+            events.append(("end", label))
+
+        return segments(), SimpleNamespace(language="es", duration=1.0)
+
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=transcribe), reserve=lambda **_: LeaseDouble(),
+    )
+    settings = dict(language="es", prompt="", hotwords="", vad=True, timeout=5)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as callers:
+            first = callers.submit(resident.recognize, b"one", **settings)
+            try:
+                assert first_started.wait(4)
+                second = callers.submit(resident.recognize, b"two", **settings)
+            finally:
+                release_first.set()
+            assert first.result() == ("one", "es", 1.0)
+            assert second.result() == ("two", "es", 1.0)
+    finally:
+        resident.close()
+    assert events == [("start", "one"), ("end", "one"), ("start", "two"), ("end", "two")]
+
+
+def test_gpu_zero_and_remapped_ordinals_never_start_model(tmp_path, monkeypatch):
+    attempts = []
+
+    def forbidden(**options):
+        attempts.append(options)
+        raise AssertionError("GPU lease must not be requested")
+
+    monkeypatch.setenv("CYRANO_STT_ENABLED", "1")
+    monkeypatch.setenv("CYRANO_STT_GPU", "0")
+    zero = resident_stt.ResidentSpeech.from_env(tmp_path)
+    assert zero.health()["state"] == "disabled" and zero.gpu is None
+    zero.close()
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,0")
+    resident = resident_stt.ResidentSpeech("small", tmp_path, reserve=forbidden)
+    with TestClient(main.create_app(59452, data_dir=tmp_path, transcriber=lambda *_a, **_kw: {"ok": False},
+                                    resident_stt=resident), base_url=ORIGIN) as client:
+        result = client.post("/api/speech/transcribe", json={"audio": AUDIO, "fallback": False})
+        assert result.status_code == 503
+        assert client.get("/api/health").json()["stt"]["warm"] is False
+    assert attempts == []
+
+
+def test_loader_registers_cuda_packages_before_creating_float16_model(tmp_path, monkeypatch):
+    events = []
+    handle = object()
+    monkeypatch.setattr(resident_stt, "_DLL_HANDLES", {})
+    monkeypatch.setattr(resident_stt, "cuda_dll_dirs", lambda: ["synthetic-cuda-bin"])
+    monkeypatch.setattr(resident_stt.os, "add_dll_directory",
+                        lambda path: events.append(("dll", path)) or handle, raising=False)
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(
+        WhisperModel=lambda name, **options: events.append((name, options)) or "model",
+    ))
+    assert resident_stt.load_model("small", tmp_path, 1) == "model"
+    assert events == [("dll", "synthetic-cuda-bin"), ("small", {
+        "device": "cuda", "device_index": 1, "compute_type": "float16",
+        "download_root": str(tmp_path), "local_files_only": True, "num_workers": 1,
+    })]
+    assert resident_stt._DLL_HANDLES["synthetic-cuda-bin"] is handle
+
+
+def test_cuda_failure_while_consuming_segments_releases_model(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    lease = LeaseDouble()
+
+    def broken_decode(_audio, **_options):
+        def segments():
+            yield SimpleNamespace(text="incomplete")
+            raise RuntimeError("cublas64_12.dll not found")
+        return segments(), SimpleNamespace(language="es", duration=1.0)
+
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=broken_decode),
+        reserve=lambda **_: lease,
+    )
+    common = lambda _path, **_options: {"ok": True, "text": "Concepto cena", "language": "es"}
+    with TestClient(main.create_app(59452, data_dir=tmp_path, transcriber=common, resident_stt=resident),
+                    base_url=ORIGIN) as client:
+        response = client.post("/api/speech/transcribe", json={"audio": AUDIO})
+        assert response.status_code == 200
+        assert response.json()["engine"] == "family" and response.json()["text"] == "Concepto cena"
+        assert client.get("/api/health").json()["stt"]["warm"] is False
+        assert lease.state == "released"
+
+
+
+def test_startup_runs_a_complete_decode_before_reporting_warm(tmp_path, monkeypatch):
+    import wave
+
+    monkeypatch.delenv("CYRANO_STT_PREWARM", raising=False)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    entered, release = Event(), Event()
+    loads = []
+    held = LeaseDouble()
+
+    def transcribe(audio, **options):
+        with wave.open(audio, "rb") as wav:
+            assert (wav.getnchannels(), wav.getframerate(), wav.getnframes()) == (1, 16_000, 16_000)
+        assert options["language"] == "es" and options["vad_filter"] is False
+
+        def segments():
+            entered.set()
+            assert release.wait(5)
+            yield SimpleNamespace(text="warm-up text")
+
+        return segments(), SimpleNamespace(language="es", duration=1.0)
+
+    def load(name, path, gpu):
+        loads.append((name, path, gpu))
+        return SimpleNamespace(transcribe=transcribe)
+
+    resident = resident_stt.ResidentSpeech("large-v3-turbo", tmp_path, loader=load, reserve=lambda **_: held)
+    app = main.create_app(59452, data_dir=tmp_path, resident_stt=resident)
+    with TestClient(app, base_url=ORIGIN) as client:
+        try:
+            assert entered.wait(5)
+            status = client.get("/api/health").json()["stt"]
+            assert status == {"engine": "faster-whisper", "model": "large-v3-turbo", "gpu": 1,
+                              "warm": False, "state": "warming"}
+        finally:
+            release.set()
+        resident.executor.submit(lambda: None).result(timeout=5)
+        assert client.get("/api/health").json()["stt"]["warm"] is True
+        assert loads == [("large-v3-turbo", tmp_path, 1)]
+    assert held.state == "released"
+
+
+def test_default_model_fallthrough_uses_small_before_common(tmp_path, monkeypatch):
+    for setting in ("CUDA_VISIBLE_DEVICES", "CYRANO_STT_MODEL", "CYRANO_STT_FALLBACK_MODEL",
+                    "CYRANO_STT_MODEL_DIR", "CYRANO_STT_GPU"):
+        monkeypatch.delenv(setting, raising=False)
+    monkeypatch.setenv("CYRANO_STT_ENABLED", "1")
+    loads, leases = [], []
+
+    def reserve(**args):
+        held = LeaseDouble()
+        if leases:
+            assert leases[-1][1].state == "released"
+        assert args["gpu"] == 1
+        leases.append((args["vram_mb"], held))
+        return held
+
+    def load(name, path, gpu):
+        loads.append((name, path, gpu))
+        if name == "large-v3-turbo":
+            raise FileNotFoundError("uncached primary model")
+        return SimpleNamespace(transcribe=lambda *_a, **_k: (
+            [SimpleNamespace(text="A Lucía")], SimpleNamespace(language="es", duration=0.9),
+        ))
+
+    def forbidden(*_args, **_options):
+        raise AssertionError("The small model must handle the request")
+
+    monkeypatch.setattr(resident_stt, "lease", reserve)
+    monkeypatch.setattr(resident_stt, "load_model", load)
+    resident = resident_stt.ResidentSpeech.from_env(tmp_path)
+    app = main.create_app(59452, data_dir=tmp_path, transcriber=forbidden, resident_stt=resident)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/api/health").json()["stt"]["model"] == "large-v3-turbo"
+        for request in ({"audio": AUDIO}, {"audio": AUDIO, "fallback": False}):
+            result = client.post("/api/speech/transcribe", json=request)
+            assert result.status_code == 200, result.text
+            assert result.json()["text"] == "A Lucía"
+        assert client.get("/api/health").json()["stt"]["model"] == "small"
+        assert client.get("/api/health").json()["stt"]["warm"]
+    assert loads == [(name, tmp_path / "models" / "whisper", 1) for name in ("large-v3-turbo", "small")]
+    assert [reserved for reserved, _ in leases] == [6144, 2048]
+    assert all(held.state == "released" for _, held in leases)
+
+
+def test_both_local_models_can_fail_before_a_single_common_call(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    order = []
+    held = []
+
+    def load(name, _path, _gpu):
+        order.append(name)
+        raise OSError("model unavailable")
+
+    def reserve(**_kwargs):
+        candidate = LeaseDouble()
+        held.append(candidate)
+        return candidate
+
+    def common(_path, **_kwargs):
+        assert [lease.state for lease in held] == ["released", "released"]
+        order.append("family")
+        return {"ok": True, "text": "Concepto cena", "language": "es"}
+
+    resident = resident_stt.ResidentSpeech(
+        "large-v3-turbo", tmp_path, fallback_model="small", loader=load, reserve=reserve,
+    )
+    with TestClient(main.create_app(59452, data_dir=tmp_path, transcriber=common, resident_stt=resident),
+                    base_url=ORIGIN) as client:
+        response = client.post("/api/speech/transcribe", json={"audio": AUDIO})
+        assert response.status_code == 200
+        assert response.json()["engine"] == "family"
+        assert client.get("/api/health").json()["stt"]["state"] == "unavailable"
+    assert order == ["large-v3-turbo", "small", "family"]
+
+
+def test_expired_partial_stops_consumption_after_first_native_segment(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    started, release = Event(), Event()
+    continued = []
+
+    def transcribe(audio, **_options):
+        value = audio.read()
+
+        def segments():
+            if value == b"partial":
+                started.set()
+                assert release.wait(4)
+            yield SimpleNamespace(text=value.decode())
+            if value == b"partial":
+                continued.append(value)
+
+        return segments(), SimpleNamespace(language="es", duration=1.0)
+
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=transcribe),
+        reserve=lambda **_: LeaseDouble(),
+    )
+    settings = dict(language="es", prompt="", hotwords="", vad=False)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as caller:
+            expired = caller.submit(resident.recognize, b"partial", timeout=0.1, **settings)
+            try:
+                assert started.wait(4)
+                with pytest.raises(resident_stt.ResidentUnavailable, match="resident_timeout"):
+                    expired.result(timeout=4)
+            finally:
+                release.set()
+        assert resident.recognize(b"final", timeout=4, **settings) == ("final", "es", 1.0)
+    finally:
+        resident.close()
+    assert continued == []

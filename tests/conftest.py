@@ -9,6 +9,8 @@ BASE_URL = "http://127.0.0.1:5253"
 @pytest.fixture(autouse=True)
 def isolated_environment(monkeypatch):
     monkeypatch.setenv("HOARD_EVENTS", "0")
+    monkeypatch.setenv("CYRANO_STT_ENABLED", "0")
+    monkeypatch.setenv("CYRANO_STT_PREWARM", "0")
     monkeypatch.setenv("HOARD_HUB_URL", "http://127.0.0.1:1")
 
 

@@ -8,7 +8,7 @@ from cyrano_hoard import VERSION, main
 BASE_URL = "http://127.0.0.1:5253"
 
 
-def test_upload_uses_family_transcription_and_cleans_temporary_audio(tmp_path, monkeypatch):
+def test_upload_uses_family_transcription_and_cleans_temporary_audio(tmp_path):
     seen = {}
     content = b"synthetic test fixture"
 
@@ -18,8 +18,7 @@ def test_upload_uses_family_transcription_and_cleans_temporary_audio(tmp_path, m
         assert source.suffix == ".webm" and source.read_bytes() == content
         return {"ok": True, "text": "Texto sintético"}
 
-    monkeypatch.setattr(main.fam_media, "transcribe", provider)
-    client = TestClient(main.create_app(data_dir=tmp_path), base_url=BASE_URL)
+    client = TestClient(main.create_app(data_dir=tmp_path, transcriber=provider), base_url=BASE_URL)
     audio = {"mime_type": "audio/webm;codecs=opus", "data_base64": base64.b64encode(content).decode("ascii")}
     response = client.post("/api/dictation/understand", json={
         "version": VERSION, "audio": audio, "language": "es-ES", "vocabulary": ["María"],

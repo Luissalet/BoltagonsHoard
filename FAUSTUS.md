@@ -4,13 +4,18 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 
 | Tool | Use |
 |---|---|
+| `speech_transcribe` | Transcribe uploaded audio or an absolute path into text, language, duration and elapsed time |
 | `dictation_understand` | Clean typed text and extract fields using the supplied schema |
-| `dictation_audio` | Transcribe an absolute path on the same machine through the shared recognition service |
+| `dictation_audio` | Transcribe an absolute path on the same machine and extract fields |
 | `dictation_session_open` / `dictation_session_get` | Open or inspect incremental dictation |
 | `dictation_session_turn` | Add text or a local audio file. Use `is_final:false` for a provisional result |
 | `dictation_session_fix` | Set or clear manually entered fields |
 | `dictation_session_cancel` / `dictation_session_undo` | Cancel or restore the latest state using its undo token |
 
-Session writes return a revision and undo token. Local file tools leave the original file in place. Audio recognition uses the common owner through Hoard Link and applies the calling app's language and vocabulary. Handle an unavailable transcription service by switching to text. For applications that support actions, treat Cyrano fields as proposals. The application owns its dialogue, confirmation and execution.
+Session writes return a revision and undo token. Local file tools leave the original file in place. Audio recognition uses the resident engine on GPU 1 and falls back to the common owner through Hoard Link. Both use the calling app's language and vocabulary. Handle an unavailable transcription service by switching to text. For applications that support actions, treat Cyrano fields as proposals. The application owns its dialogue, confirmation and execution.
+
+The resident engine obtains a renewable lease on GPU 1, loads at startup, and completes a short test transcription before reporting `warm:true`. The default order is `large-v3-turbo`, then `small`, then family transcription. Only one model is resident at a time. Set `CYRANO_STT_PREWARM=0` for lazy loading or `CYRANO_STT_ENABLED=0` for family transcription. `CYRANO_STT_GPU` accepts index `1`. Leave `CUDA_VISIBLE_DEVICES` unset or preserve native ordinal 1 with the mapping starting at `0,1`. A one-device mask such as `1` would remap it to ordinal 0 and is rejected.
+
+`CYRANO_STT_MODEL` and `CYRANO_STT_FALLBACK_MODEL` select a cached model name or a local model path. `CYRANO_STT_MODEL_DIR` selects their cache directory, which defaults to `<data>/models/whisper`. Provision both weights in the app's data directory; server startup uses local files. The `speech` extra pins faster-whisper, CTranslate2, PyAV and the Windows CUDA libraries. The app registers CUDA wheel DLL directories before importing the recognizer and uses float16.
 
 See the [versioned contract](docs/CONTRACT.md) for the result, exact field validation and HTTP integration.

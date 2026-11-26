@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
@@ -10,6 +11,7 @@ from time import perf_counter
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -18,16 +20,17 @@ from . import APP_ID, DEFAULT_PORT, SERVICE, VERSION, __version__, display_name,
 from .contract import (
     Ambiguity, AudioArguments, DictationOptions, DictationRequest, DictationResult, FieldValue,
     RulesResult, SessionAgentFix, SessionAgentTurn, SessionAgentUndo, SessionFix, SessionOpen,
-    SessionRef, SessionTurn, SessionUndo, SessionView, TextArguments, Timings, UploadTurn,
+    SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments, Timings, UploadTurn,
     checked_fields, checked_operations,
 )
 from .hoard_link import fam_media, family
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool, make_agent_router, tool_catalog
 from .hoard_link.guard import install_guard
 from .hoard_link.service import health_router, install_spa
-from .hoard_link.tokens import read_or_create_token
+from .hoard_link.tokens import check_bearer, read_or_create_token
+from .resident_stt import ResidentSpeech
 from .sessions import SessionStore
-from .transcription import Transcriber, transcribe_file, transcribe_upload
+from .transcription import SpeechTranscription, Transcriber, require_text
 
 PACKAGE = Path(__file__).resolve().parent
 STATIC = PACKAGE / "static"
@@ -84,16 +87,30 @@ def _understand(
 
 def create_app(
     port: int = DEFAULT_PORT, *, data_dir: Path | None = None, transcriber: Transcriber | None = None,
-    sessions: SessionStore | None = None,
+    sessions: SessionStore | None = None, resident_stt: ResidentSpeech | None = None,
 ) -> FastAPI:
     folder = data_dir or Path(os.environ.get("CYRANO_DATA_DIR") or PACKAGE.parent / "data")
     token_path = folder / "mcp-token"
     token = read_or_create_token(token_path)
     family.configure(APP_ID, str(folder), token_file=str(token_path))
-    recognizer = transcriber if transcriber is not None else fam_media.transcribe
+    resident = resident_stt
+    if resident is None and transcriber is None:
+        resident = ResidentSpeech.from_env(folder)
+    speech = SpeechTranscription(resident, transcriber if transcriber is not None else fam_media.transcribe)
     store = sessions if sessions is not None else SessionStore()
     name = display_name()
-    app = FastAPI(title=name, version=__version__, docs_url=None, redoc_url=None)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        if resident is not None and os.getenv("CYRANO_STT_PREWARM", "1") != "0":
+            resident.warm()
+        try:
+            yield
+        finally:
+            if resident is not None:
+                await run_in_threadpool(resident.close)
+
+    app = FastAPI(title=name, version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
 
     origins = [origin.strip() for origin in os.environ.get("CYRANO_WEB_ORIGINS", "").split(",") if origin.strip()]
     if "*" in origins or "null" in origins:
@@ -125,13 +142,26 @@ def create_app(
         if turn.audio is None:
             assert turn.text is not None
             return _understand(turn.text, options, start, None, turn.is_final)
-        text = transcribe_upload(turn.audio, options, recognizer)
+        text = require_text(speech.upload(turn.audio, options))
         return _understand(text, options, start, (perf_counter() - start) * 1000, turn.is_final)
 
     def from_file(path: str, options: DictationOptions, is_final: bool) -> DictationResult:
         start = perf_counter()
-        text = transcribe_file(path, options, recognizer)
+        text = require_text(speech.file(path, options))
         return _understand(text, options, start, (perf_counter() - start) * 1000, is_final)
+
+    def raw_speech(args: SpeechRequest) -> SpeechResult:
+        settings = dict(initial_prompt=args.initial_prompt, vad=args.vad, fallback=args.fallback, timeout_s=args.timeout_s)
+        if args.path is not None:
+            return speech.file(args.path, args, **settings)
+        assert args.audio is not None
+        return speech.upload(args.audio, args, **settings)
+
+    @app.post("/api/speech/transcribe", response_model=SpeechResult)
+    def speech_endpoint(args: SpeechRequest, request: Request) -> SpeechResult:
+        if args.path is not None and not check_bearer(request.headers.get("authorization"), token):
+            raise AppError("unauthorized", "A family token is required to read a local audio file.", status=401)
+        return raw_speech(args)
 
     @app.post("/api/dictation/understand", response_model=DictationResult)
     def understand(request: DictationRequest) -> DictationResult:
@@ -174,6 +204,8 @@ def create_app(
         return store.turn(args.session_id, revision, result)
 
     tools = (
+        Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
+             SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
         Tool("dictation_understand", "Polish dictated text and extract fields / Limpiar dictado y extraer campos.",
              TextArguments, ann(read_only=True),
              lambda _, args: _understand(args.text, args, perf_counter(), None, args.is_final), capped=False),
@@ -193,9 +225,13 @@ def create_app(
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
     )
-    app.include_router(health_router(SERVICE, __version__, extra={
-        "name": name, "dictation_version": VERSION, "transcription": "family",
-        "rules_ready": find_spec(".rules", __package__) is not None,
+    rules_ready = find_spec(".rules", __package__) is not None
+    app.include_router(health_router(SERVICE, __version__, extra=lambda: {
+        "name": name, "dictation_version": VERSION, "transcription": "resident-then-family" if resident else "family",
+        "rules_ready": rules_ready,
+        "stt": resident.health() if resident else {
+            "engine": "family", "model": None, "gpu": None, "warm": False, "state": "disabled",
+        },
     }))
     app.include_router(make_agent_router(
         tools_fn=lambda: tool_catalog(tools), token_fn=lambda: token, app_name=name,

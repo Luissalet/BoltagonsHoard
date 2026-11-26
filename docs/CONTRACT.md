@@ -40,7 +40,7 @@ Use **POST /api/dictation/understand** for a single utterance or open a session 
 }
 ```
 
-Send exactly one of `text` and `audio`. Audio uses `{"mime_type":"audio/webm","data_base64":"..."}` with plain base64, up to 12 MiB decoded. The common transcription service produces `raw_transcript`. A 503 with `detail.code = "transcription_unavailable"` leaves the text path available. Empty audio recognition returns 422 with code `no_speech`. Invalid input returns 422.
+Send exactly one of `text` and `audio`. Audio uses `{"mime_type":"audio/webm","data_base64":"..."}` with plain base64, up to 12 MiB decoded. The resident speech engine or the common transcription fallback produces `raw_transcript`. A 503 with `detail.code = "transcription_unavailable"` leaves the text path available. Empty audio recognition returns 422 with code `no_speech`. Invalid input returns 422.
 
 `language` defaults to `es-ES`. Vocabulary gives recognition hints. `context.contacts` and `context.accounts` can provide records with `id` and `name`. `context.field` can name the expected schema property, be `auto`, or use a transfer alias such as `amount`, `destination`, `concept`, or `source`.
 
@@ -49,6 +49,16 @@ The optional `schema` is a JSON Schema 2020-12 object. Cyrano validates individu
 Each field contains its normalized `value` and a literal `quote` from the raw input. Manual values have a null quote. `confidence` is 0–1 when the engine can supply an estimate. Ambiguous choices arrive as `{"field":"destination_contact_id","candidates":["maria1","maria2"]}`. `changed` lists fields whose values were added, cleared, or replaced. `is_final` defaults to true. Explicit provisional input returns false. The optional `warnings` array carries machine-readable diagnostics for the latest turn, for example `invalid_iban` or `ambiguous_amount`.
 
 `edits` reserve half-open Unicode code point offsets into `context.draft`. A replacement is `{"op":"replace","start":0,"end":3,"text":"..."}`. Spoken editing and rewriting are later capabilities. Stage timings are milliseconds. Text skips transcription and gives that stage a null time.
+
+## Speech transcription
+
+Use `POST /api/speech/transcribe` or the read-only MCP tool `speech_transcribe` for speech to text. Send either the base64 audio object above or `path` for an absolute shared audio file. HTTP callers sending a path must provide the family's bearer token.
+
+The optional arguments are `language`, `vocabulary`, `context`, `initial_prompt`, `vad` (default true), `fallback` (default true) and `timeout_s` (0.5–45). Context contact and account names become recognition hints. The resident engine applies both the initial prompt and hotwords. A caller that handles its own fallback can pass `fallback:false`.
+
+The response contains `text`, `language`, `duration_s` (null when unavailable), `ms` and `engine` (`faster-whisper` or `family`). Silence yields an empty text result. Dictation uses the same adapter and reports silence as `no_speech`.
+
+`GET /api/health` exposes `stt.engine`, `stt.model`, `stt.gpu`, `stt.warm` and `stt.state`. The worker loads `large-v3-turbo` on GPU 1 and completes a synthetic transcription at startup. Health reports the active model, or the preferred model before loading, and sets `warm:true` after a successful decode. If the preferred model fails, the worker tries `small` on the same GPU before using the common transcription service. Requests share one inference worker. A timeout drops queued work and is checked between decoded segments. `fallback:false` disables the common service while keeping the local model reserve.
 
 ## Incremental dictation
 

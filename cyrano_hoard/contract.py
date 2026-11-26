@@ -35,12 +35,9 @@ class Audio(WireModel):
     data_base64: str = Field(min_length=4, max_length=16_777_216)
 
 
-class DictationOptions(WireModel):
+class SpeechOptions(WireModel):
     language: str = Field(default="es-ES", min_length=2, max_length=35)
     vocabulary: list[Term] = Field(default_factory=list, max_length=128)
-    field_schema: dict[str, Any] = Field(
-        default_factory=lambda: {"type": "object", "properties": {}}, alias="schema",
-    )
     context: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("vocabulary")
@@ -49,6 +46,34 @@ class DictationOptions(WireModel):
         if any(not term.strip() for term in vocabulary):
             raise ValueError("vocabulary terms must contain non-whitespace characters")
         return vocabulary
+
+class SpeechRequest(SpeechOptions):
+    audio: Audio | None = None
+    path: str | None = Field(default=None, min_length=1, max_length=4096)
+    initial_prompt: str = Field(default="", max_length=1000)
+    vad: bool = True
+    fallback: bool = True
+    timeout_s: float = Field(default=45.0, ge=0.5, le=45, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_source(self):
+        if (self.audio is None) == (self.path is None):
+            raise ValueError("provide exactly one of audio or path")
+        return self
+
+
+class SpeechResult(WireModel):
+    text: str
+    language: str
+    duration_s: float | None = Field(ge=0, allow_inf_nan=False)
+    ms: float = Field(ge=0, allow_inf_nan=False)
+    engine: Literal["faster-whisper", "family"]
+
+
+class DictationOptions(SpeechOptions):
+    field_schema: dict[str, Any] = Field(
+        default_factory=lambda: {"type": "object", "properties": {}}, alias="schema",
+    )
 
     @field_validator("field_schema")
     @classmethod
