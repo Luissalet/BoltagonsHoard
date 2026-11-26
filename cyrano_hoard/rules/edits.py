@@ -43,19 +43,13 @@ _CHAIN = re.compile(
 _NON_LITERAL_PUNCTUATION = re.compile(
     r'[«»“”"\x60;¡!¿?…–—\\|＼｜]|(?<!\d)[.,:/／⁄∕]|[.,:/／⁄∕](?!\d)'
 )
-_SENTENCE_BREAK = re.compile(r"""(?P<marks>[.!?…]+)[»”")\]\x60]*|\r?\n[ \t]*\r?\n""")
+_SENTENCE_CANDIDATE = re.compile(r"""(?P<marks>[.!?…]+)[»”")\]\x60]*|\r?\n[ \t]*\r?\n""")
 _NEXT_NONSPACE = re.compile(r"\S")
-_SENTENCE_LEAD = re.compile(r"[^\W\d_]+\s+[^\W_]", re.UNICODE)
-_IDENTIFIER_NOUN = (
-    r"(?:atributos?|campos?|claves?|identificador(?:es)?|m[eé]todos?|propiedad(?:es)?|variables?|"
-    r"attributes?|fields?|identifiers?|keys?|methods?|propert(?:y|ies))"
+_ABBREVIATION = re.compile(
+    r"(?<![\w.])(?:"
+    r"(?i:(?:Sr|Sra|Srta|Dr|Dra|D|Dña|Ud|Uds|p|ej|núm|p[áa]gs?|pp)\.|n\.º\.?|e\.g\.|i\.e\.)"
+    r"|(?:[A-ZÁÉÍÓÚÑÜ]{1,2}\.){2,})(?![\w.])"
 )
-_IDENTIFIER_CONTEXT = re.compile(rf"\b(?:JSON|XML|API|{_IDENTIFIER_NOUN})\b", _FLAGS)
-_IDENTIFIER_ROLE = re.compile(
-    rf"\w+\s+(?:como|as)\s+(?:(?:el|la|an?|the)\s+)?{_IDENTIFIER_NOUN}\b", _FLAGS,
-)
-_DOTTED_INITIALS = re.compile(r"(?<!\w)(?:[A-ZÁÉÍÓÚÑÜ]{1,2}\.){2,}")
-_ABBREVIATION = re.compile(r"(?<!\w)(?:Sr|Sra|Srta|Dr|Dra|D|Dña|Ud|Uds|p|ej|núm|n.º|p[áa]gs?|pp)\.$", _FLAGS)
 _MASK = "\0"
 _JOINER = "\u200d"
 
@@ -137,72 +131,49 @@ def _classify(text: str, *, automatic: bool = False) -> Command | None:
 
 
 def _last_sentence(draft: str) -> tuple[int, int, int] | None:
-    """Return the last sentence span, or abstain at an uncertain attached period."""
+    """Return the last sentence span when its starting boundary is clear."""
     end = len(draft.rstrip())
     masked = mask_quotes(draft, fill=_MASK)
-    initials = list(_DOTTED_INITIALS.finditer(draft, 0, end))
-    initial_periods = {
+    abbreviation_periods = {
         offset
-        for match in initials
-        for offset in range(match.start(), match.end() - 1)
+        for match in _ABBREVIATION.finditer(draft, 0, end)
+        for offset in range(match.start(), match.end())
         if draft[offset] == "."
     }
-    initial_ends = {match.end() - 1 for match in initials}
     separator = 0
+    start = _NEXT_NONSPACE.search(draft, 0, end).start() if end else 0
     uncertain = False
-    for boundary in _SENTENCE_BREAK.finditer(draft, 0, end):
-        position = boundary.end()
+    for candidate in _SENTENCE_CANDIDATE.finditer(draft, 0, end):
+        point, position = candidate.span()
         if position == end:
             break
-        marks = boundary["marks"]
-        if marks:
-            following = _NEXT_NONSPACE.search(draft, position, end).start()
-            next_char = draft[following]
-            if masked[boundary.start()] == _MASK and (masked[position] == _MASK or next_char.islower()):
-                continue
-            if marks.startswith(("…", "...")) and next_char.islower():
-                continue
-            if marks == ".":
-                point = boundary.start()
-                mark_end = boundary.end("marks")
-                if point in initial_periods or _ABBREVIATION.search(draft, max(0, mark_end - 8), mark_end):
-                    continue
-                if following == position:
-                    if point and mark_end == position and draft[point - 1].isdecimal() and next_char.isdecimal():
-                        continue
-                    token_start = point
-                    while token_start and (draft[token_start - 1].isalnum() or draft[token_start - 1] == "_"):
-                        token_start -= 1
-                    # A capital after a period also occurs in qualified names.
-                    # Keep the boundary uncertain in a naming context or chain.
-                    left = draft[token_start:point]
-                    dotted_left = token_start > separator and draft[token_start - 1] == "."
-                    name_context = bool(left) and bool(
-                        _IDENTIFIER_CONTEXT.search(masked, separator, token_start)
-                        or _IDENTIFIER_ROLE.match(masked, position, end)
-                    )
-                    single_letter_lead = draft[position + 1:position + 2].isspace()
-                    prose_end = not left or left.isdecimal() or (
-                        left.isalpha() and (left.islower() or (left.istitle() and single_letter_lead))
-                    )
-                    prose_break = (
-                        prose_end and not (dotted_left or name_context)
-                        and _SENTENCE_LEAD.match(draft, position, end)
-                    )
-                    initials_break = point in initial_ends and not name_context
-                    explicit_break = next_char in '¡¿«“"' or (
-                        next_char.isupper() and (mark_end != position or initials_break or prose_break)
-                    )
-                    if not explicit_break:
-                        uncertain = True
-                        continue
-        separator = position if marks else boundary.start()
-        while separator and draft[separator - 1].isspace():
-            separator -= 1
+        marks = candidate["marks"]
+        in_quote = masked[point] == _MASK
+        if not marks:
+            if not in_quote and start < point:
+                uncertain = True
+            continue
+        if marks == "." and (
+            point in abbreviation_periods
+            or (point > 0 and draft[point - 1].isdecimal() and draft[point + 1].isdecimal())
+        ):
+            continue
+        if in_quote and (masked[position] == _MASK or draft[position] in ".!?…"):
+            continue
+        if not draft[position].isspace():
+            uncertain = True
+            continue
+        following = _NEXT_NONSPACE.search(draft, position, end).start()
+        next_char = draft[following]
+        if next_char.islower() and (in_quote or marks.startswith(("…", "..."))):
+            continue
+        if marks.endswith("…"):
+            uncertain = True
+            continue
+        separator, start = position, following
         uncertain = False
     if uncertain:
         return None
-    start = end - len(draft[separator:end].lstrip())
     return separator, start, end
 
 

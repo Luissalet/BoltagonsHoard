@@ -143,3 +143,41 @@ def test_auto_preserves_dictation_when_the_literal_target_is_absent(client):
         assert result["text_clean"] == normalize("NFC", utterance)
         assert result["edits"] == []
         assert result["warnings"] == []
+
+
+@pytest.mark.parametrize(("text", "uppercase"), [
+    ("Borra la última frase", False),
+    ("Pon la última frase en mayúsculas", True),
+])
+def test_dotted_identifiers_never_start_the_last_sentence(client, text, uppercase):
+    rng = Random(396306)
+    letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZáéíóúÁÉÍÓÚñÑ"
+    final_sentence = "Confirma el aviso."
+    for _ in range(128):
+        components = [
+            rng.choice(letters) + "".join(rng.choices(letters + "0123456789", k=rng.randrange(6)))
+            for _ in range(rng.randint(2, 5))
+        ]
+        identifier = normalize(rng.choice(("NFC", "NFD")), ".".join(components))
+        draft = f"Inicio. Usa {identifier} antes de cerrar."
+        mode = rng.choice(("auto", "command"))
+
+        response = client.post("/api/dictation/understand", json={
+            "version": VERSION, "text": text, "context": {"draft": draft, "edit_mode": mode},
+        })
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["edits"] == [], identifier
+        assert result["warnings"] == ["edit_target_ambiguous"], identifier
+
+        complete = f"{draft} {final_sentence}"
+        response = client.post("/api/dictation/understand", json={
+            "version": VERSION, "text": text, "context": {"draft": complete, "edit_mode": mode},
+        })
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["warnings"] == [], identifier
+        assert result["edits"] == [{
+            "op": "replace", "start": len(draft) + int(uppercase), "end": len(complete),
+            "text": final_sentence.upper() if uppercase else "",
+        }], identifier

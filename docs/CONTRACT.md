@@ -66,11 +66,13 @@ Supported Spanish orders include:
 
 | Utterance | Effect |
 |---|---|
-| «Borra la última frase» | Delete the last sentence, including its separator and trailing whitespace. Sentence boundaries use punctuation and blank lines, including clear breaks without a space. Common abbreviations remain inside their sentence, including when quoted. An uncertain attached period, including `Factura.Total` or `pedido.Estado` in field references, yields `edit_target_ambiguous` when it affects the last sentence. |
+| «Borra la última frase» | Delete the last sentence, including its separator and trailing whitespace. If the start of the last sentence is uncertain, return `edit_target_ambiguous` with no patch. |
 | «Cambia X por Y» | Replace the single literal occurrence of X with Y. Match X without case distinctions and keep accents and word boundaries. Preserve the supplied spelling of Y. |
 | «Pon en mayúsculas X» or «Pon X en mayúsculas» | Uppercase the unique literal X, «la última frase», or «todo el borrador». «Ponlo en mayúsculas» applies to the whole draft. |
 | «Deshaz» | Restore the draft before the last change applied by the caller. |
 | «Repite lo anterior» | Replay the previous deterministic edit on the current draft, or append the same literal text if the previous change was dictation appended at the end. |
+
+Deletion and uppercasing of the last sentence use the same boundary rule. A period, exclamation mark or question mark can separate sentences when it is followed by whitespace or the end of the draft, allowing closing quotes and brackets before the whitespace. Common abbreviations such as `Sr.`, `pág.`, `p. ej.` and `e.g.` remain inside the sentence, including when quoted. Periods between digits stay part of the number or version. A bare line break is whitespace. A paragraph break without terminal punctuation or a glued period such as in `cliente.Nombre` is uncertain. If the last sentence depends on such a boundary, the draft stays intact. With an unequivocal sentence after the doubtful text, the edit can apply to that final sentence.
 
 In auto mode, a literal edit needs a complete command and exactly one word-boundary match for its target in the draft. An absent or repeated literal stays in dictation, including when an apparent command is quoted. Quote the whole replacement to mark it as literal. An unquoted replacement must be a compact number, weekday, common color or personal pronoun, and the target must either be quoted or belong to the same group. Labels such as «la palabra», «la frase» and «el texto» can introduce a target. A label alone can also be part of ordinary dictation, as in «Cambia la palabra clave por turno». Text after a compact replacement keeps the whole utterance in dictation. A replacement entirely inside quotes can contain the same text literally.
 
