@@ -21,6 +21,6 @@ The resident engine obtains a renewable lease on GPU 1, loads at startup, and co
 
 `CYRANO_STT_MODEL` and `CYRANO_STT_FALLBACK_MODEL` select a cached model name or a local model path. `CYRANO_STT_MODEL_DIR` selects their cache directory, which defaults to `<data>/models/whisper`. Provision both weights in the app's data directory; server startup uses local files. The `speech` extra pins faster-whisper, CTranslate2, PyAV and the Windows CUDA libraries. The app registers CUDA wheel DLL directories before importing the recognizer and uses float16.
 
-Text to speech uses `cyrano.voice/v0`. Call `voice_speak` with `text`, `lang`, `voice` and `speed`, then poll `voice_status` with the returned `job_id` or use `stream_url` for buffered playback. A completed job returns a local WAV path. The resident worker and streaming API are available with the optional CPU tone or silence double. TTS starts disabled by default. See the [voice contract](docs/VOICE.md).
+Text to speech uses `cyrano.voice/v0`. Call `voice_speak` with `text`, `lang`, `voice` and `speed`, then poll `voice_status` with the returned `job_id` or use `stream_url` for buffered playback. A completed job returns a local WAV path. TTS starts disabled. The optional VoxCPM2 engine uses local weights, a WAV reference and its transcript. It defaults to six inference steps with compilation off. The CPU test double generates tones or silence. See the [voice contract](docs/VOICE.md).
 
 See the [dictation contract](docs/CONTRACT.md) for the result, exact field validation and HTTP integration.
