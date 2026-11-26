@@ -2,12 +2,13 @@
 
 [Castellano](README.es.md)
 
-Cyrano is the Hoard family's local voice input service. It converts speech or typed dictation into clean text and, when an app supplies a schema, validated fields with literal evidence.
+Cyrano provides local voice input and dictation services for the Hoard family. It converts speech or typed dictation into clean text and, when an app supplies a schema, validated fields with literal evidence.
 
 ## What it does
 
 - Processes typed text and audio with the same versioned result. Its dictation rules cover Spanish (Spain).
 - Shares speech recognition between transcription and dictation. `large-v3-turbo` warms up on GPU 1 at startup, with `small` and family transcription as fallbacks. The calling app supplies vocabulary.
+- Queues text to speech with a resident worker, cached phrases and buffered audio streaming. The TTS engine is disabled by default. The optional test engine generates tones or silence.
 - Accumulates fields across utterances. Sessions support typed corrections, cancellation and undo.
 - Exposes a Python client, a JavaScript module, a local HTTP API and MCP tools. The calling app handles dialogue and confirmation.
 
@@ -17,6 +18,6 @@ Install the package in the app's Python environment and start it on demand from 
 
 Use `cyrano_hoard.client.DictationClient` from Python. Import `/cyrano-client.js` from a local web app or serve the module with your app and configure its local endpoint. Same-origin applications can use a local proxy. Direct browser calls from another local port require the exact origin in `CYRANO_WEB_ORIGINS`.
 
-The [contract](docs/CONTRACT.md) documents both modes, session routes and response schemas. [FAUSTUS.md](FAUSTUS.md) lists the agent tools and service configuration.
+The [contract](docs/CONTRACT.md) documents both modes, session routes and response schemas. See the [voice contract](docs/VOICE.md) for text to speech settings and the browser player. [FAUSTUS.md](FAUSTUS.md) lists the agent tools and service configuration.
 
 `cyrano_hoard/` contains the service and clients. `docs/` contains the contract and `tests/` contains executable checks. [MIT license](LICENSE).

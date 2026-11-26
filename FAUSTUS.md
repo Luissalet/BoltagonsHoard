@@ -5,6 +5,9 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | Tool | Use |
 |---|---|
 | `speech_transcribe` | Transcribe uploaded audio or an absolute path into text, language, duration and elapsed time |
+| `voice_speak` | Queue text for speech or wait for the finished WAV |
+| `voice_status` | Read resident voice health or the status of a job |
+| `voice_cancel` | Cancel pending speech with its undo token |
 | `dictation_understand` | Clean typed text and extract fields using the supplied schema |
 | `dictation_audio` | Transcribe an absolute path on the same machine and extract fields |
 | `dictation_session_open` / `dictation_session_get` | Open or inspect incremental dictation |
@@ -18,4 +21,6 @@ The resident engine obtains a renewable lease on GPU 1, loads at startup, and co
 
 `CYRANO_STT_MODEL` and `CYRANO_STT_FALLBACK_MODEL` select a cached model name or a local model path. `CYRANO_STT_MODEL_DIR` selects their cache directory, which defaults to `<data>/models/whisper`. Provision both weights in the app's data directory; server startup uses local files. The `speech` extra pins faster-whisper, CTranslate2, PyAV and the Windows CUDA libraries. The app registers CUDA wheel DLL directories before importing the recognizer and uses float16.
 
-See the [versioned contract](docs/CONTRACT.md) for the result, exact field validation and HTTP integration.
+Text to speech uses `cyrano.voice/v0`. Call `voice_speak` with `text`, `lang`, `voice` and `speed`, then poll `voice_status` with the returned `job_id` or use `stream_url` for buffered playback. A completed job returns a local WAV path. The resident worker and streaming API are available with the optional CPU tone or silence double. TTS starts disabled by default. See the [voice contract](docs/VOICE.md).
+
+See the [dictation contract](docs/CONTRACT.md) for the result, exact field validation and HTTP integration.
