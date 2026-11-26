@@ -183,6 +183,37 @@ def test_short_approximate_name_needs_clarification(text):
     assert "destination_contact_id" not in result["fields"]
 
 
+def test_incomplete_and_invalid_repairs_do_not_keep_a_spoken_amount(client):
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    for correction in ("no, mejor", "perdón, menos trece", "perdón, en realidad no sé"):
+        assert turn("doce euros y medio", "amount")["fields"]["amount_cents"]["value"] == 1250
+        result = turn(correction, "amount")
+        assert "amount_cents" not in result["fields"]
+        assert result["changed"] == ["amount_cents"]
+        assert result["ambiguous"] == [{"field": "amount_cents", "candidates": []}]
+        assert "ambiguous_amount" in result["warnings"]
+
+
+def test_retraction_with_a_single_numeric_reply_replaces_spoken_amount(client):
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    turn("cincuenta euros", "amount")
+    result = turn("perdón, rectifico, cuarenta", "amount")
+    assert result["fields"]["amount_cents"]["value"] == 4000
+    assert result["fields"]["amount_cents"]["quote"] == "cuarenta"
+    assert result["ambiguous"] == []
+
+
+def test_recipient_correction_preserves_existing_amount(client):
+    turn = open_session(client, vars(phrases))
+    assert turn is not None
+    turn("cincuenta euros", "amount")
+    result = turn("no, mejor a Lucía", "destination")
+    assert result["fields"]["amount_cents"]["value"] == 5000
+    assert result["fields"]["destination_contact_id"]["value"] == "lucia"
+
+
 def test_deterministic_confidence_and_quotes_in_mixed_turn(client):
     utterance = "Transfiere cien euros a Marhta Ríos con concepto regalo"
     result = understand(

@@ -143,7 +143,10 @@ def evaluate(post, corpus: dict, *, session_turn=None) -> dict:
             "version": corpus["VERSION"], "text": text, "language": "es-ES", "schema": corpus["BANK"],
             "context": {"field": field, "contacts": corpus["CONTACTS"], "accounts": corpus["ACCOUNTS"]},
         }
-        changed = [name for name in expected if expected[name] != previous_expected.get(name)]
+        changed = [
+            name for name in dict.fromkeys([*previous_expected, *expected])
+            if previous_expected.get(name) != expected.get(name)
+        ]
         if session_turn:
             turn = session_turn(text, field)
             state = semantic_result(turn)["fields"]

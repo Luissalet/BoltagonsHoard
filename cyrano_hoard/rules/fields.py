@@ -8,7 +8,7 @@ from difflib import SequenceMatcher
 import re
 from typing import Any
 
-from .clean import mask_quotes, unquote
+from .clean import has_amount_correction, mask_quotes, strip_amount_repair_prefix, unquote
 from .identifiers import date_mentions, date_value, iban_candidate, valid_iban
 from .quantities import AMOUNT, CURRENCY_UNIT, EURO_UNIT, NUMBER, cents_value, fold, number_value
 
@@ -277,22 +277,28 @@ def extract(
     matches: dict[Any, Match] = {}
     invalid_iban = False
     unresolved_amount = False
+    correction_pending = False
 
     def add(match: Match) -> None:
         previous = matches.get(match.value)
         if previous is None or previous.confidence <= match.confidence:
             matches[match.value] = match
     if kind == "amount":
-        for _, value in targets:
+        scoped = {(role, value): strip_amount_repair_prefix(value) for role, value in targets}
+        for value in scoped.values():
             for alternative in re.split(r"\s+o\s+", value):
                 if (cents := cents_value(alternative)) is not None:
                     add(Match(cents, alternative))
-        scoped = set(targets)
         saw_currency = False
-        for role, value in clauses:
+        for role, original in clauses:
+            target = (role, original)
+            value = scoped.get(target, original)
             inferred = implicit and role in {"", "amount", "source", "destination", field.name}
-            if ((role, value) in scoped or inferred) and not _is_iban(value):
+            if (target in scoped or inferred) and not _is_iban(value):
                 offset, amounts, unresolved = _currency_mentions(value)
+                amount_reply = target in scoped and (expected or bool(role))
+                if (offset is not None or amount_reply) and has_amount_correction(value):
+                    correction_pending = True
                 if offset is not None:
                     saw_currency = True
                 elif saw_currency and role == "destination" and (number := cents_value(value)) is not None:
@@ -346,6 +352,8 @@ def extract(
         for role, value in targets:
             if role not in {"", "concept_reply"} or not _NEGATIVE_OR_CONTROL.fullmatch(fold(value)):
                 add(Match(unquote(value), value))
+    if correction_pending and len(matches) <= 1:
+        return [], "ambiguous_amount"
     if len(matches) > 1 or unresolved_amount:
         return list(matches.values()), f"ambiguous_{kind}"
     if invalid_iban:

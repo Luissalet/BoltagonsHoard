@@ -30,7 +30,10 @@ Las correcciones claras de un importe sustituyen la cifra anterior. Se aceptan
 fracciones como «doce euros y medio» y «veinte euros cincuenta». Con «dos euros
 y pico» o con cifras sin una relación clara, el importe queda pendiente.
 La API devuelve la ambigüedad, las alternativas exactas disponibles y el
-aviso de diagnóstico. Para sustituir un concepto de texto libre en una sesión,
+aviso de diagnóstico. Al esperar el importe, «no, trece» sustituye la cifra
+por 1300 céntimos y «perdón, trece y medio» por 1350. Si la persona termina
+en «no, mejor», la sesión retira el importe hablado anterior hasta que
+indique una cifra válida. Para sustituir un concepto de texto libre en una sesión,
 repite su etiqueta, por ejemplo «no, concepto comida».
 
 El contrato HTTP calcula los campos ausentes y el servicio de sesión conserva

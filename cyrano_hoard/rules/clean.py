@@ -19,9 +19,19 @@ _REPAIR_MARKER = (
     r"|quiero\s+decir|perdon(?:ame|a)?|corrijo|digo|bueno[\s,]+no)"
 )
 _REPAIR = rf"{_REPAIR_START}(?:{_REPAIR_MARKER}|no(?=\s*[,;:])){_REPAIR_END}"
-_AMOUNT_REPAIR = re.compile(
-    rf"(?P<before>{AMOUNT}){_REPAIR_START}(?:{_REPAIR_MARKER}|no){_REPAIR_END}(?P<after>{AMOUNT})"
+_AMOUNT_MARKER = (
+    r"(?:que\s+no|no|(?:o\s+)?mejor(?:\s+dicho)?|(?:quiero|queria)\s+decir"
+    r"|perdon(?:ame|a)?|corrijo|digo|espera)"
 )
+_AMOUNT_MARKERS = rf"(?:bueno{_REPAIR_END})?{_AMOUNT_MARKER}(?:{_REPAIR_END}(?:bueno{_REPAIR_END})?{_AMOUNT_MARKER})*"
+_AMOUNT_REPAIR = re.compile(
+    rf"(?P<before>{AMOUNT}){_REPAIR_START}{_AMOUNT_MARKERS}{_REPAIR_END}(?P<after>{AMOUNT})"
+)
+_AMOUNT_RETRACTION = r"(?:rectifico|retiro\s+lo\s+dicho|me\s+he\s+liado)"
+_AMOUNT_REPAIR_PREFIX = re.compile(
+    rf"^(?:{_AMOUNT_MARKERS}(?:{_REPAIR_END}{_AMOUNT_RETRACTION})?|{_AMOUNT_RETRACTION}){_REPAIR_END}"
+)
+_AMOUNT_CORRECTION = re.compile(rf"\b(?:{_AMOUNT_MARKER}|{_AMOUNT_RETRACTION})\b")
 _REPAIR_PREFIX = re.compile(rf"^(?:{_NEGATED_REPAIR}|mejor\s+dicho){_REPAIR_END}(?=\w)")
 _OTHER_CURRENCY = re.compile(r"\s*(?:(?:dolares?|libras?|pesos?|francos?|yenes?)\b|[$£¥])")
 _NAME = r"[^\W\d_]+(?:[-'’][^\W\d_]+)*"
@@ -143,6 +153,22 @@ def negated_request(text: str) -> bool:
 def strip_repair_prefix(text: str) -> str:
     marker = _REPAIR_PREFIX.match(fold(text))
     return text[marker.end():] if marker else text
+
+
+def strip_amount_repair_prefix(text: str) -> str:
+    marker = _AMOUNT_REPAIR_PREFIX.match(fold(text))
+    if marker:
+        replacement = text[marker.end():]
+        if cents_value(replacement.rstrip(" \t.,;:!?…")) is not None:
+            return replacement
+    return text
+
+
+def has_amount_correction(text: str) -> bool:
+    heard = fold(mask_quotes(text)).strip(" \t¡¿.!?")
+    # A standalone refusal is consumed by the dialogue. Correction phrases
+    # in an amount reply can invalidate the previous spoken value.
+    return heard != "no" and bool(_AMOUNT_CORRECTION.search(heard))
 
 
 _EDIT = re.compile(

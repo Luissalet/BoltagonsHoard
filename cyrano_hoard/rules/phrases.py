@@ -134,6 +134,29 @@ CASES = [
           "a Marta por cien euros, me he liado, doscientos con concepto regalo",
           profile="bank", warning="ambiguous_amount", fields={"destination_contact_id": "marta", "concept": "regalo"},
           ambiguous=[{"field": "amount_cents", "candidates": [10000, 20000]}]),
+    _case("review_apology_and_repair", "review_corrections", "cincuenta euros, perdón, quería decir sesenta",
+          profile="bank", clean="sesenta euros", fields={"amount_cents": 6000}, evidence={"amount_cents": "sesenta"}),
+    _case("review_wait_then_amount", "review_corrections", "espera, que no, cuarenta",
+          profile="bank", field="amount", clean="cuarenta", fields={"amount_cents": 4000}),
+    _case("review_missing_after_no_mejor", "review_corrections", "cincuenta euros, no, mejor",
+          profile="bank", warning="ambiguous_amount", ambiguous=[{"field": "amount_cents", "candidates": []}]),
+    _case("review_missing_after_apology", "review_corrections", "Transfiere cincuenta euros, perdón",
+          profile="bank", warning="ambiguous_amount", ambiguous=[{"field": "amount_cents", "candidates": []}]),
+    _case("review_bueno_mejor", "review_corrections", "cincuenta euros, bueno, mejor sesenta euros",
+          profile="bank", clean="sesenta euros", fields={"amount_cents": 6000}),
+    _case("review_no_perdon_chain", "review_corrections", "quince euros, no, veinticinco euros, no, perdón, treinta",
+          profile="bank", clean="treinta euros", fields={"amount_cents": 3000}),
+    _case("review_apology_then_fifty", "review_corrections", "perdón, quería decir cincuenta",
+          profile="bank", field="amount", clean="cincuenta", fields={"amount_cents": 5000}),
+    _case("review_apology_then_sixty", "review_corrections", "perdón, quería decir sesenta",
+          profile="bank", field="amount", clean="sesenta", fields={"amount_cents": 6000}),
+    _case("review_repair_without_replacement", "review_corrections", "no, mejor",
+          profile="bank", field="amount", warning="ambiguous_amount",
+          ambiguous=[{"field": "amount_cents", "candidates": []}]),
+    _case("review_no_then_thirteen", "review_corrections", "no, trece", profile="bank", field="amount",
+          clean="trece", fields={"amount_cents": 1300}),
+    _case("review_apology_then_half", "review_corrections", "perdón, trece y medio", profile="bank", field="amount",
+          clean="trece y medio", fields={"amount_cents": 1350}, evidence={"amount_cents": "trece y medio"}),
     _case("negated_after_opening", "repairs", "Por ahora no transfieras cien euros a Marta", profile="bank"),
     _case("explicit_number_replacement", "repairs", "Cambia el importe de cincuenta a sesenta",
           clean="el importe sesenta", profile="bank", fields={"amount_cents": 6000},
@@ -259,4 +282,17 @@ TRANSFER_STEPS = [
     ("reserva de la sala para dos", "concept",
      {"destination_contact_id": "maria-lozano", "amount_cents": 6000, "source_account_id": "savings",
       "concept": "reserva de la sala para dos"}),
+]
+
+_KEEP_TRANSFER_FIELDS = {name: value for name, value in TRANSFER_STEPS[-1][2].items() if name != "amount_cents"}
+TRANSFER_STEPS += [
+    (text, "amount", {**_KEEP_TRANSFER_FIELDS, **({"amount_cents": cents} if cents is not None else {})})
+    for text, cents in (
+        ("espera, que no, cuarenta", 4000),
+        ("perdón, quería decir sesenta", 6000),
+        ("no, mejor", None),
+        ("doce euros y medio", 1250),
+        ("no, trece", 1300),
+        ("perdón, trece y medio", 1350),
+    )
 ]

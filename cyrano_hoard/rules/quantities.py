@@ -162,6 +162,8 @@ def cents_value(text: str) -> int | None:
             # another euro unit makes it a second independent amount.
             return _with_cents(left, re.sub(r"^(?:con|y)\s+", "", tail))
         text = left
+    if text.endswith(" y medio"):
+        return _with_cents(text.removesuffix(" y medio"), "medio")
     if " con " in text:
         return _with_cents(*text.split(" con ", 1))
     if re.search(rf"\s+{CENT_UNIT}$", text):

@@ -8,7 +8,11 @@ from difflib import SequenceMatcher
 import re
 from typing import Any
 
-from .clean import cancelled, clean_text, is_edit_command, negated_request, strip_repair_prefix
+from ..contract import checked_fields
+from .clean import (
+    cancelled, clean_text, has_amount_correction, is_edit_command, negated_request, strip_amount_repair_prefix,
+    strip_repair_prefix,
+)
 from .fields import Field, Match, extract, split_turn
 from .quantities import CURRENCY_UNIT, fold
 
@@ -63,10 +67,10 @@ def _analyze(
         return output
     if not cleaned or cancelled(cleaned) or negated_request(cleaned):
         return output
-    cleaned = strip_repair_prefix(cleaned)
-    output["text_clean"] = cleaned
-    properties = (schema or {}).get("properties", {})
+    schema = schema or {}
+    properties = schema.get("properties", {})
     if not properties:
+        output["text_clean"] = strip_repair_prefix(cleaned)
         return output
 
     specs = [Field(name, spec) for name, spec in properties.items() if isinstance(spec, dict)]
@@ -79,8 +83,15 @@ def _analyze(
     except ValueError:
         reference = None
 
-    requested_role = next((spec.role for spec in specs if spec.name == requested), requested)
+    requested_spec = next((spec for spec in specs if spec.name == requested), None)
+    requested_role = requested_spec.role if requested_spec else requested
+    if requested_role == "amount" or (requested_spec and requested_spec.kind == "amount"):
+        cleaned = strip_amount_repair_prefix(cleaned)
+    else:
+        cleaned = strip_repair_prefix(cleaned)
+    output["text_clean"] = cleaned
     clauses = split_turn(cleaned, specs, requested_role)
+    amount_correction = has_amount_correction(text)
     groups = {spec.name: ("numeric" if spec.kind in _NUMERIC_KINDS else spec.kind) for spec in specs}
     counts = Counter(groups.values())
     for spec in specs:
@@ -90,6 +101,9 @@ def _analyze(
             spec, clauses, expected=expected, implicit=implicit, auto=requested == "auto", reference=reference,
             context=context, vocabulary=vocabulary or [],
         )
+        if spec.kind == "amount" and amount_correction and len(matches) == 1 and warning is None:
+            if not checked_fields({spec.name: matches[0].value}, schema):
+                matches, warning = [], "ambiguous_amount"
         if len(matches) > 1 or warning == "ambiguous_amount":
             output["ambiguous"].append({
                 "field": spec.name, "candidates": [match.value for match in matches],
