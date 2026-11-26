@@ -4,6 +4,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 
 | Tool | Use |
 |---|---|
+| `speech_normalize` | Prepare text for speech in Spanish (Spain) or English using the read-only [speech normalization contract](docs/SPEECH-NORMALIZATION.md) |
 | `speech_transcribe` | Transcribe uploaded audio or an absolute path into text, language, duration and elapsed time |
 | `voice_speak` | Queue text for speech or wait for the finished WAV |
 | `voice_status` | Read resident voice health or the status of a job |

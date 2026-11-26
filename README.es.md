@@ -7,6 +7,7 @@ Cyrano ofrece servicios locales de entrada por voz y dictado para la familia Hoa
 ## Qué hace
 
 - Procesa texto escrito y audio con el mismo contrato versionado. Las reglas de dictado cubren el castellano de España.
+- [Prepara texto escrito para la voz](docs/SPEECH-NORMALIZATION.md) en castellano de España e inglés. Las reglas deterministas desarrollan importes, fechas, horas, teléfonos, unidades y otras formas reconocidas.
 - Comparte el reconocedor de transcripción y dictado. `large-v3-turbo` se calienta en la GPU 1 al arrancar, con `small` y la transcripción común como reservas. La aplicación aporta el vocabulario.
 - Encola texto a voz con un trabajador residente, caché de frases y audio en flujo con búfer. El TTS viene apagado. Los motores locales Qwen3-TTS 0,6B y VoxCPM2 se eligen por configuración y clonan una voz de referencia. El motor de prueba genera tonos o silencio.
 - Acumula campos a lo largo de varias intervenciones. Las sesiones admiten correcciones a mano, cancelación y deshacer.

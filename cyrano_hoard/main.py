@@ -29,6 +29,7 @@ from .hoard_link.guard import install_guard
 from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
 from .resident_stt import ResidentSpeech
+from .rules.speech import SpeechNormalizeArguments, speech_normalize
 from .sessions import SessionStore
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
@@ -221,6 +222,8 @@ def create_app(
     voice_router, voice_tools = voice_entry_points(voice)
     app.include_router(voice_router)
     tools = (
+        Tool("speech_normalize", "Prepare text for speech / Preparar texto para voz.",
+             SpeechNormalizeArguments, ann(read_only=True), lambda _, args: speech_normalize(args), capped=False),
         Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
         Tool("dictation_understand", "Polish dictated text and extract fields / Limpiar dictado y extraer campos.",
