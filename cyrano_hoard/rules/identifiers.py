@@ -84,6 +84,7 @@ _IBAN_CUE = re.compile(
     r"(?:(?:(?:la|esta|esa|una)\s+)?cuenta(?:\s+(?:con\s+(?:el\s+)?)?iban)?|(?:(?:el|un)\s+)?iban)"
     r"\b[\s:,-]*"
 )
+_WRITTEN_IBAN_GROUPS = re.compile(r"[a-z]{2} ?[0-9]{2}(?: [a-z0-9]{4}){2,7}(?: [a-z0-9]{1,4})?")
 
 
 def iban_body(text: str) -> str:
@@ -97,21 +98,26 @@ def _iban_letters(prefix: str) -> tuple[str, str] | None:
     for name, code in _COUNTRIES.items():
         if prefix.startswith(name + " "):
             return code, prefix[len(name) + 1:]
+    first, second, rest = (prefix.split(maxsplit=2) + ["", ""])[:3]
+    spoken = (_LETTERS[first] + _LETTERS[second], rest) if first in _LETTERS and second in _LETTERS else None
+    # «ge be ocho dos» is GB; a literal country code is still accepted before
+    # written or spoken check digits, as in «DE ocho nueve» or «GE29».
+    if spoken and _has_iban_number(rest):
+        return spoken
     if match := re.match(r"([a-z]{2})(?=[\s,;0-9])", prefix):
         return match[1].upper(), prefix[match.end():]
-    first, second, rest = (prefix.split(maxsplit=2) + ["", ""])[:3]
-    if first in _LETTERS and second in _LETTERS:
-        return _LETTERS[first] + _LETTERS[second], rest
-    return None
+    return spoken
+
+
+def _has_iban_number(remainder: str) -> bool:
+    number = (remainder.lstrip(" ,;-").split(maxsplit=1) or [""])[0].rstrip(",;")
+    return bool(number) and (number[0].isdigit() or number in NUMBER_WORDS)
 
 
 def starts_iban(text: str) -> bool:
     """Recognize a country prefix followed by a spoken or typed number."""
     parts = _iban_letters(fold(text))
-    if parts is None:
-        return False
-    number = (parts[1].lstrip(" ,;-").split(maxsplit=1) or [""])[0].rstrip(",;")
-    return bool(number) and (number[0].isdigit() or number in NUMBER_WORDS)
+    return parts is not None and _has_iban_number(parts[1])
 
 
 def _spoken_groups(words: list[str]) -> str | None:
@@ -170,6 +176,10 @@ def valid_iban(candidate: str) -> bool:
 def iban_candidate(text: str) -> str | None:
     normalized = fold(iban_body(text))
     normalized = re.sub(r"[\s.\-]+", " ", normalized).strip()
+    if _WRITTEN_IBAN_GROUPS.fullmatch(normalized):
+        written = normalized.replace(" ", "").upper()
+        if valid_iban(written):
+            return written
     if not (parts := _iban_letters(normalized)):
         return None
     prefix, remainder = parts

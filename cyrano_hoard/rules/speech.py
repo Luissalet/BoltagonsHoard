@@ -18,6 +18,7 @@ from ..hoard_link.idcheck import _IBAN_LENGTHS
 from .speech_numbers import cardinal, digits, number_parts, ordinal, say_number, signed
 
 VERSION = "cyrano.speech-normalize/v1"
+SYNTHESIS_PROFILE = f"{VERSION}/figures"
 Language = Literal["es-ES", "en", "en-US", "en-GB"]
 _LANGUAGES = {"es": "es-ES", "es-es": "es-ES", "en": "en", "en-us": "en-US", "en-gb": "en-GB"}
 _ES_LETTERS = "a be ce de e efe ge hache i jota ka ele eme ene o pe cu erre ese te u uve".split() + [
@@ -142,21 +143,29 @@ _MATH_MARK = r"(?:[+−=×÷*±≤≥<>]|(?<=\s)-(?=\s))"
 _MATH_TERM = rf"{_H}*(?P<operator>{_MATH_MARK}){_H}*(?P<operand>{_NUMBER})"
 _MONEY = rf"(?i:{_alternatives((*_ES_CURRENCIES, *_CURRENCY_ALIASES))})"
 _UNIT = _alternatives(unit for unit in _UNITS if unit != "B")
-_ACRONYM = _alternatives(_ACRONYMS)
+_ACRONYM = _alternatives((*_ACRONYMS, *(".".join(name) for name in _ACRONYMS)))
 _MODEL = _alternatives(_MODELS)
 _MONTH = _alternatives(_NAMED_MONTHS)
-_END = r"(?!\w|[./-]\w)"
+_END = r"(?!\w|[./-]\w|[\ufe0e\ufe0f\u20e3\u200d])"
 _NUMBER_END = _END + r"(?!,[0-9])"
 _PHONE_CUE = re.compile(r"\b(?:tel(?:éfono)?|phone|mobile|móvil|llama(?:r)?(?: al)?|call)"
                         r"(?:[.:\s]+)$", re.IGNORECASE)
+_DOTTED_PHONE = re.compile(
+    r"(?:\+34\.)?[6789][0-9]{2}\.(?:[0-9]{3}\.[0-9]{3}|[0-9]{2}\.[0-9]{2}\.[0-9]{2})"
+)
+_DOTTED_NANP = re.compile(r"(?:\+1\.)?[0-9]{3}\.[0-9]{3}\.[0-9]{4}")
 _TIME_CUE = re.compile(r"\b(?:la|las)\s+$", re.IGNORECASE)
+_CALENDAR_CUE = re.compile(r"\b(?:fecha|día|dia)(?:\s*:\s*|\s+)$", re.IGNORECASE)
+_CALENDAR_TIME = re.compile(r"\s+a\s+las?\s+[0-9]{1,2}:[0-9]{2}(?:\s*h)?\b", re.IGNORECASE)
 _MASC_NEXT = re.compile(rf"{_H}+(?:{_alternatives(_GENDER['m'].split())})\b", re.IGNORECASE)
 _FEM_NEXT = re.compile(rf"{_H}+(?:{_alternatives(_GENDER['f'].split())})\b", re.IGNORECASE)
 _ORDINAL_MASC_NEXT = re.compile(
     rf"{_H}+(?:acto|aniversario|capítulo|día|grado|intento|lugar|piso|puesto|trimestre|volumen)\b",
     re.IGNORECASE,
 )
+_EMOJI = r"(?:[0-9#*][\ufe0e\ufe0f]?\u20e3|[^\s][\ufe0e\ufe0f](?:\u200d[^\s][\ufe0e\ufe0f]?)*)"
 _OPAQUE = (
+    _EMOJI + r"|"
     r"""(?i:(?<![\w.-])(?:(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>()"']+"""
     r"""|[\w.%+-]+@[\w.-]+\.[a-z]{2,}(?!\w)|(?:[a-z]:[\\/]|\\\\)[^\s<>"']+)"""
     r")"
@@ -171,13 +180,15 @@ _IBAN = "|".join(
     + (rf"{_H}?[-]?[A-Z0-9]{{{(length - 4) % 4}}}" if (length - 4) % 4 else "")
     for country, length in _IBAN_LENGTHS.items()
 )
-_TOKENS = re.compile(
+_STRUCTURED_TOKENS = (
     rf"(?P<opaque>{_OPAQUE})"
     rf"|(?<![\w./\\@])(?P<iban>(?ai:{_IBAN})){_END}"
     rf"|(?<![\w./\\@])(?P<date>(?:[0-9]{{4}}-[0-9]{{1,2}}-[0-9]{{1,2}}"
     rf"|[0-9]{{1,2}}(?P<date_sep>[/.-])[0-9]{{1,2}}(?P=date_sep)[0-9]{{4}}"
-    rf"|[0-9]{{1,2}}-(?i:{_MONTH}))){_END}"
-    rf"|(?<![\w:/])(?P<time>[0-9]+:[0-9]+(?::[0-9]+)?){_END}"
+    rf"|[0-9]{{1,2}}-(?i:{_MONTH})|(?P<short_date>[0-9]{{1,2}}/[0-9]{{1,2}}))){_END}"
+    rf"|(?<![\w:/])(?P<time>(?P<clock>[0-9]+:[0-9]+(?::[0-9]+)?)(?:{_H}*[hH])?){_END}"
+    rf"|(?P<plate>(?P<plate_label>(?i:\b(?:matr[ií]cula|plate)(?:{_H}+|:{_H}*)))"
+    rf"(?P<plate_digits>[0-9]{{4}}){_H}*(?P<plate_letters>[BCDFGHJKLMNPRSTVWXYZ]{{3}})){_END}"
     rf"|(?<![\w./\\@+-])(?P<phone>(?:\+34{_H}?)?[6789][0-9]{{2}}(?P<tel_sep>{_H}|-)"
     rf"[0-9]{{3}}(?P=tel_sep)[0-9]{{3}}"
     rf"|(?:\+34{_H}?)?[6789][0-9]{{2}}(?P<tel_pair>{_H}|-)[0-9]{{2}}(?P=tel_pair)"
@@ -195,6 +206,8 @@ _TOKENS = re.compile(
     rf"|(?<![\w./\\@+-])(?P<measure>(?P<quantity>{_NUMBER})(?:{_H}*(?P<unit>{_UNIT}|[%‰])|{_H}+(?P<byte>B))){_END}"
     rf"|(?<![\w./\\@+-])(?<![0-9],)(?P<ordinal>(?P<order>[0-9]+)(?:\.?(?P<es_order>º|ª|er|ᵉʳ)"
     rf"|(?P<en_order>st|nd|rd|th))){_END}"
+)
+_OTHER_TOKENS = (
     # Keep decimal punctuation with the number. Preserve ambiguous mixed codes and numeric ranges.
     rf"|(?<![\w./\\@])(?P<compound>(?=[\w./:-]*[0-9])(?=[\w./:-]*[^\W\d])\w+(?:[./:-]\w+)+"
     rf"|[0-9]+(?:[.,]+[0-9]+)+\.?[^\W\d_]\w*"
@@ -207,6 +220,7 @@ _TOKENS = re.compile(
 )
 _FIRST_OPERAND = re.compile(_NUMBER)
 _EXPRESSION_TERMS = re.compile(_MATH_TERM)
+_RESIDUAL_DIGITS = re.compile(rf"{_EMOJI}|(?P<figures>(?:(?!{_EMOJI})\d)+)")
 
 
 def _canonical_language(language: str) -> Language:
@@ -232,7 +246,7 @@ def _read_iban(raw: str, language: Language) -> str:
 
 def _read_phone(raw: str, spanish: bool) -> str | None:
     raw_digits = raw.removeprefix("+").replace("(", "").replace(")", " ")
-    groups = re.split(r"[\s-]+", raw_digits)
+    groups = re.split(r"[\s.-]+", raw_digits)
     all_digits = "".join(groups)
     if raw.startswith("+") and not 7 <= len(all_digits) <= 15:
         return None
@@ -250,7 +264,8 @@ def _read_date(raw: str, language: Language) -> str | None:
     year = None
     parts = re.split(r"[/.-]", raw.rstrip("."))
     if len(parts) == 2:
-        day, month = int(parts[0]), _NAMED_MONTHS[parts[1].lower()]
+        day = int(parts[0])
+        month = int(parts[1]) if parts[1].isdigit() else _NAMED_MONTHS[parts[1].lower()]
     elif len(parts[0]) == 4:
         year, month, day = map(int, parts)
     elif language in {"en", "en-US"}:
@@ -284,8 +299,19 @@ def _read_time(raw: str, spanish: bool, after_article: bool) -> str | None:
     return f"{hour} " + (("oh " if minutes < 10 else "") + minute if minutes else "hundred")
 
 
+def _scale_link(spoken: str, spanish: bool) -> str:
+    if spanish and spoken.endswith((" millón", " millones", " billón", " billones")):
+        return spoken + " de"
+    return spoken
+
+
 def _read_money(raw: str, mark: str, spanish: bool) -> str | None:
-    if not (parts := number_parts(raw, spanish)):
+    parts = number_parts(raw, spanish)
+    # Two distinct separators disambiguate a foreign amount independently
+    # of the language in which the surrounding sentence will be read.
+    if parts is None and "." in raw and "," in raw:
+        parts = number_parts(raw, not spanish)
+    if parts is None:
         return None
     sign, whole, fraction = parts
     if len(whole) > 18:
@@ -297,9 +323,7 @@ def _read_money(raw: str, mark: str, spanish: bool) -> str | None:
     number = int(whole)
     if len(fraction) > 2 or (fraction and not cent):
         return f"{say_number(parts, spanish)} {units}"
-    head = cardinal(number, spanish, gender)
-    if spanish and number >= 1_000_000 and number % 1_000_000 == 0:
-        head += " de"
+    head = _scale_link(cardinal(number, spanish, gender), spanish)
     result = f"{head} {unit if number == 1 else units}"
     if minor := int(fraction.ljust(2, "0")):
         link = "con" if spanish else "and"
@@ -316,10 +340,11 @@ def _read_measure(raw: str, unit: str, spanish: bool) -> str | None:
     one, many = (es_one, es_many) if spanish else (en_one, en_many)
     _, whole, fraction = parts
     singular = whole.lstrip("0") == "1" and not fraction
-    return f"{say_number(parts, spanish, gender)} {one if singular else many}"
+    spoken = _scale_link(say_number(parts, spanish, gender), spanish)
+    return f"{spoken} {one if singular else many}"
 
 
-def _read_model(match: re.Match[str], language: Language) -> str:
+def _read_model(match: re.Match[str], language: Language, pronunciations: dict[str, str]) -> str:
     name, number, suffix = match.group("model_name", "model_num", "model_suffix")
     spanish = language == "es-ES"
     if len(number) == 4:
@@ -329,7 +354,8 @@ def _read_model(match: re.Match[str], language: Language) -> str:
         )
     else:
         model_number = digits(number, spanish) if number.startswith("0") else cardinal(int(number), spanish)
-    result = f"{_spell_letters(name, language)} {model_number}"
+    name_words = pronunciations.get(name) or _spell_letters(name, language)
+    result = f"{name_words} {model_number}"
     if suffix:
         suffix_words = ("súper" if spanish else "super") if suffix == "SUPER" else _spell_letters(suffix, language)
         result += f" {suffix_words}"
@@ -350,7 +376,7 @@ def _read_math(raw: str, spanish: bool) -> str | None:
     return " ".join(words)
 
 
-def _rewrite(match: re.Match[str], language: Language) -> str:
+def _rewrite(match: re.Match[str], language: Language, pronunciations: dict[str, str]) -> str:
     original, source = match.group(), match.string
     spanish = language == "es-ES"
     kind = match.lastgroup
@@ -358,15 +384,21 @@ def _rewrite(match: re.Match[str], language: Language) -> str:
     if kind == "iban":
         result = _read_iban(original, language)
     elif kind == "date":
-        result = _read_date(original, language)
+        if not match["short_date"] or (spanish and (
+            _CALENDAR_CUE.search(source, 0, match.start()) or _CALENDAR_TIME.match(source, match.end())
+        )):
+            result = _read_date(original, language)
     elif kind == "time":
-        result = _read_time(original, spanish, bool(_TIME_CUE.search(source, 0, match.start())))
+        result = _read_time(match["clock"], spanish, bool(_TIME_CUE.search(source, 0, match.start())))
+    elif kind == "plate":
+        result = (f"{match['plate_label']}{digits(match['plate_digits'], spanish)} "
+                  f"{_spell_letters(match['plate_letters'], language)}")
     elif kind == "phone":
         result = _read_phone(original, spanish)
     elif kind == "math":
         result = _read_math(original, spanish)
     elif kind == "model":
-        result = _read_model(match, language)
+        result = _read_model(match, language, pronunciations)
     elif kind == "model_size":
         if parts := number_parts(match["parameters"], spanish):
             size = say_number(parts, spanish)
@@ -394,9 +426,12 @@ def _rewrite(match: re.Match[str], language: Language) -> str:
                 if result.endswith(("primero", "tercero")):
                     result = result[:-1]
     elif kind == "number":
-        if original.isascii() and original.isdigit() and len(original) in ({9} if spanish else {9, 10}) and (
-            _PHONE_CUE.search(source, 0, match.start())
-        ):
+        telephone_shape = (
+            (original.isdigit() and len(original) in ({9} if spanish else {9, 10}))
+            or _DOTTED_PHONE.fullmatch(original)
+            or (not spanish and _DOTTED_NANP.fullmatch(original))
+        )
+        if telephone_shape and _PHONE_CUE.search(source, 0, match.start()):
             result = _read_phone(original, spanish)
         elif parts := number_parts(original, spanish):
             gender = ""
@@ -406,8 +441,13 @@ def _rewrite(match: re.Match[str], language: Language) -> str:
                 elif _FEM_NEXT.match(source, match.end()):
                     gender = "f"
             result = say_number(parts, spanish, gender)
+            if gender:
+                result = _scale_link(result, spanish)
+    elif kind == "alias":
+        result = pronunciations[original]
     elif kind == "acronym":
-        result = _spell_letters(original, language)
+        letters = original.replace(".", "")
+        result = pronunciations.get(letters) or _spell_letters(letters, language)
     elif kind == "symbol":
         result = _SYMBOLS[original][0 if spanish else 1]
     return original if result is None else result
@@ -419,7 +459,9 @@ _DEFAULT_LEXICON = Path(__file__).with_name("speech_pronunciations.json")
 
 
 @lru_cache(maxsize=4)
-def _load_pronunciations(path: Path, stamp: int, language: str) -> tuple[re.Pattern[str], dict[str, str]]:
+def _load_pronunciations(
+    path: Path, stamp: int, language: str,
+) -> tuple[re.Pattern[str], re.Pattern[str], dict[str, str]]:
     """Compile editable, exact spellings. A file edit changes the cache key."""
     entries = json.loads(path.read_text(encoding="utf-8-sig"))[language]
     if not isinstance(entries, dict):
@@ -432,24 +474,44 @@ def _load_pronunciations(path: Path, stamp: int, language: str) -> tuple[re.Patt
                 or spoken != spoken.lower() or any(word in entries for word in spoken.split())):
             raise ValueError(f"Invalid pronunciation / Pronunciación no válida: {spelling}")
     aliases = rf"|(?<![\w./\\@-])(?P<alias>{_alternatives(entries)}){_END}" if entries else ""
-    return re.compile(rf"(?P<opaque>{_OPAQUE}){aliases}"), entries
+    tokens = re.compile(f"{_STRUCTURED_TOKENS}{aliases}{_OTHER_TOKENS}")
+    return tokens, re.compile(rf"(?P<opaque>{_OPAQUE}){aliases}"), entries
 
 
 def normalize_for_speech(text: str, *, language: str = "es-ES") -> str:
     """Expand recognized spans and preserve the original text around them."""
     locale = _canonical_language(language)
     path = Path(os.environ.get("CYRANO_SPEECH_PRONUNCIATIONS") or _DEFAULT_LEXICON)
-    pattern, dictionary = _load_pronunciations(path, path.stat().st_mtime_ns, "es" if locale == "es-ES" else "en")
+    tokens, aliases, dictionary = _load_pronunciations(
+        path, path.stat().st_mtime_ns, "es" if locale == "es-ES" else "en",
+    )
 
     def rewrite(value: str) -> str:
-        rewritten = _TOKENS.sub(lambda match: _rewrite(match, locale), value)
-        return pattern.sub(lambda match: dictionary[match.group()] if match.lastgroup == "alias" else match.group(),
+        rewritten = tokens.sub(lambda match: _rewrite(match, locale, dictionary), value)
+        return aliases.sub(lambda match: dictionary[match.group()] if match.lastgroup == "alias" else match.group(),
                            rewritten)
 
     spoken = rewrite(text)
     # Joined punctuation can hide a new token in the output. Preserve the input
     # when a second pass would reinterpret text at one of those boundaries.
     return spoken if spoken == text or rewrite(spoken) == spoken else text
+
+
+def prepare_for_synthesis(text: str, *, language: str = "es-ES") -> str:
+    """Expand remaining decimal digits before the small model sees the text."""
+    locale = _canonical_language(language)
+    spoken = normalize_for_speech(text, language=locale)
+
+    def spell_figures(match: re.Match[str]) -> str:
+        if match.lastgroup != "figures":
+            return match.group()
+        start, end = match.span()
+        before = " " if start and spoken[start - 1].isalnum() else ""
+        after = " " if end < len(spoken) and spoken[end].isalnum() else ""
+        return before + digits(match.group(), locale == "es-ES") + after
+
+    expanded = _RESIDUAL_DIGITS.sub(spell_figures, spoken)
+    return normalize_for_speech(expanded, language=locale) if expanded != spoken else spoken
 
 
 class SpeechNormalizeArguments(WireModel):
