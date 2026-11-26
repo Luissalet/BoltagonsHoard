@@ -154,7 +154,10 @@ def test_queued_inference_serializes_iteration_not_just_the_model_call(tmp_path,
 
 
 def test_gpu_zero_and_remapped_ordinals_never_start_model(tmp_path, monkeypatch):
-    def forbidden(**_options):
+    attempts = []
+
+    def forbidden(**options):
+        attempts.append(options)
         raise AssertionError("GPU lease must not be requested")
 
     monkeypatch.setenv("CYRANO_STT_GPU", "0")
@@ -169,6 +172,7 @@ def test_gpu_zero_and_remapped_ordinals_never_start_model(tmp_path, monkeypatch)
         result = client.post("/api/speech/transcribe", json={"audio": AUDIO, "fallback": False})
         assert result.status_code == 503
         assert client.get("/api/health").json()["stt"]["warm"] is False
+    assert attempts == []
 
 
 def test_loader_registers_cuda_packages_before_creating_float16_model(tmp_path, monkeypatch):
@@ -187,3 +191,27 @@ def test_loader_registers_cuda_packages_before_creating_float16_model(tmp_path, 
         "download_root": str(tmp_path), "local_files_only": True, "num_workers": 1,
     })]
     assert resident_stt._DLL_HANDLES["synthetic-cuda-bin"] is handle
+
+
+def test_cuda_failure_while_consuming_segments_releases_model(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    lease = LeaseDouble()
+
+    def broken_decode(_audio, **_options):
+        def segments():
+            yield SimpleNamespace(text="incomplete")
+            raise RuntimeError("cublas64_12.dll not found")
+        return segments(), SimpleNamespace(language="es", duration=1.0)
+
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=broken_decode),
+        reserve=lambda **_: lease,
+    )
+    common = lambda _path, **_options: {"ok": True, "text": "Concepto cena", "language": "es"}
+    with TestClient(main.create_app(59452, data_dir=tmp_path, transcriber=common, resident_stt=resident),
+                    base_url=ORIGIN) as client:
+        response = client.post("/api/speech/transcribe", json={"audio": AUDIO})
+        assert response.status_code == 200
+        assert response.json()["engine"] == "family" and response.json()["text"] == "Concepto cena"
+        assert client.get("/api/health").json()["stt"]["warm"] is False
+        assert lease.state == "released"

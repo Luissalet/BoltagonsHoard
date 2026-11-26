@@ -24,6 +24,8 @@ class ResidentUnavailable(Exception):
 
 
 def load_model(model: str, models_dir: Path, gpu: int):
+    if gpu != GPU_INDEX:
+        raise ValueError("The resident speech model requires GPU 1")
     with _DLL_LOCK:
         for folder in cuda_dll_dirs():
             if folder not in _DLL_HANDLES and hasattr(os, "add_dll_directory"):
