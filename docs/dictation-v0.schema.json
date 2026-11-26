@@ -5,22 +5,27 @@
   "additionalProperties": false,
   "required": [
     "version",
-    "text",
-    "operations",
+    "raw_transcript",
+    "text_clean",
+    "edits",
     "fields",
     "missing",
-    "confidence",
-    "timings_ms",
-    "warnings"
+    "ambiguous",
+    "changed",
+    "is_final",
+    "timings_ms"
   ],
   "properties": {
     "version": {
       "const": "cyrano.dictation/v0"
     },
-    "text": {
+    "raw_transcript": {
       "type": "string"
     },
-    "operations": {
+    "text_clean": {
+      "type": "string"
+    },
+    "edits": {
       "type": "array",
       "items": {
         "type": "object",
@@ -50,7 +55,37 @@
       }
     },
     "fields": {
-      "type": "object"
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "value",
+          "quote",
+          "validation",
+          "confidence"
+        ],
+        "properties": {
+          "value": {},
+          "quote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "validation": {
+            "const": "valid"
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      }
     },
     "missing": {
       "type": "array",
@@ -59,19 +94,43 @@
         "type": "string"
       }
     },
-    "confidence": {
-      "type": [
-        "number",
-        "null"
-      ],
-      "minimum": 0,
-      "maximum": 1
+    "ambiguous": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "field",
+          "candidates"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "changed": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string"
+      }
+    },
+    "is_final": {
+      "type": "boolean"
     },
     "timings_ms": {
       "type": "object",
       "required": [
         "transcription",
         "rules",
+        "validation",
         "total"
       ],
       "additionalProperties": false,
@@ -87,16 +146,14 @@
           "type": "number",
           "minimum": 0
         },
+        "validation": {
+          "type": "number",
+          "minimum": 0
+        },
         "total": {
           "type": "number",
           "minimum": 0
         }
-      }
-    },
-    "warnings": {
-      "type": "array",
-      "items": {
-        "type": "string"
       }
     }
   }

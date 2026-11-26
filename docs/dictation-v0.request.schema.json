@@ -87,6 +87,10 @@
     "context": {
       "type": "object",
       "default": {}
+    },
+    "is_final": {
+      "type": "boolean",
+      "default": true
     }
   }
 }
