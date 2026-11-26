@@ -1,4 +1,4 @@
-"""HTTP and agent entry points for local dictation."""
+"""HTTP and agent entry points for local voice services."""
 
 from __future__ import annotations
 
@@ -31,6 +31,8 @@ from .hoard_link.tokens import check_bearer, read_or_create_token
 from .resident_stt import ResidentSpeech
 from .sessions import SessionStore
 from .transcription import SpeechTranscription, Transcriber, require_text
+from .voice import VERSION as VOICE_VERSION, ResidentVoice
+from .voice_api import voice_entry_points
 
 PACKAGE = Path(__file__).resolve().parent
 STATIC = PACKAGE / "static"
@@ -88,6 +90,7 @@ def _understand(
 def create_app(
     port: int = DEFAULT_PORT, *, data_dir: Path | None = None, transcriber: Transcriber | None = None,
     sessions: SessionStore | None = None, resident_stt: ResidentSpeech | None = None,
+    resident_voice: ResidentVoice | None = None,
 ) -> FastAPI:
     folder = data_dir or Path(os.environ.get("CYRANO_DATA_DIR") or PACKAGE.parent / "data")
     token_path = folder / "mcp-token"
@@ -99,18 +102,25 @@ def create_app(
     speech = SpeechTranscription(resident, transcriber if transcriber is not None else fam_media.transcribe)
     store = sessions if sessions is not None else SessionStore()
     name = display_name()
+    voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(folder)
+    drain_voice = os.getenv("CYRANO_TTS_DRAIN_ON_CLOSE") == "1"
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        if resident is not None and os.getenv("CYRANO_STT_PREWARM", "1") != "0":
-            resident.warm()
         try:
+            if resident is not None and os.getenv("CYRANO_STT_PREWARM", "1") != "0":
+                resident.warm()
+            voice.start()
             yield
         finally:
-            if resident is not None:
-                await run_in_threadpool(resident.close)
+            try:
+                await run_in_threadpool(voice.close, drain=drain_voice)
+            finally:
+                if resident is not None:
+                    await run_in_threadpool(resident.close)
 
     app = FastAPI(title=name, version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.state.request_voice_close = lambda force=False: voice.request_close(drain=drain_voice and not force)
 
     origins = [origin.strip() for origin in os.environ.get("CYRANO_WEB_ORIGINS", "").split(",") if origin.strip()]
     if "*" in origins or "null" in origins:
@@ -130,8 +140,13 @@ def create_app(
         )
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         issues = [{"location": issue["loc"], "message": issue["msg"]} for issue in exc.errors()]
+        if request.url.path.startswith("/api/voice/"):
+            return JSONResponse({"detail": {
+                "code": "invalid_arguments", "message": "Invalid voice request.", "issues": issues,
+                "details": {"message_es": "Solicitud de voz no válida.", "version": VOICE_VERSION},
+            }}, status_code=422)
         return JSONResponse(
             {"detail": {"code": "invalid_arguments", "message": "Invalid dictation request.", "issues": issues}},
             status_code=422,
@@ -203,6 +218,8 @@ def create_app(
             result = _understand(args.text, options, perf_counter(), None, args.is_final)
         return store.turn(args.session_id, revision, result)
 
+    voice_router, voice_tools = voice_entry_points(voice)
+    app.include_router(voice_router)
     tools = (
         Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
@@ -224,11 +241,12 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    )
+    ) + voice_tools
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "name": name, "dictation_version": VERSION, "transcription": "resident-then-family" if resident else "family",
         "rules_ready": rules_ready,
+        "tts": voice.health(),
         "stt": resident.health() if resident else {
             "engine": "family", "model": None, "gpu": None, "warm": False, "state": "disabled",
         },
@@ -236,7 +254,10 @@ def create_app(
     app.include_router(make_agent_router(
         tools_fn=lambda: tool_catalog(tools), token_fn=lambda: token, app_name=name,
         call_fn=lambda tool, args: call_tool(tools, None, tool, args),
-        instructions="Use the versioned dictation result. Session changes return undo_token. The caller owns dialogue and actions.",
+        instructions=(
+            "Use the versioned dictation result. Session changes return undo_token. The caller owns dialogue and actions. "
+            "Use voice_status to follow queued voice jobs and voice_cancel to undo pending speech."
+        ),
     ))
 
     @app.get("/app-icon.png", include_in_schema=False)
