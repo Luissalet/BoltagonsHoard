@@ -19,6 +19,8 @@ from unicodedata import normalize
 from uuid import uuid4
 
 from .hoard_link.lease import LeaseError
+from .rules.speech import VERSION as SPEECH_VERSION
+from .rules.speech import normalize_for_speech
 from .voice_engine import ToneVoiceEngine, VoiceEngine, VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
 
 VERSION = "cyrano.voice/v0"
@@ -39,6 +41,7 @@ ERRORS = {
     "voice_config_invalid": ("The voice engine configuration is invalid.", "La configuración del motor de voz no es válida."),
     "voice_lease_unavailable": ("The GPU reservation is unavailable. Retry synthesis.", "La reserva de GPU no está disponible. Vuelve a intentar la síntesis."),
     "voice_synthesis_failed": ("The voice engine could not produce audio.", "El motor de voz no ha podido generar audio."),
+    "voice_normalization_failed": ("The text could not be prepared for speech.", "No se ha podido preparar el texto para la voz."),
     "voice_cache_failed": ("The voice cache could not store audio.", "La caché de voz no ha podido guardar el audio."),
     "voice_queue_full": ("The voice queue is full.", "La cola de voz está llena."),
     "voice_stopping": ("The voice service is stopping.", "El servicio de voz se está cerrando."),
@@ -82,6 +85,13 @@ def failure_cause(exc: Exception) -> str:
 
 def normalize_text(text: str) -> str:
     return " ".join(normalize("NFC", text).split())
+
+
+def synthesize_pcm(engine: VoiceEngine, text: str, settings: VoiceSettings, stop: Event) -> bytes:
+    pcm = engine.synthesize(text, settings, stop)
+    if not isinstance(pcm, bytes) or not pcm or len(pcm) % 2:
+        raise ValueError("Expected nonempty PCM16 bytes")
+    return pcm
 
 
 def take_chunk(text: str, limit: int) -> tuple[str, str]:
@@ -193,15 +203,19 @@ class ResidentVoice:
         engine_id: str = "", cache_revision: str = "1", sample_rate: int = 8_000, queue_limit: int = 8,
         prewarm: bool = False, preload: tuple[tuple[str, str], ...] = (),
         voices: tuple[str, ...] | None = None, configuration_error: VoiceError | None = None,
+        normalize_speech: bool = True, warmup: str | None = None,
     ):
         if queue_limit < 1:
             raise ValueError("voice queue limit must be positive")
-        self.cache = PhraseCache(cache_dir.resolve(), f"{engine_id}/{cache_revision}", sample_rate)
+        speech_profile = SPEECH_VERSION if normalize_speech else "raw-debug"
+        self.cache = PhraseCache(cache_dir.resolve(), f"{engine_id}/{cache_revision}/{speech_profile}", sample_rate)
         self.sample_rate = sample_rate
         self.engine_id = engine_id
         self.queue_limit = queue_limit
         self.prewarm = prewarm
         self.preload = preload
+        self.warmup = warmup
+        self.normalize_speech = normalize_speech
         self.voices = voices
         self._configuration_error = configuration_error
         self._factory = factory
@@ -237,9 +251,16 @@ class ResidentVoice:
 
     @classmethod
     def _configured(cls, engine: str, folder: Path) -> ResidentVoice:
+        speech_mode = os.getenv("CYRANO_TTS_NORMALIZE", "1")
+        if speech_mode not in ("0", "1"):
+            raise ValueError("CYRANO_TTS_NORMALIZE must be 0 or 1")
+        prewarm = os.getenv("CYRANO_TTS_PREWARM", "1" if engine == "qwen3-tts" else "0")
+        if prewarm not in ("0", "1"):
+            raise ValueError("CYRANO_TTS_PREWARM must be 0 or 1")
         common = {
             "queue_limit": int(os.getenv("CYRANO_TTS_QUEUE_LIMIT", "8")),
-            "prewarm": os.getenv("CYRANO_TTS_PREWARM", "1" if engine == "qwen3-tts" else "0") == "1",
+            "prewarm": prewarm == "1",
+            "normalize_speech": speech_mode == "1",
             "preload": PRELOAD if os.getenv("CYRANO_TTS_PRELOAD") == "1" else (),
         }
         if engine == ToneVoiceEngine.engine_id:
@@ -255,15 +276,19 @@ class ResidentVoice:
             )
         if engine == "voxcpm2":
             from .vox_voice import VoxConfig as Config, VoxVoiceEngine as Backend
+
+            warmup = PRELOAD[0][0] if common["prewarm"] else None
         elif engine == "qwen3-tts":
-            from .qwen_voice import QwenConfig as Config, QwenVoiceEngine as Backend
+            from .qwen_voice import QwenConfig as Config, QwenVoiceEngine as Backend, WARM_TEXT
+
+            warmup = WARM_TEXT
         else:
             raise ValueError("CYRANO_TTS_ENGINE must be off, tone-double, voxcpm2 or qwen3-tts")
         config = Config.from_env()
         return cls(
             folder, factory=lambda: Backend(config), engine_id=Backend.engine_id,
             sample_rate=Backend.sample_rate, cache_revision=config.cache_revision(),
-            voices=("default",), **common,
+            voices=("default",), warmup=warmup, **common,
         )
 
     def _start_locked(self) -> None:
@@ -277,10 +302,19 @@ class ResidentVoice:
             if self._starting and not self._closing:
                 self._start_locked()
 
-    def submit(self, text: str, settings: VoiceSettings, engine_id: str | None = None) -> VoiceJob:
+    def _speech_text(self, text: str, settings: VoiceSettings) -> str:
         body = normalize_text(text)
+        if body and self.normalize_speech:
+            try:
+                body = normalize_text(normalize_for_speech(body, language=settings.lang))
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                LOG.exception("Voice text normalization failed")
+                raise VoiceError("voice_normalization_failed", cause="speech_rules_unavailable", error=exc) from exc
         if not body:
             raise VoiceError("invalid_voice_text", 422)
+        return body
+
+    def submit(self, text: str, settings: VoiceSettings, engine_id: str | None = None) -> VoiceJob:
         with self._condition:
             if self._closing or self._closed:
                 raise VoiceError("voice_stopping")
@@ -294,6 +328,7 @@ class ResidentVoice:
                 raise VoiceError("voice_unknown", 422)
             if len(self._queue) >= self.queue_limit:
                 raise VoiceError("voice_queue_full", 429)
+            body = self._speech_text(text, settings)
             completed = [key for key, job in self._jobs.items() if job.state in TERMINAL]
             for key in completed[:-63]:
                 del self._jobs[key]
@@ -354,6 +389,8 @@ class ResidentVoice:
             raise self._load_error
         if self._stop.is_set():
             raise VoiceStopped()
+        warm_settings = VoiceSettings("default", "es-ES", 1.0)
+        warmup = self._speech_text(self.warmup, warm_settings) if self.warmup is not None else None
         start = monotonic()
         with self._condition:
             self._loading = True
@@ -362,6 +399,9 @@ class ResidentVoice:
             assert self._factory is not None
             engine = self._factory()
             engine.load(self._stop)
+            if warmup is not None:
+                # Prepare native inference without updating playback RTF or the phrase cache.
+                synthesize_pcm(engine, warmup, warm_settings, self._stop)
         except Exception as exc:
             self._release(engine)
             if isinstance(exc, VoiceStopped):
@@ -405,9 +445,7 @@ class ResidentVoice:
             raise VoiceStopped()
         start = monotonic()
         try:
-            pcm = engine.synthesize(text, settings, stop)
-            if not isinstance(pcm, bytes) or not pcm or len(pcm) % 2:
-                raise ValueError("Expected nonempty PCM16 bytes")
+            pcm = synthesize_pcm(engine, text, settings, stop)
         except VoiceStopped:
             raise
         except Exception as exc:
@@ -488,7 +526,8 @@ class ResidentVoice:
                 if self._stop.is_set():
                     raise VoiceStopped()
                 settings = VoiceSettings("default", lang, 1.0)
-                self._render(text, settings, self.cache.path(text, settings))
+                body = self._speech_text(text, settings)
+                self._render(body, settings, self.cache.path(body, settings))
         except VoiceStopped:
             pass
         except VoiceError as exc:

@@ -259,7 +259,7 @@ def create_app(
         call_fn=lambda tool, args: call_tool(tools, None, tool, args),
         instructions=(
             "Use the versioned dictation result. Session changes return undo_token. The caller owns dialogue and actions. "
-            "Use voice_status to follow queued voice jobs and voice_cancel to undo pending speech."
+            "Use voice_status to follow voice jobs and voice_cancel to cancel queued or active speech."
         ),
     ))
 

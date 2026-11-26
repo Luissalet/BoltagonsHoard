@@ -92,10 +92,6 @@ class QwenVoiceEngine:
             str(self.config.model_dir), device=f"cuda:{device}", dtype=torch.bfloat16,
             attn_implementation="sdpa", local_files_only=True,
         )
-        # The first generation captures CUDA graphs and fills the runtime's
-        # prompt cache. Always exercise it, even if all stored WAVs are warm.
-        if not self.synthesize(WARM_TEXT, VoiceSettings("default", "es-ES", 1.0), stop):
-            raise RuntimeError("Qwen3-TTS warm-up returned no audio")
 
     def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes:
         if stop.is_set():

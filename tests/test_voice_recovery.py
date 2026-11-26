@@ -4,7 +4,7 @@ from threading import Event
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import VERSION, voice_engine
+from cyrano_hoard import VERSION, voice as voice_service, voice_engine
 from cyrano_hoard.main import create_app
 from cyrano_hoard.voice import ResidentVoice
 from cyrano_hoard.voice_engine import VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
@@ -96,12 +96,14 @@ def test_load_failure_reports_cause_through_agent_and_health(tmp_path):
         assert engine.closed
 
 
-@pytest.mark.parametrize("bad_setting", ["engine", "queue", "weights"])
+@pytest.mark.parametrize("bad_setting", ["engine", "queue", "weights", "normalize"])
 def test_bad_voice_configuration_preserves_dictation(tmp_path, monkeypatch, bad_setting):
-    engine = {"engine": "invalid", "queue": "tone-double", "weights": "voxcpm2"}[bad_setting]
+    engine = {"engine": "invalid", "queue": "tone-double", "weights": "voxcpm2", "normalize": "tone-double"}[bad_setting]
     monkeypatch.setenv("CYRANO_TTS_ENGINE", engine)
     if bad_setting == "queue":
         monkeypatch.setenv("CYRANO_TTS_QUEUE_LIMIT", "not-a-number")
+    elif bad_setting == "normalize":
+        monkeypatch.setenv("CYRANO_TTS_NORMALIZE", "wrong")
     elif bad_setting == "weights":
         monkeypatch.setenv("CYRANO_TTS_VOX_MODEL_DIR", str(tmp_path / "missing"))
         monkeypatch.setenv("CYRANO_TTS_VOX_REFERENCE_WAV", str(tmp_path / "reference.wav"))
@@ -178,3 +180,148 @@ def test_cancelling_a_job_during_load_keeps_the_loaded_engine(tmp_path):
     finally:
         ready.set()
         voice.close()
+
+
+@pytest.mark.parametrize("engine_id,lang,raw_clause,spoken_clause", [
+    ("qwen3-tts", "es-ES", "Confirma 25 €.", "Confirma veinticinco euros."),
+    ("voxcpm2", "en-US", "The amount is $25.", "The amount is twenty-five dollars."),
+])
+def test_speech_is_normalized_once_before_chunking_and_cache(
+    tmp_path, monkeypatch, engine_id, lang, raw_clause, spoken_clause,
+):
+    normalized = []
+    rendered = []
+    original = voice_service.normalize_for_speech
+
+    def normalize(text, *, language):
+        normalized.append((text, language))
+        return original(text, language=language)
+
+    def synthesize(text, settings, stop):
+        rendered.append(text)
+        return bytes(1600)
+
+    monkeypatch.setattr(voice_service, "normalize_for_speech", normalize)
+    engine = EngineDouble(synthesize=synthesize)
+    voice = ResidentVoice(tmp_path, factory=lambda: engine, engine_id=engine_id)
+    settings = VoiceSettings("default", lang, 1.0)
+    raw = " ".join([raw_clause] * 9)
+    spoken = " ".join([spoken_clause] * 9)
+    try:
+        first = voice.view(voice.submit(raw, settings), wait_s=2)
+        assert first["state"] == "succeeded"
+        assert rendered == [spoken_clause]
+        assert normalized == [(raw, lang)]
+        assert voice.get(first["job_id"]).text == spoken
+        assert len(voice.get(first["job_id"]).clips) == 9
+
+        second = voice.view(voice.submit(spoken, settings), wait_s=2)
+        assert second["cached"] and first["path"] == second["path"]
+        assert normalized == [(raw, lang), (spoken, lang)]
+        assert rendered == [spoken_clause]
+    finally:
+        voice.close()
+
+
+def test_debug_switch_puts_raw_speech_in_a_separate_cache(tmp_path, monkeypatch):
+    def speak():
+        voice = ResidentVoice.from_env(tmp_path)
+        try:
+            job = voice.submit("Confirma 25 €.", ES)
+            return job.text, voice.view(job, wait_s=2)
+        finally:
+            voice.close()
+
+    monkeypatch.setenv("CYRANO_TTS_ENGINE", "tone-double")
+    text, enabled = speak()
+    assert text == "Confirma veinticinco euros."
+    monkeypatch.setenv("CYRANO_TTS_NORMALIZE", "0")
+    text, disabled = speak()
+    assert text == "Confirma 25 €."
+    assert enabled["path"] != disabled["path"]
+    assert not disabled["cached"]
+
+    monkeypatch.delenv("CYRANO_TTS_NORMALIZE")
+    assert speak()[1]["cached"]
+
+
+def test_warmup_and_preload_use_the_same_normalizer(tmp_path):
+    spoken = []
+
+    def synthesize(text, settings, stop):
+        spoken.append(text)
+        return bytes(1600)
+
+    voice = ResidentVoice(
+        tmp_path, factory=lambda: EngineDouble(synthesize=synthesize), prewarm=True,
+        warmup="Calienta 2 veces.", preload=(("Confirma 25 €.", "es-ES"),),
+    )
+    try:
+        voice.start()
+        first = voice.view(voice.submit("Confirma veinticinco euros.", ES), wait_s=2)
+        assert first["cached"]
+        assert spoken == ["Calienta dos veces.", "Confirma veinticinco euros."]
+        assert not voice.cache.path(spoken[0], ES).exists()
+        assert voice.cache.path(spoken[1], ES).exists()
+    finally:
+        voice.close()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_vox_warmup_is_opt_in_and_does_not_enter_cache(tmp_path, monkeypatch, enabled):
+    from cyrano_hoard import vox_voice
+
+    events = []
+
+    def load(stop):
+        events.append("load")
+
+    def synthesize(text, settings, stop):
+        events.append(text)
+        return bytes(1600)
+
+    class ConfigDouble:
+        def cache_revision(self):
+            return "test"
+
+    class VoxDouble(EngineDouble):
+        engine_id = "voxcpm2"
+        sample_rate = 8_000
+
+        def __init__(self, config):
+            super().__init__(load=load, synthesize=synthesize)
+    monkeypatch.setenv("CYRANO_TTS_ENGINE", "voxcpm2")
+    monkeypatch.setenv("CYRANO_TTS_PREWARM", str(int(enabled)))
+    monkeypatch.setattr(vox_voice.VoxConfig, "from_env", ConfigDouble)
+    monkeypatch.setattr(vox_voice, "VoxVoiceEngine", VoxDouble)
+    voice = ResidentVoice.from_env(tmp_path)
+    try:
+        voice.start()
+        if not enabled:
+            assert voice.health()["state"] == "cold"
+        completed = voice.view(voice.submit("Confirma 1 €.", ES), wait_s=2)
+        assert completed["state"] == "succeeded"
+        expected = ["load", "Vale."] if enabled else ["load"]
+        assert events == [*expected, "Confirma un euro."]
+        assert not voice.cache.path("Vale.", ES).exists()
+    finally:
+        voice.close()
+
+
+def test_bad_pronunciation_file_fails_before_inference_and_can_be_repaired(tmp_path, monkeypatch):
+    lexicon = tmp_path / "lexicon.json"
+    lexicon.write_text("{missing}", encoding="utf-8")
+    monkeypatch.setenv("CYRANO_SPEECH_PRONUNCIATIONS", str(lexicon))
+    loads = []
+    engine = EngineDouble(load=lambda stop: loads.append(stop))
+    voice = ResidentVoice(tmp_path / "cache", factory=lambda: engine, engine_id="lexicon-double")
+    with isolated_client(tmp_path / "app", voice=voice) as client:
+        failed = client.post("/api/voice/speak", json={"text": "Confirma 25 €.", "wait": True})
+        assert failed.status_code == 503
+        error = failed.json()["detail"]
+        assert error["code"] == "voice_normalization_failed"
+        assert error["details"]["cause"]["code"] == "speech_rules_unavailable"
+        assert not loads
+        lexicon.write_text('{"es": {}, "en": {}}', encoding="utf-8")
+        success = client.post("/api/voice/speak", json={"text": "Confirma 25 €.", "wait": True})
+        assert success.status_code == 200 and len(loads) == 1

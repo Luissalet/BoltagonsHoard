@@ -57,6 +57,6 @@ The shipped JSON contains the `es` and `en` maps. Set `CYRANO_SPEECH_PRONUNCIATI
 
 ## Entrada del sintetizador / Synthesizer input
 
-El consumidor de la voz pequeña llama a `normalize_for_speech(text, language=...)` en cada locución, también para las precargas. Aplica la normalización antes de preparar los fragmentos y en toda ruta que invoca directamente al modelo. Versiona la caché de voz con este contrato para evitar reutilizar audio anterior al cambio.
+El trabajador de voz llama a `normalize_for_speech(text, language=...)` antes de trocear cada locución o buscarla en caché. Aplica las mismas reglas a las frases de calentamiento y de precarga de todos los motores. La clave de caché incluye el texto resultante y la versión de las reglas. Usa `CYRANO_TTS_NORMALIZE=0` solo al depurar. La síntesis sin las reglas usa su propia caché.
 
-The small voice consumer calls `normalize_for_speech(text, language=...)` for each utterance, including warm-up phrases. Normalize before chunking and cover every direct path to the model. Include the normalization version in the voice cache key.
+The resident voice worker calls `normalize_for_speech(text, language=...)` before splitting an utterance or looking it up in the cache. It applies the same rules to warm-up and preload phrases for every engine. Cache keys include the spoken text and the rules version. Use `CYRANO_TTS_NORMALIZE=0` for debugging only. Bypassing speech rules uses a separate cache.
