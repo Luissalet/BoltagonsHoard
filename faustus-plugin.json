@@ -8,6 +8,7 @@
     "voice-input",
     "structured-dictation"
   ],
+  "x-family": {"copilot": true},
   "placeholders": [
     "CYRANO_DIR",
     "APP_URL",

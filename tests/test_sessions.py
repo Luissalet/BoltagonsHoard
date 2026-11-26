@@ -108,3 +108,47 @@ def test_ambiguity_clears_a_spoken_field_and_preserves_a_manual_choice(client, m
     fixed = turn("María")
     assert fixed["fields"]["contact"]["value"] == "maria1"
     assert not fixed["ambiguous"] and not fixed["changed"]
+
+
+
+def test_a_pending_audio_turn_cannot_overwrite_a_newer_manual_value(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+
+    def provider(path, **options):
+        started.set()
+        assert release.wait(8), "test did not release the recorder"
+        return {"ok": True, "text": "hola"}
+
+    client = TestClient(main.create_app(data_dir=tmp_path, transcriber=provider), base_url="http://127.0.0.1:5253")
+    opened = client.post("/api/dictation/sessions", json={"schema": {"type": "object", "properties": {
+        "amount": {"type": "number"},
+    }}}).json()
+    url = "/api/dictation/sessions/" + opened["session_id"]
+    audio = {"mime_type": "audio/wav", "data_base64": "UklGRg=="}
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(client.post, url + "/turn", json={"version": VERSION, "audio": audio})
+        try:
+            assert started.wait(8)
+            fixed = client.patch(url + "/fields", json={"fields": {"amount": 22}})
+            assert fixed.json()["revision"] == 1
+        finally:
+            release.set()
+        response = pending.result(timeout=8)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "session_changed"
+    result = client.get(url).json()
+    assert result["revision"] == 1 and result["result"]["fields"]["amount"]["value"] == 22
+
+
+def test_nonfinite_numbers_cannot_enter_session_state(client):
+    opened = client.post("/api/dictation/sessions", json={"schema": {
+        "type": "object", "properties": {"amount": {"type": "number"}},
+    }}).json()
+    url = "/api/dictation/sessions/" + opened["session_id"]
+    invalid = client.patch(url + "/fields", content='{"fields":{"amount":NaN}}',
+                           headers={"Content-Type": "application/json"})
+    assert invalid.status_code == 422
+    assert client.get(url).json()["revision"] == 0

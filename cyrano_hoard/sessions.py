@@ -45,7 +45,9 @@ def _with_fields(
         "missing": [name for name in schema.get("required", []) if name not in current],
         "changed": [
             name for name in dict.fromkeys([*previous, *current])
-            if name not in previous or name not in current or previous[name].value != current[name].value
+            if (name not in previous or name not in current
+                or type(previous[name].value) is not type(current[name].value)
+                or previous[name].value != current[name].value)
         ],
     })
 

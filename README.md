@@ -6,7 +6,7 @@ Cyrano is the Hoard family's local voice input service. It converts speech or ty
 
 ## What it does
 
-- Processes typed text and audio from apps through one versioned result.
+- Processes typed text and audio with the same versioned result. Its dictation rules cover Spanish (Spain).
 - Uses the family's transcription service for audio and supplies vocabulary from the calling app.
 - Accumulates fields across utterances. Sessions support typed corrections, cancellation and undo.
 - Exposes a Python client, a JavaScript module, a local HTTP API and MCP tools. The calling app handles dialogue and confirmation.

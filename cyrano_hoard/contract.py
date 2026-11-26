@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any, Literal
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -223,6 +224,10 @@ def checked_fields(values: dict[str, Any], schema: dict[str, Any]) -> dict[str, 
                 status=422,
             ) from exc
         if valid:
+            try:
+                json.dumps(value, allow_nan=False)
+            except (TypeError, ValueError):
+                continue
             fields[name] = value
     return fields
 

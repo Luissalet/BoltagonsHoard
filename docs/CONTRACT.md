@@ -69,3 +69,26 @@ Session routes return `session_id`, `state`, `revision`, `expires_in_s`, `result
 Provide `cyrano_hoard.rules.understand(text, *, language, vocabulary, schema, context)`. The mapping contains `text` and may contain plain extracted `fields`, `evidence` per field, `ambiguities` per field, `operations`, `confidence`, `field_confidence`, and diagnostic `warnings`. Cyrano checks the values and evidence. If rules omit evidence for a valid field, the quote is the complete raw utterance. Cyrano rejects an explicit quote missing from the original text. It infers missing and changed fields from session state and the declared schema.
 
 The simulated transfer can declare `source_account_id`, `destination_account_id`, `destination_contact_id`, `destination_iban`, `amount_cents`, and `concept`. The banking app applies its exactly-one destination condition and confirms independently.
+
+
+## Client calls
+
+Python accepts audio bytes with a MIME type or a local file path. Session methods use the same result envelope as HTTP.
+
+```python
+from cyrano_hoard.client import DictationClient
+
+with DictationClient() as cyrano:
+    result = cyrano.understand_text("doscientos euros para Lucía", schema=app_schema)
+    print(result["text_clean"])
+```
+
+The JavaScript module accepts a browser `Blob` for audio. Use the app's same-origin proxy as the base URL in an embedded page.
+
+```js
+import { DictationClient } from "./cyrano-client.js";
+
+const cyrano = new DictationClient({ baseUrl: localProxy });
+const result = await cyrano.understandAudio(recording, { schema: appSchema });
+if (result.is_final) updateForm(result.fields, result.missing);
+```
