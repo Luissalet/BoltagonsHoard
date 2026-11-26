@@ -32,6 +32,7 @@ ERRORS = {
     "invalid_voice_text": ("Voice text must contain at least one non-whitespace character.", "El texto de voz debe contener algún carácter que no sea un espacio."),
     "voice_internal_error": ("The voice job failed.", "La solicitud de voz ha fallado."),
     "voice_disabled": ("No voice engine is configured.", "No hay un motor de voz configurado."),
+    "voice_unknown": ("The requested voice is unavailable.", "La voz solicitada no está disponible."),
     "voice_engine_unavailable": ("The requested voice engine is unavailable.", "El motor de voz solicitado no está disponible."),
     "voice_load_failed": ("The voice engine could not load.", "No se ha podido cargar el motor de voz."),
     "voice_synthesis_failed": ("The voice engine could not produce audio.", "El motor de voz no ha podido generar audio."),
@@ -150,6 +151,8 @@ class VoiceJob:
     finished: float | None = None
     first_audio: float | None = None
     start_buffer_s: float | None = None
+    buffer_target_s: float | None = None
+    buffer_rtf: float | None = None
     buffered_s: float = 0.0
     generation_s: float = 0.0
     rtf: float | None = None
@@ -165,6 +168,7 @@ class ResidentVoice:
         self, cache_dir: Path, *, factory: Callable[[], VoiceEngine] | None = None,
         engine_id: str = "", cache_revision: str = "1", sample_rate: int = 8_000, queue_limit: int = 8,
         prewarm: bool = False, preload: tuple[tuple[str, str], ...] = (),
+        voices: tuple[str, ...] | None = None,
     ):
         if queue_limit < 1:
             raise ValueError("voice queue limit must be positive")
@@ -174,6 +178,7 @@ class ResidentVoice:
         self.queue_limit = queue_limit
         self.prewarm = prewarm
         self.preload = preload
+        self.voices = voices
         self._factory = factory
         self._condition = Condition()
         self._stop = Event()
@@ -197,8 +202,22 @@ class ResidentVoice:
         folder = Path(os.environ.get("CYRANO_TTS_CACHE_DIR") or data_dir / "voice-cache")
         if engine == "off":
             return cls(folder)
+        common = {
+            "queue_limit": int(os.getenv("CYRANO_TTS_QUEUE_LIMIT", "8")),
+            "prewarm": os.getenv("CYRANO_TTS_PREWARM") == "1",
+            "preload": PRELOAD if os.getenv("CYRANO_TTS_PRELOAD") == "1" else (),
+        }
+        if engine == "voxcpm2":
+            from .vox_voice import VoxConfig, VoxVoiceEngine
+
+            config = VoxConfig.from_env()
+            return cls(
+                folder, factory=lambda: VoxVoiceEngine(config), engine_id=engine,
+                sample_rate=VoxVoiceEngine.sample_rate, cache_revision=config.cache_revision(),
+                voices=("default",), **common,
+            )
         if engine != ToneVoiceEngine.engine_id:
-            raise ValueError("CYRANO_TTS_ENGINE must be off or tone-double")
+            raise ValueError("CYRANO_TTS_ENGINE must be off, tone-double or voxcpm2")
         rtf = float(os.getenv("CYRANO_TTS_DOUBLE_RTF", "0"))
         delay = float(os.getenv("CYRANO_TTS_DOUBLE_DELAY_S", "0"))
         if not (0 <= rtf <= 20 and 0 <= delay <= 60):
@@ -207,9 +226,7 @@ class ResidentVoice:
         return cls(
             folder, factory=lambda: ToneVoiceEngine(rtf=rtf, delay_s=delay, silence=silence),
             engine_id=engine, cache_revision="1-silence" if silence else "1-tone",
-            sample_rate=ToneVoiceEngine.sample_rate, queue_limit=int(os.getenv("CYRANO_TTS_QUEUE_LIMIT", "8")),
-            prewarm=os.getenv("CYRANO_TTS_PREWARM") == "1",
-            preload=PRELOAD if os.getenv("CYRANO_TTS_PRELOAD") == "1" else (),
+            sample_rate=ToneVoiceEngine.sample_rate, **common,
         )
 
     def _start_locked(self) -> None:
@@ -234,6 +251,8 @@ class ResidentVoice:
                 raise VoiceError("voice_disabled")
             if engine_id and engine_id != self.engine_id:
                 raise VoiceError("voice_engine_unavailable")
+            if self.voices is not None and settings.voice not in self.voices:
+                raise VoiceError("voice_unknown", 422)
             if len(self._queue) >= self.queue_limit:
                 raise VoiceError("voice_queue_full", 429)
             completed = [key for key, job in self._jobs.items() if job.state in TERMINAL]
@@ -367,6 +386,8 @@ class ResidentVoice:
                 if remaining_chars == 0 or job.buffered_s >= reserve:
                     job.first_audio = now
                     job.start_buffer_s = job.buffered_s
+                    job.buffer_target_s = reserve if remaining_chars else 0.0
+                    job.buffer_rtf = rtf
             self._condition.notify_all()
 
     def _perform(self, job: VoiceJob) -> None:
@@ -513,6 +534,8 @@ class ResidentVoice:
             "underruns": job.underruns, "start_buffer_ms": (
                 job.start_buffer_s * 1000 if job.start_buffer_s is not None else None
             ),
+            "buffer_target_ms": job.buffer_target_s * 1000 if job.buffer_target_s is not None else None,
+            "buffer_rtf": job.buffer_rtf,
             "timings_ms": {
                 "queue": (job.started - job.submitted) * 1000 if job.started is not None else None,
                 "first_audio": (job.first_audio - job.submitted) * 1000 if job.first_audio is not None else None,
