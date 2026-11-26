@@ -1,0 +1,125 @@
+"""Deterministic, side-effect-free dictation rules."""
+
+from __future__ import annotations
+
+from datetime import date
+from difflib import SequenceMatcher
+import re
+from typing import Any
+
+from .clean import cancelled, clean_text, is_edit_command, negated_request, strip_repair_prefix
+from .fields import Field, Match, extract, split_turn
+from .quantities import fold
+
+
+_FIELD_ROLES = {"amount", "destination", "concept", "source"}
+_WORD = re.compile(r"[^\W_]+(?:[\u0300-\u036f]+[^\W_]*)*")
+
+
+def _literal_quote(raw: str, phrase: str) -> str:
+    if phrase in raw:
+        return phrase
+    # A span can cross a removed filler or use composed accents differing
+    # from the original. Use offsets into the raw transcript for the quote.
+    words = list(_WORD.finditer(raw))
+    sought = [fold(word[0]) for word in _WORD.finditer(phrase)]
+    if not words or not sought:
+        return raw
+    heard = [fold(word[0]) for word in words]
+    blocks = SequenceMatcher(None, sought, heard).get_matching_blocks()
+    matched = [block for block in blocks if block.size]
+    if sum(block.size for block in matched) == len(sought):
+        first, last = matched[0], matched[-1]
+        return raw[words[first.b].start():words[last.b + last.size - 1].end()]
+    # A repaired amount may carry over its preceding currency in clean text.
+    # In that case only the final alternative is a contiguous spoken quote.
+    if len(sought) > 1 and sought[-1] in {"euros", "euro", "eur"}:
+        number = re.sub(r"\s+\S+$", "", phrase)
+        if number in raw:
+            return number
+    return raw
+
+
+def _candidate(raw: str, match: Match) -> dict[str, Any]:
+    return {"value": match.value, "quote": _literal_quote(raw, match.quote), "confidence": match.confidence}
+
+
+def _analyze(
+    text: str, *, language: str = "es-ES", vocabulary: list[str] | None = None,
+    schema: dict[str, Any] | None = None, context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Clean one turn and propose values for properties declared by its caller."""
+    output: dict[str, Any] = {"text_clean": text.strip(), "fields": {}, "ambiguous": [], "warnings": []}
+    if language.lower().replace("_", "-").split("-", 1)[0] != "es":
+        output["warnings"].append("unsupported_rules_language")
+        return output
+
+    context = context or {}
+    cleaned = clean_text(text)
+    output["text_clean"] = cleaned
+    if is_edit_command(cleaned, context.get("draft")):
+        output["warnings"].append("edit_not_supported")
+        return output
+    if not cleaned or cancelled(cleaned) or negated_request(cleaned):
+        return output
+    cleaned = strip_repair_prefix(cleaned)
+    output["text_clean"] = cleaned
+    properties = (schema or {}).get("properties", {})
+    if not properties:
+        return output
+
+    specs = [Field(name, spec) for name, spec in properties.items() if isinstance(spec, dict)]
+    requested = context.get("field")
+    if not isinstance(requested, str):
+        requested = "auto"
+    pivot = context.get("reference_date")
+    try:
+        reference = date.fromisoformat(pivot) if isinstance(pivot, str) else None
+    except ValueError:
+        reference = None
+
+    requested_role = next((spec.role for spec in specs if spec.name == requested), requested)
+    clauses = split_turn(cleaned, specs, requested_role)
+    for spec in specs:
+        expected = requested == spec.name or (requested in _FIELD_ROLES and requested == spec.role)
+        matches, warning = extract(
+            spec, clauses, expected=expected, reference=reference, context=context, vocabulary=vocabulary or [],
+        )
+        if len(matches) == 1:
+            output["fields"][spec.name] = _candidate(text, matches[0])
+        elif len(matches) > 1:
+            output["ambiguous"].append({
+                "field": spec.name, "candidates": [_candidate(text, match) for match in matches],
+            })
+        if warning and warning not in output["warnings"]:
+            output["warnings"].append(warning)
+
+    ambiguous_fields = {item["field"] for item in output["ambiguous"]}
+    destinations = [
+        spec.name for spec in specs if spec.role == "destination"
+        and (spec.name in output["fields"] or spec.name in ambiguous_fields)
+    ]
+    if len(destinations) > 1:
+        for name in destinations:
+            if name in output["fields"]:
+                output["ambiguous"].append({"field": name, "candidates": [output["fields"].pop(name)]})
+        output["warnings"].append("ambiguous_destination")
+    return output
+
+
+def understand(text: str, **options) -> dict[str, Any]:
+    """Return one-turn proposals, evidence and ambiguities for the service."""
+    result = _analyze(text, **options)
+    fields = result["fields"]
+    return {
+        "text": result["text_clean"],
+        "fields": {name: field["value"] for name, field in fields.items()},
+        "operations": [],
+        "warnings": result["warnings"],
+        "confidence": min((field["confidence"] for field in fields.values()), default=None),
+        **({"evidence": {name: field["quote"] for name, field in fields.items()}} if fields else {}),
+        **({"ambiguities": {
+            item["field"]: [candidate["value"] for candidate in item["candidates"]]
+            for item in result["ambiguous"]
+        }} if result["ambiguous"] else {}),
+    }
