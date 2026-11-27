@@ -118,9 +118,12 @@ def main(job_name: str, parent_pid: int) -> int:
                            "memory": resident_memory(engine)})
                 elif operation == "synthesize" and engine is not None:
                     settings = VoiceSettings(**message["settings"])
-                    if message["engine_stream"] and request_engine == "qwen3-tts":
+                    if message["engine_stream"]:
+                        text = message["text"]
+                        blocks = (engine.stream_pcm(text, settings, stop) if request_engine == "qwen3-tts"
+                                  else (engine.synthesize(text, settings, stop),))
                         packet_bytes = engine.sample_rate * 2 * 160 // 1000
-                        for pcm in engine.stream_pcm(message["text"], settings, stop):
+                        for pcm in blocks:
                             for offset in range(0, len(pcm), packet_bytes):
                                 packet = pcm[offset:offset + packet_bytes]
                                 reply({"ok": True, "pcm": base64.b64encode(packet).decode("ascii"), "more": True})

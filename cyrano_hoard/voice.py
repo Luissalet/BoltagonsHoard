@@ -34,7 +34,6 @@ TERMINAL = {"succeeded", "error", "cancelled"}
 NORMAL_CHARS = 180
 SLOW_CHARS = 80
 BUFFER_MARGIN_S = 0.025
-STREAM_START_BUFFER_S = 0.55
 LOG = logging.getLogger(__name__)
 
 ERRORS = {
@@ -599,14 +598,8 @@ class ResidentVoice:
             self._rtf = max(sample_rtf, (self._rtf or 0) * 0.9)
         return clip, elapsed
 
-    def _start_playback(self, job: VoiceJob, now: float, reserve: float, rtf: float) -> None:
-        job.first_audio = now
-        job.start_buffer_s = job.buffered_s
-        job.buffer_target_s = reserve
-        job.buffer_rtf = rtf
-
     def _publish(self, job: VoiceJob, clip: Clip | PcmBlock, *, remaining_chars: int = 0,
-                 max_next_chars: int = 0, progressive: bool = False) -> None:
+                 max_next_chars: int = 0) -> None:
         now = monotonic()
         duration = clip.frames / self.sample_rate
         with self._condition:
@@ -614,23 +607,21 @@ class ResidentVoice:
                 job.underruns += 1
             job.buffered_s += duration
             job.clips.append(clip)
-            if job.first_audio is None and progressive:
-                if job.buffered_s >= STREAM_START_BUFFER_S:
-                    self._start_playback(job, now, STREAM_START_BUFFER_S, 1.0)
-            elif job.first_audio is None:
-                chars_done = max(1, len(job.text) - remaining_chars)
-                seconds_per_char = job.buffered_s / chars_done
-                rtf = max(1.0, self._rtf or 0.0, job.rtf or 0.0)
-                remaining_s = remaining_chars * seconds_per_char
-                next_s = min(max_next_chars, remaining_chars) * seconds_per_char
-                # While the queue produces the remaining audio, cover its net deficit
-                # and the time until a whole chunk becomes available.
-                reserve = (rtf - 1) * remaining_s + rtf * next_s + BUFFER_MARGIN_S
-                if remaining_chars == 0 or job.buffered_s >= reserve:
-                    self._start_playback(job, now, reserve if remaining_chars else 0.0, rtf)
+            if job.first_audio is None:
+                job.first_audio = now
+                job.start_buffer_s = duration
+                rtf = 1.0 if job.cached else max(1.0, self._rtf or 0.0)
+                job.buffer_rtf = rtf
+                job.buffer_target_s = 0.0
+                if remaining_chars:
+                    seconds_per_char = duration / max(1, len(job.text) - remaining_chars)
+                    remaining_s = remaining_chars * seconds_per_char
+                    next_s = min(max_next_chars, remaining_chars) * seconds_per_char
+                    # Advisory only. Transport exposes this packet immediately.
+                    job.buffer_target_s = (rtf - 1) * remaining_s + rtf * next_s + BUFFER_MARGIN_S
             self._condition.notify_all()
 
-    def _seal_blocks(self, job: VoiceJob, first: int, clip: Clip, *, final: bool) -> None:
+    def _seal_blocks(self, job: VoiceJob, first: int, clip: Clip) -> None:
         # Preserve stream indices while moving completed PCM out of memory.
         with self._condition:
             offset = 0
@@ -638,9 +629,6 @@ class ResidentVoice:
                 frames = job.clips[index].frames
                 job.clips[index] = Clip(clip.path, frames, clip.size, offset)
                 offset += frames
-            if final and job.first_audio is None:
-                self._start_playback(job, monotonic(), 0.0, max(1.0, job.rtf or 0.0))
-            self._condition.notify_all()
 
     def _perform(self, job: VoiceJob) -> None:
         path = self.cache.path(job.text, job.settings)
@@ -662,10 +650,8 @@ class ResidentVoice:
             text, consumed = chunks.popleft()
             remaining = remaining[consumed:]
             first = len(job.clips)
-            stream = self.engine_id == DEFAULT_ENGINE and job.settings.speed == 1.0 and (self._rtf or 0) <= 1.0
-            publish = partial(self._publish, job, progressive=True) if stream else None
             clip, elapsed = self._render(text, job.settings, self.cache.path(text, job.settings),
-                                         stop=job.stop, publish=publish)
+                                         stop=job.stop, publish=partial(self._publish, job))
             with self._condition:
                 job.generation_s += elapsed
                 if elapsed:
@@ -677,7 +663,7 @@ class ResidentVoice:
             if len(job.clips) == first:
                 self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
             else:
-                self._seal_blocks(job, first, clip, final=not chunks)
+                self._seal_blocks(job, first, clip)
         result = clip if clip.path == path else self.cache.write(path, (part.pcm() for part in job.clips))
         with self._condition:
             job.result = result
@@ -811,8 +797,8 @@ class ResidentVoice:
                               if self._active and self._active.started is not None else None),
                 "warnings": ([{
                     "code": "voice_slower_than_realtime",
-                    "message": "Synthesis is slower than real time. Playback starts with a larger buffer.",
-                    "message_es": "La síntesis tarda más que el audio. La reproducción empieza con más audio en el búfer.",
+                    "message": "Synthesis is slower than real time. The player can buffer more audio.",
+                    "message_es": "La síntesis tarda más que el audio. El reproductor puede acumular más audio.",
                 }] if slow else []),
                 "error": error.wire() if error else None,
             }

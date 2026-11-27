@@ -80,17 +80,17 @@ Choose **Release voice VRAM** in Probar to pause just voice while playing. It ca
 
 ## Streaming and playback
 
-The worker splits text at sentence and clause boundaries and at word boundaries when a clause is long. RTF is synthesis time divided by produced audio duration. Above 1, health reports degraded performance, the worker uses shorter chunks and the startup buffer grows to cover the projected production deficit plus the time to receive a complete chunk. It can buffer the full utterance on short requests. Unexpected changes in generation speed, audio duration or transport can cause an underrun. The job reports a server-side estimate separately from the browser's playback observation.
+The worker splits text at sentence and clause boundaries and at word boundaries when a clause is long. RTF is synthesis time divided by produced audio duration. Above 1, health reports degraded performance and the worker uses shorter clauses. It still forwards each available block. The job estimates the gaps a player would see if it played as soon as the first PCM was available. A buffered player can avoid those gaps.
 
-At normal speed, Qwen sends native PCM through the pipe as it is produced, in packets of up to 160 ms. When the engine is keeping up, the service opens the stream after at least 550 ms of audio has accumulated, or when a shorter utterance finishes. The complete WAV is published to the cache only after synthesis. A measured RTF above 1 uses the larger clause-based buffer. Other playback speeds retain whole-clause resampling to keep adjacent blocks aligned.
+At normal speed, Qwen sends native PCM through the pipe as it is produced, in packets of up to 160 ms. Other playback speeds retain whole-clause resampling to keep adjacent blocks aligned. The service opens the stream with the first available packet and forwards later packets without a playback threshold. The complete WAV becomes available after successful synthesis.
 
-The browser reads the sample rate from the stream header. Native engine time to first PCM and the service's time to a playable buffer are separate measurements. The stream emits one JSON object per line in this order.
+The stream emits one JSON object per line in this order.
 
-1. `start` identifies the job, declares signed little-endian mono PCM16 and provides `sample_rate`, `buffer_frames` and `buffer_ms`.
-2. Each `audio` line carries `offset_frames`, `frames` and `data_base64`. Accumulate at least `buffer_frames` before starting playback and schedule subsequent audio sample-contiguously.
+1. `start` identifies the job, declares signed little-endian mono PCM16 and provides `sample_rate`, `buffer_frames` and `buffer_ms` for the initial PCM. Optional `buffer_target_ms` and `buffer_rtf` are playback guidance. A zero target means no clause-based estimate.
+2. Each `audio` line carries `offset_frames`, `frames` and `data_base64`. The client chooses when to start playback and schedules audio sample-contiguously.
 3. `end` returns the final job status. A failure before any audio has only an `end` line.
 
-The module `/cyrano-voice.js` implements this playback schedule. Pass an AudioContext activated through a user interaction. A caller can supply an AbortSignal to stop local playback immediately and an `onUnderrun` callback for gaps observed by the audio clock. Use `voice_cancel` to stop the server job too.
+The module `/cyrano-voice.js` uses a 550 ms local buffer by default when no positive target is available. If the known RTF is above 1 and no target is available, it waits for completion. The caller can set `startupBufferMs` to another duration, `0` for immediate playback or `Infinity` to wait for the complete utterance. A successful stream shorter than the chosen buffer plays at completion. Pass an AudioContext activated through a user interaction. A caller can supply an AbortSignal to stop local playback immediately and an `onUnderrun` callback for gaps observed by the audio clock. Use `voice_cancel` to stop the server job too.
 
 ```js
 import { playVoiceStream } from "/cyrano-voice.js";

@@ -95,20 +95,21 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
             yield line({"type": "end", **job_links(value)})
             return
         if kind == "start":
-            assert isinstance(value, float)
+            assert isinstance(value, float) and job.buffer_target_s is not None
             yield line({
                 "type": "start", "version": VERSION, "job_id": job.id, "encoding": "pcm_s16le",
                 "sample_rate": voice.sample_rate, "channels": 1, "buffer_ms": value * 1000,
                 "buffer_frames": round(value * voice.sample_rate),
+                "buffer_target_ms": job.buffer_target_s * 1000, "buffer_rtf": job.buffer_rtf,
             })
         else:
             assert isinstance(value, (Clip, PcmBlock))
             block_frames = max(1, voice.sample_rate // 2)
             for offset in range(0, value.frames, block_frames):
-                if job.stop.is_set():
-                    break
                 frames = min(block_frames, value.frames - offset)
                 pcm = await run_in_threadpool(value.pcm, offset, frames)
+                if job.stop.is_set():
+                    break
                 yield line({"type": "audio", "offset_frames": frame_offset, "frames": frames,
                             "data_base64": b64encode(pcm).decode("ascii")})
                 frame_offset += frames

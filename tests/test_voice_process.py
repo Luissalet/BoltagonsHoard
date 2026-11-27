@@ -74,15 +74,19 @@ class Engine:
         return bytes(1600)
 
     def stream_pcm(self, text, settings, stop):
+        if text == "Slow sample.":
+            time.sleep(0.30)
+            yield bytes(2560)
+            return
         assert text == "Controlled audio."
-        yield bytes(10240)
+        yield bytes(2560)
         gate = Path(os.environ["CYRANO_FIXTURE_LOG"]).with_suffix(".resume")
         deadline = time.monotonic() + 8
         while not gate.exists():
             if time.monotonic() > deadline:
                 sys.exit(8)
             time.sleep(0.01)
-        yield bytes(10240)
+        yield bytes(17920)
 
     def close(self):
         pass
@@ -166,12 +170,17 @@ def test_pipe_keeps_one_resident_child_and_preserves_normalization_and_stream(vo
     assert len(fixture.grants) == len(fixture.releases) == 1
 
 
-@pytest.mark.parametrize("cancel", [False, True])
-def test_http_first_pcm_arrives_before_the_child_finishes_the_phrase(voice_factory, tmp_path, cancel):
+@pytest.mark.parametrize("cancel,slow", [(False, False), (True, False), (False, True)],
+                         ids=["forward", "cancel", "slow-engine"])
+def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factory, tmp_path, cancel, slow):
     voice = voice_factory.build(timeout=7, prewarm=True, engine_id="qwen3-tts")
     app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
     with TestClient(app, base_url=ORIGIN) as client:
         eventually(lambda: voice.health()["state"] == "ready")
+        if slow:
+            seed = client.post("/api/voice/speak", json={"text": "Slow sample.", "lang": "en", "wait": True})
+            assert seed.json()["state"] == "succeeded"
+            assert voice.health()["rtf"] > 1
         start = monotonic()
         reply = client.post("/api/voice/speak", json={"text": "Controlled audio.", "lang": "en", "wait": False})
         assert reply.status_code == 200
@@ -194,7 +203,9 @@ def test_http_first_pcm_arrives_before_the_child_finishes_the_phrase(voice_facto
             row = json.loads(message["body"])
             if row["type"] == "audio" and len(events) == 1:
                 assert monotonic() - start <= 1.2
-                assert voice.view(voice.get(job["job_id"]))["state"] == "running"
+                status = voice.view(voice.get(job["job_id"]))
+                assert status["state"] == "running" and status["duration_s"] == 0.16
+                assert row["frames"] == 1280 and not voice_factory.resume.exists()
                 if cancel:
                     voice.cancel(job["job_id"])
                 else:
@@ -205,7 +216,9 @@ def test_http_first_pcm_arrives_before_the_child_finishes_the_phrase(voice_facto
             asyncio.run(asyncio.wait_for(app(scope, receive, send), 8))
         finally:
             voice_factory.resume.touch()
-        assert events[0]["buffer_frames"] == 5120
+        assert events[0]["buffer_frames"] == 1280
+        assert events[0]["buffer_target_ms"] == 0
+        assert (events[0]["buffer_rtf"] > 1) is slow
         if cancel:
             assert [event["type"] for event in events] == ["start", "audio", "end"]
             assert events[-1]["state"] == "cancelled"
@@ -216,7 +229,6 @@ def test_http_first_pcm_arrives_before_the_child_finishes_the_phrase(voice_facto
             assert [event["offset_frames"] for event in events[1:-1]] == list(range(0, 10240, 1280))
             assert events[1]["frames"] < sum(event["frames"] for event in events[1:-1]) * 0.2
             assert events[-1]["state"] == "succeeded"
-            assert events[-1]["underruns"] == 0
             repeated = client.post("/api/voice/speak", json={"text": "Controlled audio.", "lang": "en", "wait": True})
             assert repeated.json()["cached"] is True
 
