@@ -17,6 +17,7 @@
         <span id="app-name">Boltagon's Hoard</span>
       </a>
       <nav class="toolbar" aria-label="Probar" data-aria="try">
+        <a href="#voice-profiles" data-voice-copy="heading">Grabación guiada</a>
         <a href="#bank" data-copy="bank">Banco de frases</a>
         <button type="button" id="ui-language" lang="en">English</button>
       </nav>
@@ -116,6 +117,79 @@
         </div>
       </section>
     </div>
+
+    <section class="panel" id="voice-profiles" aria-labelledby="profile-heading">
+      <div class="section-heading">
+        <h2 id="profile-heading" data-voice-copy="heading">Grabación guiada</h2>
+      </div>
+      <p class="meta" data-voice-copy="intro">Carga un WAV sintético por lectura. Los clips y el consentimiento se guardan en este equipo.</p>
+      <div class="profile-workspace">
+        <div>
+          <div id="profile-passes" class="toolbar profile-passes"></div>
+          <blockquote id="profile-script" lang="es-ES"></blockquote>
+          <p id="profile-spoken" class="meta" lang="es-ES" hidden></p>
+          <label class="profile-field">
+            <span data-voice-copy="file">Toma sintética (WAV)</span>
+            <span class="file-control">
+              <input id="profile-file" class="visually-hidden" type="file" accept=".wav,audio/wav" disabled>
+              <span class="file-trigger" data-voice-copy="pick">Elegir WAV</span>
+              <span id="profile-file-name" class="meta" aria-hidden="true"></span>
+            </span>
+          </label>
+          <audio id="profile-reference-audio" controls preload="metadata" hidden></audio>
+          <div class="profile-meters">
+            <label for="profile-level"><span data-voice-copy="level">Nivel de voz</span>
+              <meter id="profile-level" min="-100" max="0" low="-40" high="-3" optimum="-18" value="-100"></meter>
+              <output id="profile-level-db">—</output>
+            </label>
+            <label for="profile-noise"><span data-voice-copy="noise">Ruido de fondo</span>
+              <meter id="profile-noise" min="-100" max="0" low="-55" high="-35" optimum="-80" value="-100"></meter>
+              <output id="profile-noise-db">—</output>
+            </label>
+          </div>
+          <div class="toolbar">
+            <button id="profile-check" type="button" data-voice-copy="check" disabled>Comprobar toma</button>
+            <button id="profile-discard" type="button" data-voice-copy="discard" disabled>Descartar toma</button>
+          </div>
+          <p id="profile-take-status" class="meta profile-status" role="status"></p>
+          <p id="profile-recognized" class="meta" lang="es-ES" hidden></p>
+        </div>
+        <form id="profile-form">
+          <label class="profile-field">
+            <span data-voice-copy="name">Nombre del perfil</span>
+            <input id="profile-name" type="text" required maxlength="120">
+          </label>
+          <label class="profile-field">
+            <span data-voice-copy="who">Quién da el consentimiento</span>
+            <input id="profile-who" type="text" required maxlength="120">
+          </label>
+          <label class="profile-field">
+            <span data-voice-copy="purpose">Para qué se puede usar la voz</span>
+            <textarea id="profile-purpose" rows="2" required maxlength="500"></textarea>
+          </label>
+          <label class="profile-field">
+            <span data-voice-copy="apps">Otras aplicaciones autorizadas</span>
+            <input id="profile-apps" type="text" aria-describedby="profile-apps-help">
+          </label>
+          <p id="profile-apps-help" class="meta" data-voice-copy="appsHelp">Identificadores separados por comas. Déjalo vacío para usar el perfil solo aquí.</p>
+          <label class="profile-consent">
+            <input id="profile-consent" type="checkbox" required>
+            <span data-voice-copy="consent">Confirmo que las muestras son sintéticas y autorizo el uso indicado.</span>
+          </label>
+          <div class="toolbar">
+            <button id="profile-save" type="submit" class="primary" disabled data-voice-copy="save">Guardar perfil</button>
+            <span id="profile-count" class="meta"></span>
+          </div>
+          <p id="profile-save-status" class="meta profile-status" role="status"></p>
+        </form>
+      </div>
+      <div class="profile-library">
+        <h3 data-voice-copy="saved">Perfiles guardados</h3>
+        <p id="profile-library-status" class="meta profile-status" role="status" tabindex="-1"></p>
+        <div id="profile-library"></div>
+        <audio id="profile-test-audio" controls preload="metadata" hidden></audio>
+      </div>
+    </section>
 
     <section id="bank" class="panel" aria-labelledby="bank-heading">
       <div class="section-heading"><h2 id="bank-heading" data-copy="bank">Banco de frases</h2></div>

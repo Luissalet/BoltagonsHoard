@@ -36,13 +36,13 @@ async function* readEvents(body) {
   }
 }
 
-export async function playVoiceStream(url, { context, signal, onUnderrun } = {}) {
+export async function playVoiceStream(url, { context, signal, headers, onUnderrun } = {}) {
   if (context?.state !== "running") {
     throw new VoicePlaybackError(
       "audio_context_inactive", "Start the AudioContext before playing speech.", "Activa AudioContext antes de reproducir la voz.",
     );
   }
-  const response = await fetch(url, { signal, redirect: "error" });
+  const response = await fetch(url, { signal, headers, redirect: "error" });
   if (!response.ok) {
     const result = await response.json();
     const error = result.detail || result;
