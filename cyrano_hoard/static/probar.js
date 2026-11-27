@@ -296,10 +296,16 @@ function differences(phrase, result, source) {
   const actualFields = Object.fromEntries(Object.entries(result.fields).map(([key, entry]) => [key, entry.value]));
   const unexpected = ["text_clean", "edits", "missing", "ambiguous"].filter(key => !same(expected[key], result[key]));
   if (!same(expected.fields, actualFields)) unexpected.push("fields");
-  if (!same(Object.keys(expected.fields).sort(), [...result.changed].sort())) unexpected.push("changed");
+  if (!same([...(expected.changed ?? Object.keys(expected.fields))].sort(), [...result.changed].sort())) {
+    unexpected.push("changed");
+  }
   if (!result.is_final) unexpected.push("is_final");
   if (source === "text" && request.text !== result.raw_transcript) unexpected.push("raw_transcript");
-  if (expected.warning && !result.warnings?.includes(expected.warning)) unexpected.push("warnings");
+  if ((expected.warning && !result.warnings?.includes(expected.warning)) ||
+      (expected.confirmation_required !== undefined &&
+       expected.confirmation_required !== Boolean(result.warnings?.includes("confirmation_required")))) {
+    unexpected.push("warnings");
+  }
   if (Object.entries(expected.evidence ?? {}).some(([key, quote]) => result.fields[key]?.quote !== quote) ||
       Object.values(result.fields).some(({ quote }) => !quote || !result.raw_transcript.includes(quote))) {
     unexpected.push("fields.quote");

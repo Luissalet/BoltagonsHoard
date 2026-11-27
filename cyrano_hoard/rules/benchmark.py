@@ -56,6 +56,7 @@ def semantic_result(result: dict) -> dict:
         "evidence": evidence,
         "missing": result.get("missing", []),
         "ambiguous": result.get("ambiguous", []),
+        "changed": result.get("changed", []),
         "edits": result.get("edits", result.get("operations", [])),
         **({"warnings": result["warnings"]} if "warnings" in result else {}),
     }
@@ -70,6 +71,12 @@ def compare(case: dict, output: dict) -> dict:
     }
     if "warning" in expected and "warnings" in actual:
         scores["warning"] = expected["warning"] in actual["warnings"]
+    if "changed" in expected:
+        scores["changed"] = sorted(actual["changed"]) == sorted(expected["changed"])
+    if "confirmation_required" in expected:
+        scores["confirmation_required"] = (
+            ("confirmation_required" in actual.get("warnings", [])) == expected["confirmation_required"]
+        )
     if "evidence" in expected:
         scores["evidence"] = all(actual["evidence"].get(key) == quote for key, quote in expected["evidence"].items())
     # Every citation returned by the service has to occur literally in its raw transcript.

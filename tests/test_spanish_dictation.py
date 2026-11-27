@@ -83,8 +83,11 @@ def test_benchmark_scores_final_transfer_state(client):
     assert report["rules_ms_p95"] >= report["rules_ms_p50"]
 
 
-def test_native_text_tool_supplies_validated_candidates(client, app_data):
-    case = next(row for row in phrases.CASES if row["case"] == "ambiguous_first_name")
+@pytest.mark.parametrize("case_name", [
+    "ambiguous_first_name", "veto_named_twice", "veto_uncertain_replacement", "transfer_with_ascii_pause",
+])
+def test_native_text_tool_supplies_validated_candidates(client, app_data, case_name):
+    case = next(row for row in phrases.CASES if row["case"] == case_name)
     token = (app_data / "mcp-token").read_text(encoding="utf-8-sig").strip()
     catalog = client.get("/api/agent/tools")
     assert catalog.status_code == 200
@@ -138,6 +141,71 @@ def test_ambiguous_correction_removes_old_spoken_recipient(client):
     resolved = turn("a María Lozano Pérez", "destination")
     assert resolved["fields"]["destination_contact_id"]["value"] == "maria-lozano"
     assert resolved["ambiguous"] == []
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_recipient_retraction_requires_confirmation_through_resolution(client, manual):
+    contact, amount = "destination_contact_id", "amount_cents"
+    opened = client.post("/api/dictation/sessions", json={
+        "schema": phrases.BANK, "context": {"contacts": phrases.CONTACTS, "accounts": phrases.ACCOUNTS},
+    }).json()
+    url = "/api/dictation/sessions/" + opened["session_id"]
+
+    def turn(text, **options):
+        response = client.post(url + "/turn", json={"version": phrases.VERSION, "text": text, **options})
+        response.raise_for_status()
+        return response.json()
+
+    initial = turn("25 euros a Marta")
+    assert initial["result"]["fields"][contact]["value"] == "marta"
+    if manual:
+        initial = client.patch(url + "/fields", json={"fields": {contact: "marta"}}).json()
+        assert initial["result"]["fields"][contact]["quote"] is None
+    revision = initial["revision"]
+
+    preview = turn("a ese no", is_final=False, revision=revision)
+    assert preview["revision"] == revision
+    assert preview["result"]["changed"] == [contact]
+    assert client.get(url).json()["result"]["fields"][contact]["value"] == "marta"
+
+    veto = turn("no es para él", revision=revision)
+    result = veto["result"]
+    assert set(result["fields"]) == {amount}
+    assert result["fields"][amount]["value"] == 2500
+    assert result["changed"] == [contact]
+    assert result["ambiguous"] == [{"field": contact, "candidates": []}]
+    assert "confirmation_required" in result["warnings"]
+
+    restored = client.post(url + "/undo", json={"undo_token": veto["undo_token"]}).json()
+    assert restored["result"]["fields"][contact]["value"] == "marta"
+    assert "confirmation_required" not in restored["result"]["warnings"]
+
+    turn("a Marta Ríos, no, a", revision=restored["revision"])
+    accepted = (client.patch(url + "/fields", json={"fields": {contact: "lucia"}}).json() if manual
+                else turn("a Lucía"))
+    assert accepted["result"]["fields"][contact]["value"] == "lucia"
+    assert accepted["result"]["fields"][contact]["quote"] == (None if manual else "Lucía")
+    assert accepted["result"]["ambiguous"] == []
+    assert "confirmation_required" in accepted["result"]["warnings"]
+
+
+def test_explicit_rejection_can_replace_a_typed_recipient(client):
+    opened = client.post("/api/dictation/sessions", json={
+        "schema": phrases.BANK, "context": {"contacts": phrases.CONTACTS},
+    }).json()
+    url = "/api/dictation/sessions/" + opened["session_id"]
+    contact = "destination_contact_id"
+    assert client.patch(url + "/fields", json={"fields": {contact: "marta"}}).status_code == 200
+
+    response = client.post(url + "/turn", json={
+        "version": phrases.VERSION, "text": "a Marta, no, a Lucía",
+    })
+    response.raise_for_status()
+    result = response.json()["result"]
+    assert result["fields"][contact]["value"] == "lucia"
+    assert result["fields"][contact]["quote"] == "Lucía"
+    assert result["changed"] == [contact]
+    assert "confirmation_required" in result["warnings"]
 
 
 def test_unspecified_cents_clear_a_previous_spoken_amount(client):
