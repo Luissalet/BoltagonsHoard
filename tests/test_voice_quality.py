@@ -259,7 +259,8 @@ def test_inference_packets_remain_private_until_the_whole_take_passes(tmp_path, 
         voice.close()
 
 
-@pytest.mark.parametrize("case", ["retry", "phrase_join", "cached_phrase_join", "level_join"])
+@pytest.mark.parametrize("case", ["retry", "phrase_join", "cached_phrase_join", "level_join",
+                                  "marked_pause", "marked_pause_level_join"])
 def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkeypatch, case):
     import asyncio
     import base64
@@ -279,26 +280,28 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
     origin = f"http://127.0.0.1:{port}"
     data = tmp_path / "profile"
     first, second = "The boxes are ready.", "Close the door."
+    marker = " [[pause:2000ms]] " if case.startswith("marked_pause") else " "
+    marked_silence = bytes(4 * RATE) if case.startswith("marked_pause") else b""
     if case == "retry":
         text = first
         takes = [bytes(RATE), tone(1000)]
         transcripts = iter((first,))
         expected = check_and_level(tone(1000), RATE)
-    elif case == "level_join":
-        text = f"{first} {second}"
+    elif case in {"level_join", "marked_pause_level_join"}:
+        text = f"{first}{marker}{second}"
         quiet = peak_limited_tone()
         loud = tone(6000, seconds=0.5)
         retry = bytes(RATE // 2) + loud
         takes = [quiet, loud, retry]
         transcripts = iter((first, second))
-        expected = check_and_level(quiet, RATE) + check_and_level(retry, RATE)
+        expected = check_and_level(quiet, RATE) + marked_silence + check_and_level(retry, RATE)
     else:
-        text = f"{first} {second}"
+        text = f"{first}{marker}{second}"
         silence = bytes(round(0.8 * RATE) * 2)
         left, right = tone(1000, seconds=0.4), tone(1250, seconds=0.4)
         takes = [left + silence, silence + right]
         transcripts = iter((first, second))
-        expected = check_and_level(left, RATE) + bytes(RATE * 2) + check_and_level(right, RATE)
+        expected = check_and_level(left, RATE) + bytes(RATE * 2) + marked_silence + check_and_level(right, RATE)
     engine = Engine(takes)
     voice = resident_for(data / "cache", engine, lambda *_: next(transcripts))
     app = create_app(port, data_dir=data, resident_voice=voice)
@@ -348,7 +351,7 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
                 assert controls == [expected, expected]
 
         asyncio.run(exercise())
-    if case == "level_join":
+    if case in {"level_join", "marked_pause_level_join"}:
         first_seed, rejected_seed, retry_seed = engine.seeds
         assert first_seed == rejected_seed
         assert retry_seed == rejected_seed ^ 1

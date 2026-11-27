@@ -1,3 +1,4 @@
+import { mountPronunciations } from "./pronunciations.js";
 import { mountVoiceProfiles } from "./voice-profiles.js";
 import { DictationClient } from "/cyrano-client.js";
 
@@ -93,6 +94,7 @@ const preferred = new URLSearchParams(location.search).get("lang");
 let locale = ["es", "en"].includes(preferred) ? preferred : navigator.language.startsWith("es") ? "es" : "en";
 const t = () => copy[locale];
 const setProfileLocale = mountVoiceProfiles(locale);
+const pronunciations = mountPronunciations(client, () => el("dictation-language").value);
 const audioTypes = new Map(Object.entries({
   wav: "audio/wav", webm: "audio/webm", ogg: "audio/ogg", mp3: "audio/mpeg",
   m4a: "audio/m4a", mp4: "audio/mp4", aac: "audio/aac", flac: "audio/flac",
@@ -233,7 +235,7 @@ function jsonObject(id, label) {
 function options() {
   const language = el("dictation-language").value;
   const schema = el("mode").value === "structured" ? jsonObject("schema", "schema") : undefined;
-  return { language, schema };
+  return { language, schema, person_id: pronunciations.personId() };
 }
 
 function showSession(view, settings = state.session?.settings) {
@@ -405,6 +407,7 @@ function renderLocale() {
   el("text").placeholder = t().example;
   el("case-filter").placeholder = t().filter;
   setProfileLocale(locale);
+  pronunciations.setLocale();
   renderHealth();
   renderInput();
   renderResult();

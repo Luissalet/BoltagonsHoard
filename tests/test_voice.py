@@ -379,13 +379,16 @@ def test_versioned_routes_and_family_mcp_tools(make_voice, tmp_path, monkeypatch
         async def exercise():
             async with create_connected_server_and_client_session(bridge.build_server()) as session:
                 names = {tool.name for tool in (await session.list_tools()).tools}
-                assert {"voice_speak", "voice_status", "voice_cancel"} <= names
+                assert {"voice_speak", "voice_status", "voice_cancel", "audio_capabilities"} <= names
 
                 async def call(name, args, *, error=False):
                     reply = await session.call_tool(name, {"version": VERSION, **args})
                     assert bool(reply.isError) == error
                     return reply.structuredContent
 
+                capabilities = await session.call_tool("audio_capabilities", {})
+                assert not capabilities.isError
+                assert capabilities.structuredContent == client.get("/.well-known/audio-capabilities.json").json()
                 assert (await call("voice_status", {}))["state"] == "cold"
                 unknown = await call("voice_speak", {"text": "Hola", "engine": "other"}, error=True)
                 assert unknown["code"] == "voice_engine_unavailable"

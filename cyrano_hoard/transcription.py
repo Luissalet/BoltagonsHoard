@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -40,17 +40,26 @@ def _invalid_audio(message: str) -> AppError:
     return AppError("invalid_audio", message, status=422)
 
 
-def _decode_upload(audio: Audio) -> tuple[bytes, str]:
-    suffix = MIME_SUFFIX.get(audio.mime_type.partition(";")[0].strip().lower())
+def _upload_suffix(mime_type: str) -> str:
+    suffix = MIME_SUFFIX.get(mime_type.partition(";")[0].strip().lower())
     if suffix is None:
         raise _invalid_audio("Unsupported audio type. Use WAV, WebM, Ogg, MP3, M4A, AAC or FLAC.")
+    return suffix
+
+
+def _validate_upload(content: bytes) -> bytes:
+    if not 0 < len(content) <= MAX_AUDIO_BYTES:
+        raise _invalid_audio("Audio must contain between 1 byte and 12 MiB.")
+    return content
+
+
+def _decode_upload(audio: Audio) -> tuple[bytes, str]:
+    suffix = _upload_suffix(audio.mime_type)
     try:
         content = base64.b64decode(audio.data_base64, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise _invalid_audio("Audio must be plain base64.") from exc
-    if not 0 < len(content) <= MAX_AUDIO_BYTES:
-        raise _invalid_audio("Audio must contain between 1 byte and 12 MiB.")
-    return content, suffix
+    return _validate_upload(content), suffix
 
 
 def reject_private_audio(path: str | Path, private_audio_root: Path | None) -> None:
@@ -76,8 +85,21 @@ def _readable_file(path: str, private_audio_root: Path | None) -> Path:
     return file
 
 
-def _hints(options: SpeechOptions, initial_prompt: str) -> tuple[str, str]:
-    hints = [term.strip() for term in options.vocabulary]
+def add_pronunciation_hints(prompt: str, terms: Iterable[str]) -> str:
+    remaining = 1000 - len(prompt)
+    for term in dict.fromkeys(terms):
+        if not term or len(term) + (2 if prompt else 0) > remaining:
+            continue
+        if prompt:
+            prompt += ", "
+            remaining -= 2
+        prompt += term
+        remaining -= len(term)
+    return prompt
+
+
+def _hints(options: SpeechOptions, initial_prompt: str, words: dict[str, str]) -> tuple[str, str]:
+    hints = [*words, *(term.strip() for term in options.vocabulary)]
     for key in ("contacts", "accounts"):
         records = options.context.get(key)
         if isinstance(records, list):
@@ -87,7 +109,8 @@ def _hints(options: SpeechOptions, initial_prompt: str) -> tuple[str, str]:
             )
     hints.extend(term.strip() for term in initial_prompt.split(","))
     hotwords = ", ".join(dict.fromkeys(term for term in hints if term))[:1000]
-    return initial_prompt or hotwords, hotwords
+    prompt = add_pronunciation_hints(initial_prompt, words) if initial_prompt else hotwords
+    return prompt, hotwords
 
 
 def require_text(result: SpeechResult) -> str:
@@ -103,16 +126,23 @@ class SpeechTranscription:
     def __init__(
         self, resident: ResidentSpeech | None, common: Transcriber | None,
         *, cancel_common: Callable[[str], Any] | None = None, private_audio_root: Path | None = None,
+        pronunciations: Callable[[str | None], dict[str, str]] | None = None,
     ):
         self.resident = resident
         self.common = common
         self.cancel_common = cancel_common
         self.private_audio_root = private_audio_root
+        self.pronunciations = pronunciations
 
     def upload(self, audio: Audio, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()
         content, suffix = _decode_upload(audio)
         return self._recognize(content, suffix, options, start=start, **settings)
+
+    def upload_bytes(self, content: bytes, mime_type: str, options: SpeechOptions, **settings) -> SpeechResult:
+        start = perf_counter()
+        suffix = _upload_suffix(mime_type)
+        return self._recognize(_validate_upload(content), suffix, options, start=start, **settings)
 
     def file(self, path: str, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()
@@ -130,7 +160,8 @@ class SpeechTranscription:
 
     def _recognize(self, source, suffix, options, *, start, initial_prompt="", vad=True, fallback=True, timeout_s=TIMEOUT_S):
         language = options.language.partition("-")[0].partition("_")[0].lower()
-        prompt, hotwords = _hints(options, initial_prompt)
+        words = self.pronunciations(options.person_id) if options.person_id and self.pronunciations else {}
+        prompt, hotwords = _hints(options, initial_prompt, words)
         cause = "resident_disabled"
         details = {}
         trace = SpeechTrace(route="unavailable", input_ms=(perf_counter() - start) * 1000)

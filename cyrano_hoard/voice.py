@@ -10,9 +10,10 @@ import re
 import sys
 import wave
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Condition, Event, Lock, Thread
@@ -23,7 +24,8 @@ from uuid import uuid4
 from .hoard_link.atomic import write_json_atomic
 from .hoard_link.lease import LeaseError
 from .hub_client import NO_HUB, HubClient
-from .rules.speech import SYNTHESIS_PROFILE, prepare_for_synthesis
+from .rules.pronunciation import InvalidSpeechMarkup
+from .rules.speech import SYNTHESIS_PROFILE, pause_spans, prepare_for_synthesis
 from .voice_engine import (ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceInvalidAudio,
                            VoiceLeaseUnavailable, VoiceSettings, VoiceStopped, VoiceWorkerUnavailable)
 from .voice_process import ProcessVoiceEngine, configured_timeout
@@ -56,6 +58,7 @@ ERRORS = {
     "voice_lease_unavailable": ("The GPU reservation is unavailable. Retry synthesis.", "La reserva de GPU no está disponible. Vuelve a intentar la síntesis."),
     "voice_synthesis_failed": ("The voice engine could not produce audio.", "El motor de voz no ha podido generar audio."),
     "voice_quality_failed": ("The audio failed the quality checks.", "El audio no ha superado las comprobaciones de calidad."),
+    "invalid_speech_markup": ("Check the inline pronunciation and pause duration.", "Revisa la pronunciación en línea y la duración de las pausas."),
     "voice_normalization_failed": ("The text could not be prepared for speech.", "No se ha podido preparar el texto para la voz."),
     "voice_cache_failed": ("The voice cache could not store audio.", "La caché de voz no ha podido guardar el audio."),
     "voice_queue_full": ("The voice queue is full.", "La cola de voz está llena."),
@@ -130,12 +133,21 @@ def take_chunk(text: str, limit: int) -> tuple[str, str]:
     return text[:end], text[end:].lstrip()
 
 
-def split_text(text: str, limit: int) -> deque[tuple[str, int]]:
+def split_text(text: str, limit: int) -> deque[tuple[str | int, int]]:
     chunks = deque()
-    while text:
-        chunk, tail = take_chunk(text, limit)
-        chunks.append((chunk, len(text) - len(tail)))
-        text = tail
+    position = 0
+    for start, end, milliseconds in chain(pause_spans(text), ((len(text), len(text), None),)):
+        pending = text[position:start].lstrip()
+        skipped = start - position - len(pending)
+        while pending:
+            chunk, tail = take_chunk(pending, limit)
+            chunks.append((chunk.rstrip(), skipped + len(pending) - len(tail)))
+            pending, skipped = tail, 0
+        if milliseconds is not None:
+            position = end
+            while position < len(text) and text[position].isspace():
+                position += 1
+            chunks.append((milliseconds, skipped + position - start))
     return chunks
 
 
@@ -272,6 +284,7 @@ class ResidentVoice:
         self._paused = False
         self._loading = False
         self._starting = bool(factory and (prewarm or preload))
+        self._restart_pending = False
         self._active: VoiceJob | None = None
         self._queue: deque[VoiceJob] = deque()
         self._jobs: dict[str, VoiceJob] = {}
@@ -383,11 +396,13 @@ class ResidentVoice:
             if self._starting and not self._closing:
                 self._start_locked()
 
-    def _speech_text(self, text: str, settings: VoiceSettings) -> str:
+    def _speech_text(self, text: str, settings: VoiceSettings, dictionary: Mapping[str, str] | None = None) -> str:
         body = normalize_text(text)
         if body:
             try:
-                body = normalize_text(prepare_for_synthesis(body, language=settings.lang))
+                body = normalize_text(prepare_for_synthesis(body, language=settings.lang, dictionary=dictionary))
+            except InvalidSpeechMarkup as exc:
+                raise VoiceError("invalid_speech_markup", 422) from exc
             except (KeyError, OSError, TypeError, ValueError) as exc:
                 LOG.exception("Voice text normalization failed")
                 raise VoiceError("voice_normalization_failed", cause="speech_rules_unavailable", error=exc) from exc
@@ -398,6 +413,7 @@ class ResidentVoice:
     def submit(
         self, text: str, settings: VoiceSettings, engine_id: str | None = None,
         *, conversation_id: str | None = None, profile_app: str | None = None,
+        dictionary: Mapping[str, str] | None = None,
     ) -> VoiceJob:
         with self._condition:
             if self._closing or self._closed:
@@ -427,7 +443,7 @@ class ResidentVoice:
                     raise VoiceError("voice_conversation_mismatch", 409)
             if len(self._queue) >= self.queue_limit:
                 raise VoiceError("voice_queue_full", 429)
-            body = self._speech_text(text, settings)
+            body = self._speech_text(text, settings, dictionary)
             completed = [key for key, job in self._jobs.items() if job.state in TERMINAL]
             for key in completed[:-63]:
                 del self._jobs[key]
@@ -598,7 +614,8 @@ class ResidentVoice:
             engine = self._factory()
             with self._condition:
                 self._loading_engine = engine
-            load_stop = stop if isinstance(engine, ProcessVoiceEngine) else self._stop
+            # A model load belongs to the resident, not the job that first needs it.
+            load_stop = self._stop
             engine.load(load_stop)
             if warmup is not None:
                 # Prepare native inference without updating playback RTF or the phrase cache.
@@ -659,6 +676,14 @@ class ResidentVoice:
             self._condition.notify_all()
         return True
 
+    def _recover_cancelled_process(self, engine: VoiceEngine) -> None:
+        if (isinstance(engine, ProcessVoiceEngine) and engine.process_status()["state"] == "stopped"
+                and self._discard_process(engine)):
+            with self._condition:
+                if not (self._paused or self._closing):
+                    self._restart_pending = self._starting = True
+                    self._condition.notify_all()
+
     def _checked_take(self, text: str, settings: VoiceSettings, stop: Event, *,
                       left_tail: bytes, join_frames: int) -> tuple[bytes, bool]:
         reason = "invalid_audio"
@@ -692,8 +717,7 @@ class ResidentVoice:
                     raise TakeRejected("transcript_mismatch")
                 return pcm, heard is not None
             except VoiceStopped:
-                if isinstance(engine, ProcessVoiceEngine) and engine.process_status()["state"] == "stopped":
-                    self._discard_process(engine)
+                self._recover_cancelled_process(engine)
                 raise
             except VoiceWorkerUnavailable as exc:
                 cause = failure_cause(exc)
@@ -774,8 +798,7 @@ class ResidentVoice:
                 if stop.is_set():
                     raise VoiceStopped()
             except VoiceStopped:
-                if isinstance(engine, ProcessVoiceEngine) and engine.process_status()["state"] == "stopped":
-                    self._discard_process(engine)
+                self._recover_cancelled_process(engine)
                 raise
             except VoiceWorkerUnavailable as exc:
                 if isinstance(engine, ProcessVoiceEngine):
@@ -847,7 +870,8 @@ class ResidentVoice:
         limit = SLOW_CHARS if (self._rtf or 0.0) > 1 else NORMAL_CHARS
         remaining = job.text
         chunks = split_text(remaining, limit)
-        max_chunk_chars = max(len(text) for text, _ in chunks)
+        max_chunk_chars = max((len(text) for text, _ in chunks if isinstance(text, str)), default=0)
+        clip = None
         left_tail = b""
         join_frames = round(self.sample_rate * MAX_SILENCE_S) + 1
         while chunks:
@@ -855,6 +879,13 @@ class ResidentVoice:
                 raise VoiceStopped()
             text, consumed = chunks.popleft()
             remaining = remaining[consumed:]
+            if isinstance(text, int):
+                # Authored silence is output audio. Join checks use only the neighboring synthesized samples.
+                frames = max(1, round(self.sample_rate * text / 1000))
+                self._publish(job, PcmBlock(bytes(frames * 2)), remaining_chars=len(remaining),
+                              max_next_chars=max_chunk_chars)
+                clip = None
+                continue
             first = len(job.clips)
             clip, elapsed = self._render(text, job.settings, cache.path(text, job.settings),
                                          stop=job.stop, cache=cache, publish=partial(self._publish, job),
@@ -866,7 +897,7 @@ class ResidentVoice:
             if chunks and limit == NORMAL_CHARS and (self._rtf or 0.0) > 1:
                 limit = SLOW_CHARS
                 chunks = split_text(remaining, limit)
-                max_chunk_chars = max(len(text) for text, _ in chunks)
+                max_chunk_chars = max((len(text) for text, _ in chunks if isinstance(text, str)), default=0)
             if len(job.clips) == first:
                 self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
             else:
@@ -879,15 +910,17 @@ class ResidentVoice:
             path = cache.path(job.text, job.settings)
         if job.stop.is_set():
             raise VoiceStopped()
-        result = clip if clip.path == path else cache.write(path, (part.pcm() for part in job.clips))
+        result = clip if clip is not None and clip.path == path else cache.write(path, (part.pcm() for part in job.clips))
         with self._condition:
             job.result = result
 
     def _prepare(self) -> None:
+        with self._condition:
+            restarting, self._restart_pending = self._restart_pending, False
         try:
-            if self.prewarm:
+            if self.prewarm or restarting:
                 self._load()
-            for text, lang in self.preload:
+            for text, lang in (() if restarting else self.preload):
                 if self._stop.is_set():
                     raise VoiceStopped()
                 settings = VoiceSettings("default", lang, 1.0)
@@ -927,6 +960,7 @@ class ResidentVoice:
                     job = None
                     if self._paused:
                         self._starting = False
+                        self._restart_pending = False
                         self._condition.notify_all()
                     elif not preparing:
                         job = self._queue.popleft()

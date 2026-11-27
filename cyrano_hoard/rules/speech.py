@@ -6,12 +6,16 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable, Iterator, Mapping
 from datetime import date
 from functools import lru_cache
+from itertools import accumulate
 from pathlib import Path
 from typing import Literal
+from unicodedata import category, normalize
 
 from ..hoard_link.idcheck import _IBAN_LENGTHS, luhn_ok
+from .pronunciation import MARKER, MAX_TOTAL_PAUSE_MS, InvalidSpeechMarkup, parse_control
 from .speech_numbers import cardinal, digits, number_parts, ordinal, say_number, signed
 
 VERSION = "cyrano.speech-normalize/v1"
@@ -673,9 +677,7 @@ def _load_pronunciations(
     return tokens, re.compile(rf"(?P<opaque>{_OPAQUE}){aliases}"), entries
 
 
-def normalize_for_speech(text: str, *, language: str = "es-ES") -> str:
-    """Expand recognized spans and preserve the original text around them."""
-    locale = _canonical_language(language)
+def _normalize_plain(text: str, locale: Language) -> str:
     path = Path(os.environ.get("CYRANO_SPEECH_PRONUNCIATIONS") or _DEFAULT_LEXICON)
     tokens, aliases, dictionary = _load_pronunciations(
         path, path.stat().st_mtime_ns, "es" if locale == "es-ES" else "en",
@@ -692,10 +694,8 @@ def normalize_for_speech(text: str, *, language: str = "es-ES") -> str:
     return spoken if spoken == text or rewrite(spoken) == spoken else text
 
 
-def prepare_for_synthesis(text: str, *, language: str = "es-ES") -> str:
-    """Expand remaining decimal digits before the small model sees the text."""
-    locale = _canonical_language(language)
-    spoken = normalize_for_speech(text, language=locale)
+def _prepare_plain(text: str, locale: Language) -> str:
+    spoken = _normalize_plain(text, locale)
 
     def spell_figures(match: re.Match[str]) -> str:
         if match.lastgroup != "figures":
@@ -706,4 +706,93 @@ def prepare_for_synthesis(text: str, *, language: str = "es-ES") -> str:
         return before + digits(match.group(), locale == "es-ES") + after
 
     expanded = _RESIDUAL_DIGITS.sub(spell_figures, spoken)
-    return normalize_for_speech(expanded, language=locale) if expanded != spoken else spoken
+    return _normalize_plain(expanded, locale) if expanded != spoken else spoken
+
+
+@lru_cache(maxsize=32)
+def _annotation_tokens(spellings: tuple[str, ...] = ()) -> re.Pattern[str]:
+    aliases = (
+        rf"|(?<![\w./\\@-])(?<!\w['’])(?P<personal>(?i:{_alternatives(spellings)})){_END}(?!['’]\w)"
+        if spellings else ""
+    )
+    return re.compile(rf"(?P<opaque>{_OPAQUE})|{MARKER}{aliases}")
+
+
+def _original_boundaries(text: str, view: str) -> list[int | None]:
+    """Map NFC token offsets back to the original at equivalent NFD boundaries."""
+    raw_offsets = accumulate((len(normalize("NFD", char)) for char in text), initial=0)
+    original = {length: index for index, length in enumerate(raw_offsets)}
+    view_offsets = accumulate((len(normalize("NFD", char)) for char in view), initial=0)
+    return [original.get(length) for length in view_offsets]
+
+
+def apply_pronunciations(
+    text: str, dictionary: Mapping[str, str] | None, normalize_part: Callable[[str], str] = str,
+) -> str:
+    """Apply explicit controls while allowing the caller to prepare ordinary spans."""
+    if not dictionary and "[[" not in text:
+        return normalize_part(text)
+    pronunciations = {word.casefold(): spoken for word, spoken in (dictionary or {}).items()}
+    view = normalize("NFC", text) if pronunciations else text
+    boundaries = _original_boundaries(text, view) if view != text else None
+    parts = []
+    start = 0
+    pause_total = 0
+    for match in _annotation_tokens(tuple(dictionary or ())).finditer(view):
+        kind = match.lastgroup
+        if kind == "opaque":
+            continue
+        left, right = match.span()
+        if kind == "personal" and (
+            (left > 0 and category(view[left - 1]).startswith("M"))
+            or (right < len(view) and category(view[right]).startswith("M"))
+        ):
+            continue
+        if boundaries is not None:
+            left, right = boundaries[left], boundaries[right]
+            if left is None or right is None:
+                continue
+        if kind == "personal":
+            value = pronunciations.get(match[0].casefold())
+            if value is None:
+                continue
+        else:
+            value = parse_control(match["control"])
+            if isinstance(value, int):
+                pause_total += value
+                if pause_total > MAX_TOTAL_PAUSE_MS:
+                    raise InvalidSpeechMarkup("The total explicit pause duration exceeds 120 seconds")
+                value = f"[[pause:{value}ms]]"
+            elif value is None:
+                value = text[left:right]
+        parts.extend((normalize_part(text[start:left]), value))
+        start = right
+    parts.append(normalize_part(text[start:]))
+    return "".join(parts)
+
+
+def pause_spans(text: str) -> Iterator[tuple[int, int, int]]:
+    """Yield (start, end, milliseconds) for the prepared pauses outside opaque literals."""
+    if "[[pause:" not in text:
+        return
+    for match in _annotation_tokens().finditer(text):
+        if match.lastgroup == "control" and match["control"].startswith("pause:"):
+            milliseconds = parse_control(match["control"])
+            assert isinstance(milliseconds, int)
+            yield match.start(), match.end(), milliseconds
+
+
+def normalize_for_speech(
+    text: str, *, language: str = "es-ES", dictionary: Mapping[str, str] | None = None,
+) -> str:
+    """Expand recognized spans and preserve pauses for the audio renderer."""
+    locale = _canonical_language(language)
+    return apply_pronunciations(text, dictionary, lambda part: _normalize_plain(part, locale))
+
+
+def prepare_for_synthesis(
+    text: str, *, language: str = "es-ES", dictionary: Mapping[str, str] | None = None,
+) -> str:
+    """Expand remaining decimal digits before the small model sees the text."""
+    locale = _canonical_language(language)
+    return apply_pronunciations(text, dictionary, lambda part: _prepare_plain(part, locale))

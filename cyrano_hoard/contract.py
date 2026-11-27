@@ -35,7 +35,12 @@ class Audio(WireModel):
     data_base64: str = Field(min_length=4, max_length=16_777_216)
 
 
+PersonId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$",
+                                description="Person identifier / Identificador de la persona")]
+
+
 class SpeechOptions(WireModel):
+    person_id: PersonId | None = None
     language: str = Field(default="es-ES", min_length=2, max_length=35)
     vocabulary: list[Term] = Field(default_factory=list, max_length=128)
     context: dict[str, Any] = Field(default_factory=dict)

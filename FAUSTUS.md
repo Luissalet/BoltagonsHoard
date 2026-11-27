@@ -4,6 +4,10 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 
 | Tool | Use |
 |---|---|
+| `pronunciation_read` | Read a person's pronunciation dictionary and its revision |
+| `pronunciation_replace` | Save that person's terms with the expected revision and return an undo action |
+| `pronunciation_undo` | Restore the dictionary from the last change's undo receipt |
+| `audio_capabilities` | Read the [audio capabilities document](docs/AUDIO-COMPATIBILITY.md) with local URLs, engines, languages, voices and limits |
 | `speech_normalize` | Prepare text for speech in Spanish (Spain) or English using the read-only [speech normalization contract](docs/SPEECH-NORMALIZATION.md) |
 | `speech_transcribe` | Transcribe uploaded audio or an absolute path into text, language, duration and elapsed time |
 | `transcribe_file` / `transcribe_status` / `transcribe_cancel` | Queue, follow or cancel a file transcription by job ID |
@@ -11,6 +15,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `voice_speak` | Queue text for speech or wait for the finished WAV |
 | `voice_status` | Read resident voice health or the status of a job |
 | `voice_cancel` | Cancel queued or running speech with its undo token |
+| `voice_profile_check_take` | Check and preview a take, with optional channel or solo intervals and noise reduction |
 | `voice_profile_create` | Save synthetic references, consent and per-app grants |
 | `voice_profile_list` | List profiles visible to supplied grants |
 | `voice_profile_test` | Render a sample in one granted voice for the conversation |
