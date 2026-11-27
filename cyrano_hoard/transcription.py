@@ -40,17 +40,26 @@ def _invalid_audio(message: str) -> AppError:
     return AppError("invalid_audio", message, status=422)
 
 
-def _decode_upload(audio: Audio) -> tuple[bytes, str]:
-    suffix = MIME_SUFFIX.get(audio.mime_type.partition(";")[0].strip().lower())
+def _upload_suffix(mime_type: str) -> str:
+    suffix = MIME_SUFFIX.get(mime_type.partition(";")[0].strip().lower())
     if suffix is None:
         raise _invalid_audio("Unsupported audio type. Use WAV, WebM, Ogg, MP3, M4A, AAC or FLAC.")
+    return suffix
+
+
+def _validate_upload(content: bytes) -> bytes:
+    if not 0 < len(content) <= MAX_AUDIO_BYTES:
+        raise _invalid_audio("Audio must contain between 1 byte and 12 MiB.")
+    return content
+
+
+def _decode_upload(audio: Audio) -> tuple[bytes, str]:
+    suffix = _upload_suffix(audio.mime_type)
     try:
         content = base64.b64decode(audio.data_base64, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise _invalid_audio("Audio must be plain base64.") from exc
-    if not 0 < len(content) <= MAX_AUDIO_BYTES:
-        raise _invalid_audio("Audio must contain between 1 byte and 12 MiB.")
-    return content, suffix
+    return _validate_upload(content), suffix
 
 
 def reject_private_audio(path: str | Path, private_audio_root: Path | None) -> None:
@@ -129,6 +138,11 @@ class SpeechTranscription:
         start = perf_counter()
         content, suffix = _decode_upload(audio)
         return self._recognize(content, suffix, options, start=start, **settings)
+
+    def upload_bytes(self, content: bytes, mime_type: str, options: SpeechOptions, **settings) -> SpeechResult:
+        start = perf_counter()
+        suffix = _upload_suffix(mime_type)
+        return self._recognize(_validate_upload(content), suffix, options, start=start, **settings)
 
     def file(self, path: str, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()

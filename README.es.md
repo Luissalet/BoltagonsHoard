@@ -21,6 +21,6 @@ Desde Python, usa `cyrano_hoard.client.DictationClient`. Una página local puede
 
 En el dictado estructurado, una negación sin sustituto puede retirar un campo del borrador. Si el servicio devuelve `confirmation_required`, la aplicación pide los datos pendientes y muestra el destinatario de forma destacada antes de pedir una nueva confirmación.
 
-El [contrato](docs/CONTRACT.md) documenta los dos modos, las rutas de sesión y los esquemas. El [contrato de voz](docs/VOICE.md) explica la configuración de texto a voz y el reproductor web. [FAUSTUS.md](FAUSTUS.md) recoge la configuración y las herramientas para agentes.
+El [contrato](docs/CONTRACT.md) documenta los dos modos, las rutas de sesión y los esquemas. El [contrato de voz](docs/VOICE.md) explica la configuración de texto a voz y el reproductor web. Los clientes HTTP externos pueden usar el [contrato de compatibilidad de audio](docs/AUDIO-COMPATIBILITY.md), que incluye una ruta para consultar las capacidades. [FAUSTUS.md](FAUSTUS.md) recoge la configuración y las herramientas para agentes.
 
 `cyrano_hoard/` contiene el servicio y los clientes. `docs/` recoge el contrato y `tests/` contiene las comprobaciones ejecutables. [Licencia MIT](LICENSE).

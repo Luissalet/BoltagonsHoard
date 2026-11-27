@@ -7,6 +7,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `pronunciation_read` | Read a person's pronunciation dictionary and its revision |
 | `pronunciation_replace` | Save that person's terms with the expected revision and return an undo action |
 | `pronunciation_undo` | Restore the dictionary from the last change's undo receipt |
+| `audio_capabilities` | Read the [audio capabilities document](docs/AUDIO-COMPATIBILITY.md) with local URLs, engines, languages, voices and limits |
 | `speech_normalize` | Prepare text for speech in Spanish (Spain) or English using the read-only [speech normalization contract](docs/SPEECH-NORMALIZATION.md) |
 | `speech_transcribe` | Transcribe uploaded audio or an absolute path into text, language, duration and elapsed time |
 | `transcribe_file` / `transcribe_status` / `transcribe_cancel` | Queue, follow or cancel a file transcription by job ID |
