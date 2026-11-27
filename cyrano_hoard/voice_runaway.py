@@ -8,12 +8,18 @@ from math import log10, sqrt
 import numpy as np
 
 
+EXPECTED_SECONDS_PER_CHARACTER = 0.065
 WINDOW_MS = 20
 SILENCE_WINDOWS = 60  # 1.2 seconds below the PCM16 quiet threshold.
 QUIET_RMS = 80
 LOOP_CYCLES = 4
 LOOP_MIN_WINDOWS = 12  # Periods of 240 to 480 ms.
 LOOP_MAX_WINDOWS = 24
+
+
+def expected_frame_count(text: str, sample_rate: int) -> int:
+    # Prepared text usually finishes before the absolute duration ceiling.
+    return round(sample_rate * max(2.0, len(text) * EXPECTED_SECONDS_PER_CHARACTER))
 
 
 class EarlyRunawayDetector:

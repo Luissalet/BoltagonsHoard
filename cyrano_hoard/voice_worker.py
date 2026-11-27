@@ -140,16 +140,14 @@ def read_requests(source, requests: Queue, stops: dict[int, Event], lock: Lock, 
 
 
 def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Event):
-    from cyrano_hoard.voice_engine import (DECODE_SECONDS_PER_CHARACTER, VoiceDurationExceeded, VoiceStopped,
-                                           decode_frame_budget, resample_pcm16)
-    from cyrano_hoard.voice_runaway import EarlyRunawayDetector
+    from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceStopped, decode_frame_budget, resample_pcm16
+    from cyrano_hoard.voice_runaway import EarlyRunawayDetector, expected_frame_count
 
     text = message["text"]
     rate = engine.sample_rate
     frame_budget = decode_frame_budget(text, rate)
     byte_budget = frame_budget * 2
-    expected_frames = round(rate * max(2.0, len(text) * DECODE_SECONDS_PER_CHARACTER))
-    early_guard = EarlyRunawayDetector(rate, expected_frames)
+    early_guard = EarlyRunawayDetector(rate, expected_frame_count(text, rate))
     native = (
         engine.stream_pcm(text, replace(settings, speed=1.0), stop)
         if engine_id == "qwen3-tts"
