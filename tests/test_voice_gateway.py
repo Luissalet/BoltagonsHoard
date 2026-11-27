@@ -3,7 +3,7 @@ import json
 import wave
 from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
 import pytest
@@ -364,6 +364,7 @@ def test_direct_family_voice_routes_keep_token_and_legacy_error_envelopes(open_g
     ("disconnect", "transcribe_file"), ("disconnect", "speech_transcribe"),
     ("receipt", "transcribe_file"), ("receipt", "speech_transcribe"),
     ("truncated", "transcribe_file"), ("truncated", "speech_transcribe"),
+    ("truncated_http_502", "transcribe_file"), ("truncated_http_502", "speech_transcribe"),
     ("truncated_utf8", "transcribe_file"), ("partial_id", "transcribe_file"),
     ("refused", "transcribe_file"),
 ])
@@ -382,10 +383,15 @@ def test_hub_reply_loss_after_forwarding_keeps_submission_uncertain(tmp_path, mo
         def __exit__(self, *_args):
             pass
 
+        def close(self):
+            pass
+
         def read(self):
             receipt = {"ok": True, "request_id": "hub-request", "result": {"job_id": JOB, "status": "queued"}}
+            if failure == "truncated_http_502":
+                receipt.update(ok=False, submission_unknown=True)
             body = json.dumps(receipt).encode()
-            if failure == "truncated":
+            if failure in {"truncated", "truncated_http_502"}:
                 body = body.split(b'"status": "queued"', 1)[0] + b'"status": "'
             elif failure == "truncated_utf8":
                 # Here result is complete and precedes the request ID.
@@ -409,7 +415,10 @@ def test_hub_reply_loss_after_forwarding_keeps_submission_uncertain(tmp_path, mo
             accepted.append(JOB)
             if failure == "disconnect":
                 raise RemoteDisconnected("Remote end closed connection without response")
-            return TruncatedReply()
+            reply = TruncatedReply()
+            if failure == "truncated_http_502":
+                raise HTTPError(request.full_url, 502, "Bad Gateway", {}, reply)
+            return reply
 
     monkeypatch.setattr(_hubclient, "_opener", lambda _: FakeOpener())
     app = main.create_app(59479, data_dir=tmp_path, hub_client=hub_client.HubClient(HUB))
@@ -428,7 +437,7 @@ def test_hub_reply_loss_after_forwarding_keeps_submission_uncertain(tmp_path, mo
     assert data["details"]["outcome_unknown"] is True
     assert data["details"]["provider"] == "funes" and data["details"]["tool"] == "transcribe_file"
     assert data["details"]["reconcile_action"] == "read_current_state_before_retry"
-    if failure in {"receipt", "truncated", "truncated_utf8"}:
+    if failure in {"receipt", "truncated", "truncated_utf8", "truncated_http_502"}:
         assert data["details"]["job_id"] == JOB and data["details"]["request_id"] == "hub-request"
     else:
         assert "job_id" not in data["details"]

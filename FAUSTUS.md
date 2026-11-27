@@ -26,6 +26,6 @@ The resident engine obtains a renewable lease on GPU 1, loads at startup, and co
 
 Text to speech uses `cyrano.voice/v0`. Call `voice_speak` with `text`, `lang`, `voice` and `speed`, then poll `voice_status` with the returned `job_id` or use `stream_url` for buffered playback. A completed job returns a local WAV path. Qwen3-TTS 0.6B is the default and warms up at startup. Set `CYRANO_TTS_ENGINE=voxcpm2` for the alternative or `off` to disable synthesis. A conversation uses the configured reference voice for every utterance. Speech preparation is mandatory before chunking and caching. Set `CYRANO_TTS_PREWARM=1` to warm up VoxCPM2 at startup. With a GPU engine configured and no injected Hub client, `voice_status` reports `no_hub` and `voice_speak` returns HTTP 503. The CPU test double generates tones or silence in-process. See the [voice contract](docs/VOICE.md).
 
-An error with `outcome_unknown` means submission might have reached the provider. Use the returned provider and any available job or request ID to check its state before resubmitting.
+An error with `outcome_unknown` means submission might have reached the provider. The client keeps complete IDs it can read from a truncated Hub reply, including after an HTTP error status. Use the returned provider and any available job or request ID to check its state before resubmitting.
 
 See the [dictation contract](docs/CONTRACT.md) for the result, exact field validation and HTTP integration.

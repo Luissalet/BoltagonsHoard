@@ -173,8 +173,11 @@ def _incomplete_receipt(partial: bytes) -> Any:
             index = skip_space(index + 1)
             if envelope and key == "result" and text[index:index + 1] == "{":
                 nested: dict = {}
-                receipt["result"] = nested
-                index = skip_space(read_object(index, nested))
+                try:
+                    index = skip_space(read_object(index, nested))
+                finally:
+                    if nested:
+                        receipt["result"] = nested
             else:
                 value, index = decoder.raw_decode(text, index)
                 index = skip_space(index)
@@ -215,12 +218,14 @@ def fetch_detailed(url: str, body: Optional[dict[str, Any]] = None, *, method: O
     except urllib.error.HTTPError as exc:
         try:
             raw = exc.read()
+        except IncompleteRead as interrupted:
+            return None, _incomplete_receipt(interrupted.partial), "response_lost"
         except Exception:  # noqa: BLE001
             raw = b""
         status = exc.code
     except Exception as exc:  # noqa: BLE001
         reason = getattr(exc, "reason", exc)
-        if isinstance(reason, (ConnectionRefusedError, gaierror)):
+        if isinstance(reason, (ConnectionRefusedError, gaierror)) or str(reason).lower() == "unreachable":
             return None, None, "unreachable"
         if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
             return None, None, "timeout"
