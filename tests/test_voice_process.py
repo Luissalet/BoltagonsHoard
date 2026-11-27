@@ -1,0 +1,243 @@
+import json
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic, sleep
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from cyrano_hoard.contract import VERSION as DICTATION_VERSION
+from cyrano_hoard.main import create_app
+from cyrano_hoard.hoard_link.proc import pid_alive
+from cyrano_hoard.voice import ResidentVoice
+from cyrano_hoard.voice_engine import VoiceSettings
+from cyrano_hoard.voice_process import ProcessVoiceEngine
+
+ORIGIN = "http://127.0.0.1:64891"
+ES = VoiceSettings("default", "es-ES", 1.0)
+
+FAKE = """
+import base64
+import json
+import os
+import sys
+import time
+from pathlib import Path
+sys.path.insert(0, REPO_ROOT)
+from cyrano_hoard.voice_job_object import join_voice_job
+join_voice_job(sys.argv[1], int(sys.argv[2]))
+if os.getenv("CYRANO_FIXTURE_START_FAIL"):
+    sys.exit(9)
+log = Path(os.environ["CYRANO_FIXTURE_LOG"])
+for raw in sys.stdin:
+    request = json.loads(raw)
+    op = request["op"]
+    with log.open("a", encoding="utf-8") as output:
+        output.write(json.dumps({"pid": os.getpid(), **request}) + "\\n")
+    if op == "close":
+        break
+    if op == "load":
+        assert os.environ.get("CUDA_VISIBLE_DEVICES") == "2"
+        assert request["admission"] == {"lease_id": "test-admission", "gpu": 2, "vram_mb": 1}
+        reply = {"ok": True, "pid": os.getpid(), "sample_rate": 8000}
+    else:
+        if request["text"] == "Crash.":
+            sys.exit(7)
+        if request["text"] == "Hang.":
+            time.sleep(60)
+        reply = {"ok": True, "pcm": base64.b64encode(bytes(1600)).decode("ascii")}
+    print(json.dumps({**reply, "memory": {"rss_bytes": 321, "cuda_reserved_bytes": 123}}), flush=True)
+"""
+
+
+@dataclass(frozen=True)
+class FakeConfig:
+    vram_mb: int = 1
+
+
+def eventually(predicate, seconds=25):
+    deadline = monotonic() + seconds
+    while not predicate():
+        if monotonic() >= deadline:
+            pytest.fail("The voice worker did not reach the expected state")
+        sleep(0.025)
+
+
+@pytest.fixture
+def voice_factory(tmp_path, monkeypatch):
+    log = tmp_path / "child-requests.jsonl"
+    script = tmp_path / "fake-worker.py"
+    script.write_text(f"REPO_ROOT = {str(Path(__file__).resolve().parents[1])!r}\n" + FAKE, encoding="utf-8")
+    monkeypatch.setenv("CYRANO_FIXTURE_LOG", str(log))
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")  # Only the fake child checks the mask.
+    grants, releases, instances = [], [], []
+
+    def reserve(**arguments):
+        grants.append(arguments)
+        held = SimpleNamespace(via="hub", gpu=2, state="granted", lease_id="test-admission",
+                               release=lambda: releases.append("test-admission"))
+        return SimpleNamespace(acquire=lambda: held)
+
+    def build(timeout=2.0, prewarm=False):
+        def factory():
+            engine = ProcessVoiceEngine(Path(sys.executable), engine_id="test-process", sample_rate=8000,
+                                       config=FakeConfig(), gpu=2, hub_client=SimpleNamespace(available=True, reserve=reserve),
+                                       load_timeout=30.0, call_timeout=timeout, worker=script)
+            instances.append(engine)
+            return engine
+        return ResidentVoice(tmp_path / "cache", factory=factory, engine_id="test-process", sample_rate=8_000,
+                             prewarm=prewarm, warmup="Confirma 1 €." if prewarm else None)
+
+    def requests():
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+    return SimpleNamespace(build=build, grants=grants, releases=releases, instances=instances, requests=requests)
+
+
+def test_pipe_keeps_one_resident_child_and_preserves_normalization_and_stream(voice_factory, tmp_path):
+    fixture = voice_factory
+    voice = fixture.build(prewarm=True)
+    app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
+    with TestClient(app, base_url=ORIGIN) as client:
+        eventually(lambda: voice.health()["state"] == "ready")
+        created = client.post("/api/voice/speak", json={"text": "Confirma 25 €.", "wait": True})
+        assert created.status_code == 200
+        job = created.json()
+        assert job["version"] == "cyrano.voice/v0"
+        rows = [json.loads(line) for line in client.get(job["stream_url"]).text.splitlines()]
+        assert [event["type"] for event in rows] == ["start", "audio", "end"]
+        assert rows[-1]["state"] == "succeeded"
+        repeated = client.post("/api/voice/speak", json={"text": "Confirma 25 €.", "wait": True}).json()
+        assert repeated["cached"] is True
+        records = fixture.requests()
+        assert [row["op"] for row in records] == ["load", "synthesize", "synthesize"]
+        assert [row["text"] for row in records[1:]] == ["Confirma un euro.", "Confirma veinticinco euros."]
+        assert len({row["pid"] for row in records}) == 1 and records[0]["pid"] != os.getpid()
+        assert client.get("/api/voice/status").json()["child"]["memory"]["cuda_reserved_bytes"] == 123
+    assert fixture.instances[0].process_status()["exit_code"] == 0
+    assert len(fixture.grants) == len(fixture.releases) == 1
+
+
+@pytest.mark.parametrize(("text", "cause"), [("Crash.", "worker_exited"), ("Hang.", "worker_timeout")])
+def test_child_failure_is_voice_only_and_next_job_restarts(voice_factory, tmp_path, text, cause):
+    fixture = voice_factory
+    voice = fixture.build(timeout=0.35 if text == "Hang." else 2.0)
+    app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
+    with TestClient(app, base_url=ORIGIN) as client:
+        failed = client.post("/api/voice/speak", json={"text": text, "wait": True})
+        assert failed.status_code == 503
+        assert failed.json()["detail"]["code"] == "voice_worker_unavailable"
+        assert failed.json()["detail"]["details"]["cause"]["code"] == cause
+        child = voice.health()["child"]
+        assert child["pid"] is None
+        assert child["exit_code"] is not None and child["exit_code"] != 0
+        if text == "Crash.":
+            assert child["exit_code"] == 7
+        dictation = client.post("/api/dictation/understand", json={"version": DICTATION_VERSION, "text": "Hola."})
+        assert dictation.status_code == 200
+        recovered = client.post("/api/voice/speak", json={"text": "Otra frase.", "wait": True})
+        assert recovered.status_code == 200
+        assert voice.health()["child"]["pid"] != child["last_pid"]
+    assert len(fixture.grants) == len(fixture.releases) == 2
+
+
+def test_worker_start_failure_keeps_service_and_allows_retry(voice_factory, monkeypatch, tmp_path):
+    fixture = voice_factory
+    monkeypatch.setenv("CYRANO_FIXTURE_START_FAIL", "1")
+    voice = fixture.build()
+    app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
+    with TestClient(app, base_url=ORIGIN) as client:
+        reply = client.post("/api/voice/speak", json={"text": "Primera.", "wait": True})
+        assert reply.status_code == 503 and reply.json()["detail"]["code"] == "voice_worker_unavailable"
+        assert voice.health()["child"]["exit_code"] == 9
+        assert client.post("/api/dictation/understand", json={
+            "version": DICTATION_VERSION, "text": "Dictado.",
+        }).status_code == 200
+        monkeypatch.delenv("CYRANO_FIXTURE_START_FAIL")
+        assert client.post("/api/voice/speak", json={"text": "Segunda.", "wait": True}).status_code == 200
+    assert len(fixture.grants) == len(fixture.releases) == 2
+
+
+def test_active_cancellation_and_power_release_only_voice(voice_factory, tmp_path):
+    fixture = voice_factory
+    voice = fixture.build()
+    app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
+    with TestClient(app, base_url=ORIGIN) as client:
+        active = voice.submit("Hang.", ES)
+        eventually(lambda: any(row.get("text") == "Hang." for row in fixture.requests()))
+        old_pid = voice.health()["child"]["pid"]
+        assert voice.cancel(active.id)["state"] in ("running", "cancelled")
+        assert voice.view(active, wait_s=8)["state"] == "cancelled"
+        assert fixture.instances[0].process_status()["pid"] is None
+        recovery = voice.submit("Nueva voz.", ES)
+        assert voice.view(recovery, wait_s=8)["state"] == "succeeded"
+        assert voice.health()["child"]["pid"] != old_pid
+        release = client.post("/api/voice/power", json={"paused": True})
+        assert release.status_code == 200
+        assert release.json()["state"] == "paused"
+        assert release.json()["child"]["pid"] is None
+        assert release.json()["child"]["memory"] is None
+        assert release.json()["undo"] == {"paused": False}
+        assert client.post("/api/voice/speak", json={"text": "En pausa."}).json()["detail"]["code"] == "voice_paused"
+        assert client.post("/api/dictation/understand", json={
+            "version": DICTATION_VERSION, "text": "Sigue disponible.",
+        }).status_code == 200
+        resume = client.post("/api/voice/power", json=release.json()["undo"])
+        assert resume.status_code == 200 and resume.json()["state"] == "cold"
+        assert client.post("/api/voice/speak", json={"text": "Tras reanudar.", "wait": True}).status_code == 200
+    assert len(fixture.instances) == len(fixture.grants) == len(fixture.releases) == 3
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object ownership")
+def test_closing_last_owner_handle_terminates_worker_and_releases_lease(voice_factory):
+    fixture = voice_factory
+    resident = fixture.build(prewarm=True)
+    try:
+        resident.start()
+        eventually(lambda: resident.health()["state"] == "ready")
+        engine = fixture.instances[0]
+        pid = engine.process_status()["pid"]
+        # Simulate Windows closing the last owner handle without a shutdown RPC.
+        engine._job.close()
+        eventually(lambda: engine.process_status()["state"] == "stopped" and bool(fixture.releases))
+        assert resident.health()["state"] == "error"
+        assert isinstance(engine.process_status()["exit_code"], int)
+        assert not pid_alive(pid)
+        assert all(row["op"] != "close" for row in fixture.requests())
+    finally:
+        resident.close()
+    assert len(fixture.grants) == len(fixture.releases) == 1
+
+
+def test_power_release_cancels_active_and_pending_work(voice_factory):
+    resident = voice_factory.build(timeout=10)
+    try:
+        active = resident.submit("Hang.", ES)
+        eventually(lambda: any(row.get("text") == "Hang." for row in voice_factory.requests()))
+        pending = resident.submit("Pendiente.", ES)
+        state = resident.power(paused=True)
+        assert state["state"] == "paused" and state["child"]["state"] == "stopped"
+        assert resident.view(active)["state"] == "cancelled"
+        assert resident.view(pending)["state"] == "cancelled"
+        assert not any(row.get("text") == "Pendiente." for row in voice_factory.requests())
+        assert len(voice_factory.releases) == 1
+    finally:
+        resident.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process flags")
+def test_worker_helper_launch_flags_keep_windows_hooks_hidden(monkeypatch):
+    import _winapi
+    import subprocess
+
+    from cyrano_hoard.voice_worker import hide_windows_helpers
+
+    calls = []
+    monkeypatch.setattr(_winapi, "CreateProcess", lambda *args: calls.append(args))
+    hide_windows_helpers()
+    _winapi.CreateProcess(None, "helper", None, None, False,
+                          subprocess.CREATE_NEW_CONSOLE | subprocess.DETACHED_PROCESS, None, None, None)
+    assert calls[0][5] == subprocess.CREATE_NO_WINDOW
