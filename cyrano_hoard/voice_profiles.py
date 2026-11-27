@@ -32,13 +32,14 @@ from .rules.quantities import AMOUNT, CURRENCY_UNIT, cents_value, fold
 from .rules.speech import prepare_for_synthesis
 from .transcription import SpeechTranscription, _decode_upload
 from .voice_engine import VoiceReference
-from .voice_samples import InvalidSelection, reduce_background, select_samples
+from .voice_samples import InvalidSelection, fade_intervals, reduce_background, select_samples
 
 PROFILE_VERSION = "cyrano.voice-profile/v1"
 GUIDED_SCRIPT_VERSION = "cyrano.voice-reading/v1"
 PROFILE_ENGINE = "qwen3-tts"
 REFERENCE_RATE = 24_000
 MAX_CLIP_SECONDS = 25
+CLIPPING_LIMIT = 0.001
 MAX_REFERENCE_SECONDS = 60
 PROFILE_PREFIX = "profile:"
 ProfileId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -203,7 +204,7 @@ def _read_reference(clip: ReferenceClip) -> PreparedReference:
     channel = options.channel if options is not None else None
     keep = [(span.start_ms, span.end_ms) for span in options.keep] if options is not None else []
     try:
-        selected = select_samples(samples, rate, channels, channel, keep)
+        selected, interval_ends = select_samples(samples, rate, channels, channel, keep)
     except InvalidSelection as exc:
         if str(exc) == "channel":
             raise ProfileError("profile_channel_required",
@@ -217,15 +218,20 @@ def _read_reference(clip: ReferenceClip) -> PreparedReference:
     if options is None:
         return PreparedReference(selected, rate, quality)
     cleaned, applied = selected, False
-    if options.denoise and quality["clipped_fraction"] < 0.001 and quality["active_s"] >= 0.55:
-        cleaned, applied = reduce_background(selected, rate)
-    result_quality = _quality(cleaned, rate) if applied else quality
+    result_quality = quality
+    if quality["clipped_fraction"] < CLIPPING_LIMIT:
+        fade_intervals(selected, rate, interval_ends)
+        if options.denoise and quality["active_s"] >= 0.55:
+            cleaned, applied = reduce_background(selected, rate)
+        if interval_ends or applied:
+            result_quality = _quality(cleaned, rate)
     cleanup = {
         "source_duration_s": round(frames / rate, 3), "source_channels": channels,
         "channel": channel, "kept_frames": len(selected), "excluded_frames": frames - len(selected),
         "denoise_requested": options.denoise, "denoise_applied": applied, "before": quality,
     }
     return PreparedReference(cleaned, rate, result_quality, cleanup)
+
 
 def _resample(samples: array, rate: int) -> array:
     if rate == REFERENCE_RATE:
@@ -274,7 +280,7 @@ def validate_take(
     quality = prepared.quality
     report = prepared.report()
     checks = [
-        (quality["clipped_fraction"] >= 0.001, "profile_clipping",
+        (quality["clipped_fraction"] >= CLIPPING_LIMIT, "profile_clipping",
          "The take clips. Lower the level and try again.", "La toma satura. Baja el nivel y vuelve a intentarlo."),
         (quality["active_s"] < 0.55 or quality["level_dbfs"] < -40, "profile_silence",
          "Speech is too quiet or absent.", "No se detecta voz o el nivel es demasiado bajo."),

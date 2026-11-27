@@ -6,7 +6,7 @@ from array import array
 
 import pytest
 
-from cyrano_hoard.voice_samples import InvalidSelection, reduce_background, select_samples
+from cyrano_hoard.voice_samples import InvalidSelection, fade_intervals, reduce_background, select_samples
 
 
 def rms(values):
@@ -17,7 +17,7 @@ def test_refuses_implicit_stereo_downmix_and_extracts_only_selected_channel():
     audio = array("h", [101, -202, 105, -206, 107, -208])
     with pytest.raises(InvalidSelection, match="channel"):
         select_samples(audio, 24_000, 2, None, [])
-    assert select_samples(audio, 24_000, 2, 2, []) == array("h", [-202, -206, -208])
+    assert select_samples(audio, 24_000, 2, 2, []) == (array("h", [-202, -206, -208]), [])
     with pytest.raises(InvalidSelection, match="channel"):
         select_samples(audio, 24_000, 1, 2, [])
 
@@ -27,7 +27,10 @@ def test_retains_only_solo_intervals_and_never_widens_fractional_edges():
     samples = array("h", [2000]) * rate
     first, last = (101 * rate + 999) // 1000, 226 * rate // 1000
     samples[first:last] = array("h", [1000]) * (last - first)
-    output = select_samples(samples, rate, 1, None, [(101, 226)])
+    output, ends = select_samples(samples, rate, 1, None, [(101, 226)])
+    assert output == array("h", [1000]) * (last - first)
+    assert ends == [last - first]
+    fade_intervals(output, rate, ends)
     assert len(output) == last - first
     assert max(output) == 1000
     assert output[0] == output[-1] == 0

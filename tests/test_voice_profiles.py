@@ -441,6 +441,7 @@ def test_prepared_audio_is_checked_and_is_the_only_reference_written(tmp_path, s
                                                         {"start_ms": 2000, "end_ms": 3000}]})
         excluded = rate
     else:
+        other[:80] = array("h", [32767]) * 80
         material = array("h", (sample for n, value in enumerate(target) for sample in (other[n % rate], value)))
         clip_body = pcm_clip(material, channels=2, cleanup={"channel": 2})
         excluded = 0
@@ -530,3 +531,54 @@ def test_selected_track_must_match_supplied_transcript_even_in_regular_profile_c
         assert response.json()["detail"]["code"] == "profile_transcript_mismatch"
         assert response.json()["detail"]["details"]["clip"] == 1
     assert stt.calls == 1 and not (tmp_path / "voice-profiles").exists()
+
+
+@pytest.mark.parametrize("action", ["check", "create"])
+@pytest.mark.parametrize("edge", ["start", "end"])
+def test_clipping_at_selected_edge_is_rejected_unless_discarded(tmp_path, action, edge):
+    samples = audio_samples(base64.b64decode(clip()["audio"]["data_base64"]))
+    damaged = slice(0, 80) if edge == "start" else slice(-80, None)
+    samples[damaged] = array("h", [32767]) * 80
+    raw = pcm_clip(samples)
+    full = {"start_ms": 0, "end_ms": 2000}
+    trimmed = {"start_ms": 10, "end_ms": 2000} if edge == "start" else {"start_ms": 0, "end_ms": 1990}
+    stt = TranscriptionDouble()
+    app, _, _ = make_app(tmp_path, stt=stt)
+    with TestClient(app, base_url=ORIGIN) as client:
+        def send(take):
+            if action == "create":
+                return client.post(API + "/create", json=make_payload(clips=[take]))
+            return client.post(API + "/takes/check", json={"clip": take, "preview": True})
+
+        for take in (raw, {**raw, "cleanup": {"keep": [full], "denoise": True}}):
+            rejected = send(take)
+            assert rejected.status_code == 422, rejected.text[:300]
+            detail = rejected.json()["detail"]
+            assert detail["code"] == "profile_clipping"
+            metrics = detail["details"]
+            assert metrics["quality"]["clipped_fraction"] == pytest.approx(80 / 48_000, abs=0.000001)
+            assert "preview_audio" not in metrics
+            if "cleanup" in metrics:
+                assert metrics["cleanup"]["excluded_frames"] == 0
+                assert not metrics["cleanup"]["denoise_applied"]
+            if action == "create":
+                assert metrics["clip"] == 1
+        assert stt.calls == 0 and not (tmp_path / "voice-profiles").exists()
+
+        accepted = send({**raw, "cleanup": {"keep": [trimmed], "denoise": True}})
+        assert accepted.status_code == (201 if action == "create" else 200), accepted.text[:300]
+        record = accepted.json()
+        if action == "create":
+            report = record["profile"]["takes"][0]
+            folder = tmp_path / "voice-profiles" / record["profile"]["profile_id"]
+            audio = (folder / "reference.wav").read_bytes()
+            assert delete(client, record).status_code == 200
+            assert not folder.exists()
+        else:
+            report = record
+            audio = base64.b64decode(record["preview_audio"]["data_base64"])
+        assert report["quality"]["clipped_fraction"] == report["cleanup"]["before"]["clipped_fraction"] == 0
+        assert report["cleanup"]["excluded_frames"] == 240
+        assert len(audio_samples(audio)) == 47_760
+        assert max(map(abs, audio_samples(audio))) < 32760
+        assert stt.calls == 1 and stt.last_audio == audio

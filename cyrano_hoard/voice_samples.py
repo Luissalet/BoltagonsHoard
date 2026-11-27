@@ -11,29 +11,37 @@ class InvalidSelection(ValueError):
 
 def select_samples(
     samples: array, rate: int, channels: int, channel: int | None, keep_ms: list[tuple[int, int]],
-) -> array:
-    """Return one explicit channel and ranges lying strictly inside the supplied intervals."""
+) -> tuple[array, list[int]]:
+    """Select unprocessed samples and return the end offset of each retained interval."""
     if (channels > 1 and channel is None) or (channel is not None and not 1 <= channel <= channels):
         raise InvalidSelection("channel")
     samples = samples[(channel or 1) - 1::channels] if channels > 1 else samples
     if not keep_ms:
-        return samples
+        return samples, []
 
     selected = array("h")
+    ends = []
     previous_end = -1
     for start, end in keep_ms:
         first, last = (start * rate + 999) // 1000, end * rate // 1000
         if not previous_end <= start < end or not 0 <= first < last <= len(samples):
             raise InvalidSelection("intervals")
-        chunk = samples[first:last]
-        fade = min(rate // 200, len(chunk) // 2)
+        selected.extend(samples[first:last])
+        ends.append(len(selected))
+        previous_end = end
+    return selected, ends
+
+
+def fade_intervals(samples: array, rate: int, ends: list[int]) -> None:
+    """Smooth each cut after the retained samples have been inspected."""
+    start = 0
+    for end in ends:
+        fade = min(rate // 200, (end - start) // 2)
         for offset in range(fade):
             weight = offset / fade
-            chunk[offset] = round(chunk[offset] * weight)
-            chunk[-offset - 1] = round(chunk[-offset - 1] * weight)
-        selected.extend(chunk)
-        previous_end = end
-    return selected
+            samples[start + offset] = round(samples[start + offset] * weight)
+            samples[end - 1 - offset] = round(samples[end - 1 - offset] * weight)
+        start = end
 
 
 def reduce_background(samples: array, rate: int) -> tuple[array, bool]:
