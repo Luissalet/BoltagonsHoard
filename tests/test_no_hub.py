@@ -210,3 +210,29 @@ def test_only_cli_wires_the_resolved_hub_and_its_common_fallback(tmp_path, monke
 
     assert cli.main() == 0
     assert calls == ["resolve", "reserve", "reserve", "transcribe", "cancel"]
+
+
+@pytest.mark.parametrize("setting,priority", [(None, 0x8000), ("normal", 0x0020), ("inherit", None), ("wrong", None)])
+def test_windows_cpu_priority_is_configurable_on_server_start(monkeypatch, setting, priority):
+    from types import SimpleNamespace
+    import uvicorn
+
+    events = []
+    if setting is None:
+        monkeypatch.delenv("CYRANO_CPU_PRIORITY", raising=False)
+    else:
+        monkeypatch.setenv("CYRANO_CPU_PRIORITY", setting)
+
+    class Server:
+        def __init__(self, _config):
+            pass
+
+        def run(self):
+            events.append("served")
+
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(cli, "_windows_set_priority", events.append)
+    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr(uvicorn, "Config", lambda *_args, **_kwargs: None)
+    cli._serve(object(), host="127.0.0.1", port=PORT)
+    assert events == ([priority] if priority is not None else []) + ["served"]

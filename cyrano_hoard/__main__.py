@@ -1,13 +1,51 @@
 """Run the local voice service on loopback."""
 
+import logging
+import os
+import sys
+
 from . import DEFAULT_PORT, SERVICE, display_name
 from .hoard_link._hubclient import hub_url
 from .hoard_link.service import run_main
 from .hub_client import HubClient
 
 
+log = logging.getLogger(__name__)
+_WINDOWS_PRIORITIES = {"normal": 0x0020, "above-normal": 0x8000}
+
+
+def _windows_set_priority(priority: int) -> None:
+    from ctypes import WinDLL, WinError
+    from ctypes.wintypes import BOOL, DWORD, HANDLE
+
+    kernel32 = WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = HANDLE
+    kernel32.SetPriorityClass.argtypes = (HANDLE, DWORD)
+    kernel32.SetPriorityClass.restype = BOOL
+    if not kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), priority):
+        raise WinError()
+
+
+def _configure_cpu_priority() -> None:
+    if sys.platform != "win32":
+        return
+    setting = os.getenv("CYRANO_CPU_PRIORITY", "above-normal").strip().lower()
+    if setting == "inherit":
+        return
+    priority = _WINDOWS_PRIORITIES.get(setting)
+    if priority is None:
+        log.warning("Ignoring unknown CYRANO_CPU_PRIORITY value; keeping the inherited priority")
+        return
+    try:
+        _windows_set_priority(priority)
+    except OSError:
+        log.warning("Could not set Boltagon CPU priority to %s", setting, exc_info=True)
+
+
 def _serve(app, *, host: str, port: int) -> None:
     import uvicorn
+
+    _configure_cpu_priority()
 
     class LocalServer(uvicorn.Server):
         def handle_exit(self, sig, frame):
