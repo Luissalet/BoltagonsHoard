@@ -8,12 +8,14 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import hub_client
+from cyrano_hoard import hub_client, qwen_voice
 from cyrano_hoard.hub_client import HubClient
 from cyrano_hoard.main import create_app
 from cyrano_hoard.qwen_voice import QwenConfig, QwenVoiceEngine, WARM_TEXT, cuda_ordinal
 from cyrano_hoard.voice import ResidentVoice
 from cyrano_hoard.voice_engine import VoiceReference, VoiceSettings
+
+GPU_UUID = "GPU-00112233-4455-6677-8899-aabbccddeeff"
 
 
 @pytest.fixture
@@ -38,6 +40,7 @@ def profile(tmp_path, monkeypatch):
         monkeypatch.setenv("CYRANO_TTS_" + name, value)
     monkeypatch.delenv("CYRANO_TTS_ENGINE", raising=False)
     monkeypatch.delenv("CYRANO_TTS_PREWARM", raising=False)
+    monkeypatch.delenv("CYRANO_TTS_CUDA_DEVICE_UUID", raising=False)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
     return QwenConfig.from_env()
 
@@ -71,6 +74,42 @@ def test_selection_and_voice_cache_are_shared_but_outputs_have_engine_namespaces
 @pytest.mark.parametrize(("gpu", "mask", "ordinal"), [(2, "2", 0), (1, "0,1", 1), (1, "1", 0), (2, None, 2)])
 def test_configured_gpu_is_mapped_to_cuda_ordinal(gpu, mask, ordinal):
     assert cuda_ordinal(gpu, mask) == ordinal
+
+
+@pytest.mark.parametrize("expected", [None, "aabbccdd-1122-3344-5566-778899aabbcc"])
+def test_uuid_mask_requires_matching_expected_gpu(expected, monkeypatch):
+    if expected is None:
+        monkeypatch.delenv("CYRANO_TTS_EXPECTED_GPU_UUID", raising=False)
+    else:
+        monkeypatch.setenv("CYRANO_TTS_EXPECTED_GPU_UUID", expected)
+    with pytest.raises(RuntimeError, match="matching expected GPU UUID"):
+        cuda_ordinal(2, GPU_UUID)
+
+
+def test_voice_only_uuid_uses_the_matching_hub_slot_and_local_ordinal_zero(profile, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.setenv("CYRANO_TTS_CUDA_DEVICE_UUID", GPU_UUID)
+    monkeypatch.setenv("CYRANO_TTS_EXPECTED_GPU_UUID", GPU_UUID[4:])
+    calls = []
+
+    def probe(args, **options):
+        calls.append(args)
+        return SimpleNamespace(stdout=f"0, {GPU_UUID}\n", stderr="")
+
+    monkeypatch.setattr(qwen_voice, "run_hidden", probe)
+    config = QwenConfig.from_env()
+    assert config.gpu == 0
+    assert calls[0][1:3] == [f"--id={GPU_UUID}", "--query-gpu=index,uuid"]
+    assert cuda_ordinal(config.gpu, qwen_voice.qwen_cuda_mask()) == 0
+
+
+@pytest.mark.parametrize("rows", ["", "1, GPU-mismatch", f"0, {GPU_UUID}\n1, {GPU_UUID}"])
+def test_uuid_lease_probe_refuses_missing_mismatched_or_multiple_devices(profile, rows, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", GPU_UUID)
+    monkeypatch.setenv("CYRANO_TTS_EXPECTED_GPU_UUID", GPU_UUID)
+    monkeypatch.setattr(qwen_voice, "run_hidden", lambda *args, **kwargs: SimpleNamespace(stdout=rows, stderr=""))
+    with pytest.raises(RuntimeError, match="Hub lease index"):
+        QwenConfig.from_env()
 
 
 @pytest.mark.parametrize("mask", ["0", "1", "2,2", "", "GPU-uuid"])

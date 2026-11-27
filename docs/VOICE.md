@@ -37,10 +37,15 @@ Provision the local Base snapshot, its speech tokenizer and a compatible `faster
 | `CYRANO_TTS_QWEN_MODEL_DIR` | required | Absolute path to the local 0.6B Base snapshot with its speech tokenizer |
 | `CYRANO_TTS_QWEN_REFERENCE_WAV` | required | WAV of the configured voice |
 | `CYRANO_TTS_QWEN_REFERENCE_TEXT` | required | Exact transcript of the reference WAV |
-| `CYRANO_TTS_QWEN_GPU` | `2` | Physical GPU index, 1 or 2 |
+| `CYRANO_TTS_QWEN_GPU` | `2` | Physical GPU index, 1 or 2, when using a numeric CUDA mask |
+| `CYRANO_TTS_CUDA_DEVICE_UUID` | unset | Full `GPU-…` UUID mask for the Qwen child, independent of the service's CUDA mask |
 | `CYRANO_TTS_QWEN_VRAM_MB` | `4096` | GPU reservation in MiB |
 
 The service reserves the configured GPU before creating the voice child. To share GPU 1 with recognition, set `CYRANO_TTS_QWEN_GPU=1` and preserve CUDA ordinal 1 in the service for the recognizer, for example with the native `0,1` mapping. The voice child gets its own singleton mask for GPU 1 and uses ordinal 0. The combined admission budget is 10,240 MiB, with 4,096 MiB for Qwen and 6,144 MiB for Whisper large-v3-turbo. The adapter emits PCM at 24 kHz and maps the contract's Spanish and English locales to the corresponding model languages. It serves the configured reference under `default`. The weights are Apache-2.0 and the Faster runtime is MIT. [Model snapshot](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) · [Runtime](https://github.com/andimarafioti/faster-qwen3-tts)
+
+For UUID-based selection, set a single full NVIDIA GPU UUID in `CYRANO_TTS_CUDA_DEVICE_UUID` or, for a voice-only service, in `CUDA_VISIBLE_DEVICES`. Set `CYRANO_TTS_EXPECTED_GPU_UUID` to the same UUID, with or without the `GPU-` prefix. The owner looks up the selected UUID for the Hub's integer lease API. The child receives the UUID mask, verifies the device identity and loads on CUDA ordinal 0. The voice-specific setting preserves the service's CUDA mapping for transcription.
+
+Para elegir por UUID, configura un UUID completo de NVIDIA en `CYRANO_TTS_CUDA_DEVICE_UUID` o, si el servicio solo sintetiza voz, en `CUDA_VISIBLE_DEVICES`. Indica el mismo UUID en `CYRANO_TTS_EXPECTED_GPU_UUID`, con o sin el prefijo `GPU-`. El supervisor consulta ese UUID para solicitar la reserva al Hub. El hijo recibe la máscara por UUID, verifica la identidad del dispositivo y carga en el ordinal 0 de CUDA. La variable específica de voz conserva la asignación de CUDA del servicio para la transcripción.
 
 ## Configure VoxCPM2
 
@@ -83,6 +88,14 @@ Choose **Release voice VRAM** in Probar to pause just voice while playing. It ca
 The worker splits text at sentence and clause boundaries and at word boundaries when a clause is long. RTF is synthesis time divided by produced audio duration. Above 1, health reports degraded performance and the worker uses shorter clauses. It still forwards each available block. The job estimates the gaps a player would see if it played as soon as the first PCM was available. A buffered player can avoid those gaps.
 
 At normal speed, Qwen sends native PCM through the pipe as it is produced, in packets of up to 160 ms. Other playback speeds retain whole-clause resampling to keep adjacent blocks aligned. The service opens the stream with the first available packet and forwards later packets without a playback threshold. The complete WAV becomes available after successful synthesis.
+
+The child counts native audio per synthesized clause before applying playback speed. The budget is 0.085 seconds per prepared character plus 2 seconds, with a floor of 6 seconds and a ceiling of 45 seconds. Authored pauses are inserted separately. When a clause exceeds the budget, the live stream ends immediately after its bounded prefix with `state: "succeeded"`, `truncated: true` and `reason: "duration_guard"`. The status URL can still report work in progress while the same child retries once and prepares the full WAV.
+
+El hijo cuenta el audio nativo de cada fragmento antes de aplicar la velocidad de reproducción. El límite es de 0,085 segundos por carácter preparado más 2 segundos, con un mínimo de 6 segundos y un máximo de 45. Las pausas explícitas se insertan por separado. Si un fragmento supera el límite, el directo termina tras el prefijo acotado con `state: "succeeded"`, `truncated: true` y `reason: "duration_guard"`. La URL de estado puede seguir mostrando el trabajo en curso mientras el mismo hijo reintenta una vez y prepara el WAV completo.
+
+The retry supplies the clause for `wait: true` and the WAV, including any remaining clauses and pauses. A retry that also exceeds the budget is clipped and the final WAV status carries the truncation marker. The guarded job WAV stays in temporary storage. A completed retry clause can enter the reusable phrase cache if it uses at most 80% of its native budget. The final job status includes `duration_guard` with the retry count, truncation flags and WAV duration. The usual `duration_s` still measures the stream.
+
+El reintento aporta el fragmento para `wait: true` y para el WAV, con las frases y pausas restantes. Si también supera el límite, se recorta y el estado final del WAV lleva la marca. El WAV del trabajo afectado queda en almacenamiento temporal. Un fragmento reintentado y completo puede entrar en la caché reutilizable si ocupa como máximo el 80 % de su presupuesto nativo. El estado final del trabajo incluye `duration_guard` con el número de reintentos, las marcas de recorte y la duración del WAV. El campo habitual `duration_s` sigue midiendo el flujo.
 
 The stream emits one JSON object per line in this order.
 

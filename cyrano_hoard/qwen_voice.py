@@ -6,17 +6,22 @@ import gc
 import hashlib
 import json
 import os
+import re
+import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
+from .hoard_link._process import run_hidden
+from .hoard_link.gpu import _nvidia_smi
 from .hub_client import NO_HUB, HubClient
 from .voice_engine import (VoiceHubUnavailable, VoiceSettings, VoiceStopped, check_voice_gpu_uuid, pcm16le,
                            reserve_voice_gpu, resample_pcm16)
 
 WARM_TEXT = "Vale, lo apunto."
 CHUNK_SIZE = 4
+GPU_UUID_MASK = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE | re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -34,10 +39,17 @@ class QwenConfig:
         text = os.getenv("CYRANO_TTS_QWEN_REFERENCE_TEXT", "").strip()
         if not (model and wav and text):
             raise ValueError("Qwen3-TTS needs a local model directory, a reference WAV and its transcript")
-        gpu = int(os.getenv("CYRANO_TTS_QWEN_GPU", "2"))
         vram_mb = int(os.getenv("CYRANO_TTS_QWEN_VRAM_MB", "4096"))
-        if gpu not in (1, 2) or vram_mb <= 0:
-            raise ValueError("Qwen3-TTS requires GPU 1 or 2 and a positive VRAM budget")
+        if vram_mb <= 0:
+            raise ValueError("Qwen3-TTS requires a positive VRAM budget")
+        visible = qwen_cuda_mask()
+        if visible and GPU_UUID_MASK.fullmatch(visible):
+            cuda_ordinal(0, visible)
+            gpu = gpu_admission_index(visible)
+        else:
+            gpu = int(os.getenv("CYRANO_TTS_QWEN_GPU", "2"))
+            if gpu not in (1, 2):
+                raise ValueError("Qwen3-TTS requires GPU 1 or 2")
         return cls(Path(model).resolve(), Path(wav).resolve(), text, gpu, vram_mb)
 
     def cache_revision(self) -> str:
@@ -49,7 +61,36 @@ class QwenConfig:
         return "1-" + hashlib.sha256(json.dumps(key, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def qwen_cuda_mask() -> str | None:
+    voice_uuid = os.getenv("CYRANO_TTS_CUDA_DEVICE_UUID")
+    if voice_uuid is None:
+        return os.getenv("CUDA_VISIBLE_DEVICES")
+    if not GPU_UUID_MASK.fullmatch(voice_uuid):
+        raise ValueError("CYRANO_TTS_CUDA_DEVICE_UUID must be a single full GPU UUID")
+    return voice_uuid
+
+
+def gpu_admission_index(visible: str) -> int:
+    """Resolve the UUID for the Hub's integer lease API, not for CUDA device selection."""
+    try:
+        query = run_hidden(
+            [_nvidia_smi(), f"--id={visible}", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, encoding="utf-8", timeout=10, check=True,
+        )
+        index, actual = (field.strip() for field in query.stdout.strip().split(","))
+        if query.stderr.strip() or not index.isascii() or not index.isdecimal() or actual.lower() != visible.lower():
+            raise ValueError("Unexpected GPU identity")
+        return int(index)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise RuntimeError("Qwen3-TTS could not resolve the Hub lease index for the selected GPU UUID") from exc
+
+
 def cuda_ordinal(gpu: int, visible: str | None) -> int:
+    if visible and GPU_UUID_MASK.fullmatch(visible):
+        expected = os.getenv("CYRANO_TTS_EXPECTED_GPU_UUID", "")
+        if visible[4:].lower() != expected.lower().removeprefix("gpu-"):
+            raise RuntimeError("Qwen3-TTS CUDA_VISIBLE_DEVICES UUID requires a matching expected GPU UUID")
+        return 0
     if gpu not in (1, 2):
         raise ValueError("Qwen3-TTS requires GPU 1 or 2")
     if visible is None:
@@ -57,7 +98,7 @@ def cuda_ordinal(gpu: int, visible: str | None) -> int:
     devices = visible.split(",")
     if (not all(device.isascii() and device.isdecimal() for device in devices)
             or len(devices) != len(set(devices))):
-        raise RuntimeError("Qwen3-TTS requires a numeric CUDA_VISIBLE_DEVICES mapping")
+        raise RuntimeError("Qwen3-TTS requires a numeric CUDA_VISIBLE_DEVICES mapping or a single full GPU UUID")
     if str(gpu) not in devices:
         raise RuntimeError(f"Qwen3-TTS GPU {gpu} is outside CUDA_VISIBLE_DEVICES")
     return devices.index(str(gpu))
@@ -79,7 +120,7 @@ class QwenVoiceEngine:
             raise VoiceStopped()
         if not self._hub_client.available:
             raise VoiceHubUnavailable("No Hub client configured for voice synthesis")
-        visible = os.getenv("CUDA_VISIBLE_DEVICES")
+        visible = qwen_cuda_mask()
         device = cuda_ordinal(self.config.gpu, visible)
         self._held = reserve_voice_gpu(self.config.vram_mb, gpu=self.config.gpu, hub_client=self._hub_client)
         self._load_device(stop, visible, device)
