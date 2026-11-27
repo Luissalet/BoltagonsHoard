@@ -100,10 +100,19 @@ class SessionStore:
         with self._lock:
             return self._view(session_id, self._get(session_id))
 
-    def begin_turn(self, session_id: str, revision: int | None) -> tuple[DictationOptions, int]:
+    def begin_turn(
+        self, session_id: str, revision: int | None, context: dict[str, Any],
+    ) -> tuple[DictationOptions, int]:
         with self._lock:
             session = self._get(session_id, revision, active=True)
-            return session.options, session.revision
+            options = session.options
+            hints = {**options.context, **context}
+            draft = hints.get("draft")
+            if session.result is not None and options.field_schema and (draft is None or isinstance(draft, dict)):
+                current = {name: entry.value for name, entry in session.result.fields.items()}
+                if current:
+                    hints["draft"] = {**(draft or {}), **current}
+            return options.model_copy(update={"context": hints}), session.revision
 
     def _save(self, session_id: str, session: Session, result: DictationResult | None, state: State) -> SessionView:
         session.previous = session.state, session.result
@@ -120,13 +129,18 @@ class SessionStore:
             assert session.result is not None
             previous = session.result.fields
             proposed = {name: entry for name, entry in result.fields.items()
-                        if name not in previous or previous[name].quote is not None}
+                        if (name not in previous or previous[name].quote is not None
+                            or name in result._retracted_fields)}
             candidates = {entry.field: entry for entry in session.result.ambiguous}
             for name in proposed:
                 candidates.pop(name, None)
             candidates.update({entry.field: entry for entry in result.ambiguous
-                               if entry.field not in previous or previous[entry.field].quote is not None})
-            result = result.model_copy(update={"ambiguous": list(candidates.values())})
+                               if (entry.field not in previous or previous[entry.field].quote is not None
+                                   or entry.field in result._retracted_fields)})
+            warnings = result.warnings
+            if "confirmation_required" in session.result.warnings and "confirmation_required" not in warnings:
+                warnings = [*warnings, "confirmation_required"]
+            result = result.model_copy(update={"ambiguous": list(candidates.values()), "warnings": warnings})
             retained = {name: entry for name, entry in previous.items() if name not in candidates}
             result = _with_fields(result, {**retained, **proposed}, previous, session.options.field_schema)
             if not result.is_final:
@@ -146,7 +160,10 @@ class SessionStore:
             fields = {name: entry for name, entry in previous.items() if name not in args.clear}
             fields.update({name: FieldValue(value=value, quote=None) for name, value in valid.items()})
             ambiguous = [entry for entry in session.result.ambiguous if entry.field not in valid and entry.field not in args.clear]
-            result = _empty(schema).model_copy(update={"ambiguous": ambiguous})
+            result = _empty(schema).model_copy(update={
+                "ambiguous": ambiguous,
+                "warnings": [warning for warning in session.result.warnings if warning == "confirmation_required"],
+            })
             result = _with_fields(result, fields, previous, schema)
             return self._save(session_id, session, result, "active")
 

@@ -63,6 +63,7 @@ def make_payload(**kwargs):
 
 
 class TranscriptionDouble:
+    gpu = None
     enabled = True
 
     def __init__(self):
@@ -199,10 +200,15 @@ def test_local_file_transcription_cannot_read_profile_reference_or_cache(tmp_pat
                 call("speech_transcribe", args),
                 call("dictation_audio", args),
                 call("dictation_session_turn", {"session_id": session, "revision": 0, **args}),
+                client.post("/api/agent/transcribe_file", headers=bearer, json=args),
+                call("transcribe_file", args),
             ]
             for denied in failures:
                 assert denied.status_code == 403 and "profile_private_audio" in denied.text, denied.text
         assert stt.calls == previous_calls
+        legacy = {"text": "Prueba.", "voice": "profile:" + grant["profile_id"]}
+        for denied in (call("voice_tts", legacy), client.post("/api/agent/voice_tts", headers=bearer, json=legacy)):
+            assert denied.status_code == 403 and "profile_forbidden" in denied.text, denied.text
 
 
 @pytest.mark.parametrize("directory_removed", [False, True])

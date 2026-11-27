@@ -1,3 +1,4 @@
 * text=auto
 *.json text eol=lf
 *.png binary
+/cyrano_hoard/hoard_link/_hubclient.py text eol=lf

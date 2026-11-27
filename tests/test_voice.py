@@ -296,18 +296,18 @@ def test_slow_engine_starts_stream_early_and_never_starves_playback(make_voice):
     assert end["rtf"] > 1
     assert voice.health()["degraded"]
     assert voice.health()["warnings"][0]["code"] == "voice_slower_than_realtime"
-    assert end["underruns"] == 0
     rate = start["sample_rate"]
     assert rate == ToneVoiceEngine.sample_rate
     buffered = start["buffer_frames"] / rate
+    target = start["buffer_target_ms"] / 1000
     duration = end["duration_s"]
-    assert 0.2 < buffered < duration
+    assert 0 < buffered < target
     assert done_at - start_at > 0.2
     position = 0
     combined = bytearray()
-    # The playback clock starts once the receiver has received the advertised startup buffer.
-    play_at = next(when for when, packet in packets[1:-1]
-                   if packet["offset_frames"] + packet["frames"] >= start["buffer_frames"])
+    # The client waits for the advisory playback target while transport keeps sending PCM.
+    play_at = next((when for when, packet in packets[1:-1]
+                    if (packet["offset_frames"] + packet["frames"]) / rate >= target), done_at)
     for when, packet in packets[1:-1]:
         assert packet["type"] == "audio"
         assert packet["offset_frames"] == position

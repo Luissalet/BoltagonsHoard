@@ -6,7 +6,7 @@ En **Probar → Grabación guiada**, carga un WAV sintético por lectura. Puedes
 
 El perfil combina hasta seis clips de una misma voz con sus transcripciones. Qwen3-TTS 0,6B recibe el WAV combinado y el texto de referencia. La aplicación guarda los ficheros bajo `data/voice-profiles/<profile_id>/`. **Borrar perfil y audio** revoca el permiso, cancela la síntesis de ese perfil y elimina su referencia, consentimiento y caché WAV. Si el borrado queda pendiente o falla, usa el mismo token, incluso tras reiniciar. La concesión queda revocada mientras se completa la limpieza. Si el perfil y todos sus ficheros ya han desaparecido, la repetición confirma el borrado. El borrado no alcanza copias de audio que alguien ya haya descargado.
 
-El almacén de perfiles es privado, incluidas las referencias y los WAV de caché. La transcripción y el dictado genéricos rechazan sus rutas con `profile_private_audio`. El audio generado se obtiene mediante la API de trabajos de voz con el permiso correspondiente.
+El almacén de perfiles es privado, incluidas las referencias y los WAV de caché. La transcripción y el dictado genéricos rechazan sus rutas con `profile_private_audio`. El audio generado se obtiene mediante la API de trabajos de voz con el permiso correspondiente. La síntesis de perfiles usa el proceso hijo de Qwen, que recibe el WAV y su transcripción para la inferencia.
 
 ## English
 
@@ -14,7 +14,7 @@ In **Try it → Guided recording**, load a synthetic WAV for each reading. Play 
 
 Qwen3-TTS 0.6B conditions on a single joined reference and its transcript, made from up to six clips of the same voice. The app stores the profile beneath `data/voice-profiles/<profile_id>/`. **Delete profile and audio** revokes access, cancels that profile's synthesis and erases its reference, consent record and cached WAVs. If deletion is pending or fails, retry with the same token, even after restarting. Grants stay revoked while cleanup finishes. If the profile and its files are already gone, a repeat succeeds. Copies already downloaded by a caller are outside the profile store.
 
-The profile store is private, including references and cached WAVs. Generic file transcription and dictation refuse these paths with `profile_private_audio`. Retrieve generated audio from the voice job API with the grant.
+The profile store is private, including references and cached WAVs. Generic file transcription and dictation refuse these paths with `profile_private_audio`. Retrieve generated audio from the voice job API with the grant. Profile synthesis uses the Qwen child process, which receives the reference WAV and transcript for inference.
 
 ## HTTP y MCP / HTTP and MCP
 

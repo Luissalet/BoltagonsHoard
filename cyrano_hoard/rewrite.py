@@ -10,7 +10,7 @@ from unicodedata import normalize
 from pydantic import Field
 
 from .contract import DictationOptions, Edit, RulesResult, WireModel
-from .hoard_link._hubclient import fetch, hub_url
+from .hoard_link._hubclient import fetch
 from .rules.clean import clean_text
 from .rules.quantities import fold
 
@@ -38,13 +38,16 @@ class RewriteModel(Protocol):
 class HubRewriteModel:
     """Use the family's configured text model through the Hub."""
 
-    def __init__(self, token: str):
+    def __init__(self, token: str, hub_address: str | None):
         self.token = token
+        self.hub_address = hub_address
 
     def propose(self, messages: list[dict[str, str]], schema: dict[str, Any]) -> str | None:
+        if self.hub_address is None:
+            return None
         timeout = 12
         status, response = fetch(
-            hub_url() + "/api/link/chat",
+            self.hub_address.rstrip("/") + "/api/link/chat",
             {"messages": messages, "capability": "llm", "json": schema, "timeout_s": timeout},
             timeout=timeout + 2,
             headers={"Authorization": f"Bearer {self.token}"},

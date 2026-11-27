@@ -36,7 +36,8 @@ Use **POST /api/dictation/understand** for a single utterance or open a session 
   "changed": ["amount_cents", "destination_contact_id"],
   "is_final": true,
   "warnings": [],
-  "timings_ms": {"transcription": null, "rules": 1.2, "validation": 0.2, "total": 1.5}
+  "timings_ms": {"transcription": null, "rules": 1.2, "rewrite": 0, "validation": 0.2, "total": 1.5},
+  "transcription_trace": null
 }
 ```
 
@@ -49,6 +50,14 @@ The optional `schema` is a JSON Schema 2020-12 object. Cyrano validates individu
 Each field contains its normalized `value` and a literal `quote` from the raw input. Manual values have a null quote. `confidence` is 0–1 when the engine can supply an estimate. Ambiguous choices arrive as `{"field":"destination_contact_id","candidates":["maria1","maria2"]}`. `changed` lists fields whose values were added, cleared, or replaced. `is_final` defaults to true. Explicit provisional input returns false. The optional `warnings` array carries machine-readable diagnostics for the latest turn, for example `invalid_iban` or `ambiguous_amount`.
 
 Stage timings are milliseconds. Text skips transcription and gives that stage a null time.
+
+### Confirmation after a structured correction
+
+An explicit rejection such as «A ese no, gracias», «No va para Marta», «No transfieras a Marta» or «el importe no es 25 euros» can clear a field. The result omits the retracted value from `fields`, includes the field in `changed`, and returns `{"field":"destination_contact_id","candidates":[]}` in `ambiguous` for an unresolved recipient. It cites only accepted replacement values. The stateless route accepts current field values in `context.draft` to locate the active destination slot for pronouns. Sessions use the values they already hold. If the utterance identifies only a destination and its slot is unknown, each possible destination slot is marked unresolved.
+
+On a final result with `warnings: ["confirmation_required"]` (possibly alongside other warnings), discard any previous approval of the draft. Apply validated proposals and clear explicitly retracted fields, including values entered manually. A mixed utterance such as «Not Marta, para Pablo» in an `es-ES` session still requires confirmation after a verified replacement. A directed prohibition such as «No le transfieras a Marta» requires confirmation and clears the destination slot when the draft already contains the excluded recipient. Ask for the missing or ambiguous value first. Once a recipient is available, show the resolved recipient prominently and request explicit confirmation before applying the action. Stateless callers carry the confirmation requirement into later turns. Sessions retain this warning while the draft is being resolved. Only the application can collect confirmation and apply the action.
+
+A bare correction marker such as «no, mejor» or «perdón» supplies no concept. A complete turn such as «25 euros a Pablo por el alquiler» can supply an amount, recipient, and concept while `context.field` is `"concept"`.
 
 ## Draft edit commands
 
@@ -103,11 +112,39 @@ Use `POST /api/speech/transcribe` or the read-only MCP tool `speech_transcribe` 
 
 The optional arguments are `language`, `vocabulary`, `context`, `initial_prompt`, `vad` (default true), `fallback` (default true) and `timeout_s` (0.5–45). Context contact and account names become recognition hints. The resident engine applies both the initial prompt and hotwords. A caller that handles its own fallback can pass `fallback:false`.
 
-The response contains `text`, `language`, `duration_s` (null when unavailable), `ms` and `engine` (`faster-whisper` or `family`). Silence yields an empty text result. Dictation uses the same adapter and reports silence as `no_speech`.
+The response contains `text`, `language`, `duration_s` (null when unavailable), `ms`, `engine` (`faster-whisper` or `family`) and `trace`. The response also carries `model` and `gpu` directly so a caller can label this specific turn without consulting health. Audio dictation exposes the trace as `transcription_trace`. Silence yields empty raw text or the dictation error `no_speech`. The dictation error and an unavailable transcription both include `trace` in their error details. On a 503 from the family fallback, the trace accompanies the provider diagnostics, including `cause`, `kind`, `provider` and any available outcome or receipt fields.
 
-`GET /api/health` exposes `stt.engine`, `stt.model`, `stt.gpu`, `stt.warm` and `stt.state`. The worker loads `large-v3-turbo` on GPU 1 and completes a synthetic transcription at startup. Health reports the active model, or the preferred model before loading, and sets `warm:true` after a successful decode. If the preferred model fails, the worker tries `small` on the same GPU before using the common transcription service. Requests share one inference worker. A timeout drops queued work and is checked between decoded segments. `fallback:false` disables the common service while keeping the local model reserve.
+| Trace field | Meaning |
+|---|---|
+| `route` | `resident`, `family` (the common service), or `unavailable` on failure |
+| `model`, `gpu` | The model and GPU that actually recognized the utterance on the resident path. Both are null for family results. |
+| `fallback_reason` | Why the primary path was not used, for example `resident_lease_timeout`, `resident_model_load_failed`, `resident_inference_failed`, `resident_queue_timeout`, or `resident_disabled`. A successful alternate resident model retains the primary failure reason. |
+| `input_ms`, `queue_ms`, `resident_ms`, `family_ms` | Input and hint preparation, wait for the resident worker, its elapsed work excluding the queue, and common-service time. A phase that did not run is null. |
 
-Production startup (`python -m cyrano_hoard` or `cyrano-hoard`) resolves the Hub address and passes an explicit `hub_client` to the app factory. Programmatic construction with `create_app(...)` or `ResidentSpeech.from_env(...)` defaults to `NO_HUB`. The resident reports `stt.state: "no_hub"` (sin Hub) when enabled, and skips GPU reservation, model load and startup warm-up. The common transcription service also requires a client. Audio without a resident or an explicit transcriber returns 503; text and session operations remain available. Tests can pass a `transcriber` or a `hub_client` double. A resident client double exposes `available` and `reserve(**options)`, which returns an unacquired lease.
+The transcription `ms` covers preparation and recognition inside the speech adapter. Dictation `timings_ms` splits transcription, deterministic rules, rewrite processing and validation. A schema keeps rewrite time at zero unless the caller explicitly selects `context.edit_mode: "command"`. Use the HTTP `Server-Timing` metric `boltagon` to separate the app's request handling time from client and proxy work.
+
+`GET /api/health` exposes `stt.engine`, `stt.model`, `stt.gpu`, `stt.warm` and `stt.state`. Startup exercises free and structured dictation with local rules and schema validation. The worker loads `large-v3-turbo` on GPU 1 and initializes decoding and VAD with synthetic audio. Startup waits up to 20 seconds for the resident before allowing requests while warm-up continues. Health reports the active model, or the preferred model before loading, and sets `warm:true` after a successful decode. If the preferred model fails, the worker tries `small` on the same GPU before using the common transcription service. Requests share one inference worker. A timeout drops queued work and is checked between decoded segments. `fallback:false` disables the common service while keeping the local model reserve.
+
+Production startup (`python -m cyrano_hoard` or `cyrano-hoard`) resolves the Hub address and passes an explicit `hub_client` to the app factory. On Windows the serving process starts at Above Normal CPU priority. Configure `CYRANO_CPU_PRIORITY` in the Hub's `launch_overrides.cyrano.env`. Set it to `normal` for Normal or `inherit` to keep the launcher's priority. The app can start if the OS refuses the change. Programmatic construction with `create_app(...)` or `ResidentSpeech.from_env(...)` defaults to `NO_HUB`. The resident reports `stt.state: "no_hub"` (sin Hub) when enabled, and skips GPU reservation, model load and startup warm-up. The common transcription service also requires a client. Each app sends both fallback transcription and cancellation to the injected client's Hub address with its own app token. Concurrent app instances do not share those credentials. The fallback starts one job on the explicit `funes` app and polls or cancels that same job. Audio without a resident or an explicit transcriber returns 503; text and session operations remain available. Tests can pass a `transcriber` or a `hub_client` double. A resident client double exposes `available` and `reserve(**options)`, which returns an unacquired lease.
+
+## Family voice tools
+
+The shared catalogue, MCP bridge and authenticated `POST /api/agent/<tool>` routes publish these tools alongside dictation, the phrase bank and the resident voice API. Direct transcription routes retain the `detail` error envelope. The direct synthesis route retains top-level `error` and `message`.
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `transcribe_file` | Shared absolute `path`; `language`, `model`, `engine` (`auto`, `whisper`, `whistle`), `word_timestamps`, `initial_prompt`, `vad`, `wait_s` (0–150, default 0) | The Funes job ID, state, progress and engine. A completed job includes the transcript, duration, language, segments and any word timings from the engine. |
+| `transcribe_status` | `job_id`, optional `wait_s` (0–150) | The existing job view. Empty text in a completed job is silence. A failed job retains its error and has `kind: "inference_failed"`. |
+| `transcribe_cancel` | `job_id` | Requests cancellation. Repeated cancellation is safe and a terminal job retains its status. |
+| `voice_tts` | `text`, optional `voice`, `lang`, `engine` and `speed` (0.5–2) | A readable shared WAV, its path and engine ID, plus the job receipt when the resident supplies one. |
+
+File jobs and the rapid recognition fallback use the explicit `funes` app address. Initial submission happens once and returns its ID before any optional wait. If the wait fails, the last view carries `wait_error` and the existing ID. If the Hub connection closes after a submission may have been sent, `details.outcome_unknown` warns against resubmitting. The error identifies the provider and tool and carries any job or request ID received in full, even when the JSON is cut off in a later field. A connection refusal or DNS failure before sending reports `hub_down`. An explicit Hub report of an uncertain submission also keeps that warning. When the Hub reports a missing tool or stopped provider ambiguously, the app checks that provider's catalogue without resending the job. HTTP and MCP preserve typed errors such as `tool_missing`, `app_down`, `module_disabled` and `inference_failed`.
+
+`voice_tts` selects its provider before queuing anything. Requests supported by the resident invoke its public `voice_speak` once with `wait: true`. The default resident engine is Qwen3-TTS, with mandatory speech preparation before chunking and caching. Use `voice_status` and `voice_cancel` for a pending resident job. A wait timeout includes the existing job ID and status URL.
+
+Unsupported resident languages, engines and voice names go to the explicit `prospero` app. The request keeps its original parameters, including the selected voice, language, engine and speed. This preserves requests such as French, Piper or a saved library voice during the migration. A resident job that fails or times out is never replayed through Prospero.
+
+Health and tool audit events use each app's injected Hub address and its own token. A `NO_HUB` app reports events disabled even if other instances in the same process use the Hub. Treat `/api/health` as local status. It does not probe providers.
 
 ## Incremental dictation
 
@@ -122,11 +159,11 @@ Session creation accepts version, language, vocabulary, schema and context. Rout
 | `DELETE /{session_id}` | — | Cancels the session |
 | `POST /{session_id}/undo` | `{"undo_token":"…"}` | Undoes the latest session write |
 
-Session routes return `session_id`, `state`, `revision`, `expires_in_s`, `result`, and `undo_token`. Final turns merge their validated fields. A new ambiguity clears the previous spoken value of that field while preserving a typed value. A typed value holds until the user changes or clears it. A provisional turn previews proposed values without advancing the revision. Stale concurrent writes return 409 `session_changed`. Sessions are in memory and expire after 15 minutes of inactivity. Cancellation can be undone within that window. The app handles questions, confirmation and application actions.
+Session routes return `session_id`, `state`, `revision`, `expires_in_s`, `result`, and `undo_token`. Final turns merge their validated fields. A new ambiguity clears the previous spoken value of that field. Typed values hold until the user changes them, clears them, or explicitly rejects the field in a final turn. A provisional turn previews proposed values without advancing the revision. Stale concurrent writes return 409 `session_changed`. Sessions are in memory and expire after 15 minutes of inactivity. Cancellation can be undone within that window. The app handles questions, confirmation and application actions.
 
 ## Rules interface
 
-Provide `cyrano_hoard.rules.understand(text, *, language, vocabulary, schema, context)`. The mapping contains `text` and may contain plain extracted `fields`, `evidence` per field, `ambiguities` per field, `operations`, `confidence`, `field_confidence`, and diagnostic `warnings`. Cyrano checks the values and evidence. If rules omit evidence for a valid field, the quote is the complete raw utterance. Cyrano rejects an explicit quote missing from the original text. It infers missing and changed fields from session state and the declared schema.
+Provide `cyrano_hoard.rules.understand(text, *, language, vocabulary, schema, context)`. The mapping contains `text` and may contain plain extracted `fields`, `evidence` per field, `ambiguities` per field, `operations`, `confidence`, `field_confidence`, diagnostic `warnings`, and `retracted_fields` for explicitly rejected properties, including those with a replacement. Cyrano checks the values and evidence. If rules omit evidence for a valid field, the quote is the complete raw utterance. Cyrano rejects an explicit quote missing from the original text. It infers missing and changed fields from session state and the declared schema.
 
 The simulated transfer can declare `source_account_id`, `destination_account_id`, `destination_contact_id`, `destination_iban`, `amount_cents`, and `concept`. The banking app applies its exactly-one destination condition and confirms independently.
 
@@ -152,3 +189,12 @@ const cyrano = new DictationClient({ baseUrl: localProxy });
 const result = await cyrano.understandAudio(recording, { schema: appSchema });
 if (result.is_final) updateForm(result.fields, result.missing);
 ```
+
+
+## Adaptive end of turn / Corte adaptativo
+
+`POST /api/dictation/end-turn` and the read-only `dictation_end_turn` tool take a nonempty partial `text`, `dialogue` (`open`, `slots` or `confirm`) and the usual dictation version, language, vocabulary, schema and context. Set `context.field` to the field the caller is asking for and pass known contacts and accounts. The reply contains `decision`, `silence_ms`, `reason` and an optional `interpretation`. A validated complete order, cancellation or unambiguous expected value can use 650 ms. An affirmative response in the confirmation phase uses 1500 ms so a correction can follow. The caller should verify an authorizing confirmation against the final recording. Incomplete, unknown or open text uses 1650 ms. A bare negative in a confirmation can introduce a correction and uses the longer window.
+
+An included interpretation always has `is_final:false`. The caller must discard it if speech resumes, the dialogue changes or the snapshot becomes stale. Reuse it only when capture has confirmed the same utterance. An acoustic pause cannot disambiguate every grammatically complete prefix. The application still owns confirmation, execution and undo. Boltagon keeps this operation stateless and runs local rules with zero rewrite time.
+
+Si se agota la espera inicial del servidor y el residente sigue calentando, la transcripción devuelve `resident_prewarming` como motivo inmediatamente. La reserva configurada puede atender el turno mientras el residente acaba de arrancar. Con `fallback:false` se devuelve 503 y el cliente conserva el control de su propia reserva.

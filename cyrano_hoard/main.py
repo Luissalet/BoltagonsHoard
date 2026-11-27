@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
+from asyncio import wait_for, wrap_future
 from contextlib import asynccontextmanager
 from functools import partial
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 from typing import Any
 
@@ -23,26 +26,50 @@ from . import probar
 from .contract import (
     Ambiguity, AudioArguments, DictationOptions, DictationRequest, DictationResult, FieldValue,
     RulesResult, SessionAgentFix, SessionAgentTurn, SessionAgentUndo, SessionFix, SessionOpen,
-    SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments, Timings, UploadTurn,
+    SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments,
+    Timings, UploadTurn,
     checked_fields, checked_operations,
 )
-from .hoard_link import family
+from .hoard_link import skills
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool, make_agent_router, tool_catalog
-from .hoard_link.guard import install_guard
+from .hoard_link.copilot import install_copilot
+from .hoard_link.guard import FaustusOrigins, install_guard
 from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
+from .hub_audit import HubAudit, env_enabled
 from .hub_client import NO_HUB, HubClient
-from .resident_stt import ResidentSpeech
+from .resident_stt import ResidentSpeech, ResidentUnavailable
 from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
+from .rules.end_turn import EndTurnRequest, EndTurnResult, end_turn
 from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
 from .voice_api import PROFILE_TOOLS, voice_entry_points
+from .voice_gateway import FILE_PROVIDER, TTS_PROVIDER, VoiceGateway
 from .voice_profiles import PROFILE_VERSION, ProfileError, VoiceProfiles
 
 PACKAGE = Path(__file__).resolve().parent
 STATIC = PACKAGE / "static"
+# Keep startup responsive even if the host cannot finish loading a native model.
+STT_STARTUP_WAIT_S = 20
+log = logging.getLogger(__name__)
+
+
+class _DockOrigins:
+    def __init__(self, hub_address: str | None, folder: Path):
+        self._hub_address = hub_address
+        self._cache = folder / "dock-origins.json"
+        self._lock = Lock()
+        self._resolver: FaustusOrigins | None = None
+
+    def current(self, parent: str = "") -> frozenset[str]:
+        if self._hub_address is None:
+            return frozenset()
+        with self._lock:
+            if self._resolver is None:
+                self._resolver = FaustusOrigins(hub_url=self._hub_address, cache_path=self._cache)
+        return self._resolver.current(parent)
 
 
 def _rules(text: str, options: DictationOptions) -> RulesResult:
@@ -60,16 +87,20 @@ def _rules(text: str, options: DictationOptions) -> RulesResult:
 
 
 def _understand(
-    text: str, options: DictationOptions, start: float, transcription: float | None, is_final: bool,
-    *, rewrite_model: RewriteModel,
+    text: str, options: DictationOptions, start: float, transcription: SpeechResult | None, is_final: bool,
+    *, rewrite_model: RewriteModel | None,
 ) -> DictationResult:
     rules_start = perf_counter()
     output = _rules(text, options)
     rules_end = perf_counter()
-    if is_final and not output.operations:
+    rewrite_ms = 0.0
+    # A schema selects deterministic extraction, except for an explicit command from the caller.
+    rewrite_requested = "field_schema" not in options.model_fields_set or options.context.get("edit_mode") == "command"
+    if rewrite_model is not None and is_final and rewrite_requested and not output.operations:
         rewritten = rewrite_turn(output.text, options, rewrite_model)
         if rewritten is not None:
             output = rewritten
+        rewrite_ms = (perf_counter() - rules_end) * 1000
     validation_start = perf_counter()
     schema = options.field_schema
     fields = {}
@@ -90,15 +121,40 @@ def _understand(
         ambiguous.append(Ambiguity(field=name, candidates=candidates))
     edits = checked_operations(output.operations, options.context.get("draft"))
     end = perf_counter()
-    return DictationResult(
+    result = DictationResult(
         raw_transcript=text, text_clean=output.text, edits=edits, fields=fields,
         missing=[name for name in schema.get("required", []) if name not in fields],
-        ambiguous=ambiguous, changed=list(fields), is_final=is_final, warnings=output.warnings,
+        ambiguous=ambiguous, is_final=is_final, warnings=output.warnings,
+        changed=[*fields, *(item.field for item in ambiguous if item.field in output.retracted_fields)],
         timings_ms=Timings(
-            transcription=transcription, rules=(rules_end - rules_start) * 1000,
+            transcription=transcription.ms if transcription is not None else None,
+            rules=(rules_end - rules_start) * 1000, rewrite=rewrite_ms,
             validation=(end - validation_start) * 1000, total=(end - start) * 1000,
         ),
+        transcription_trace=transcription.trace if transcription is not None else None,
     )
+    result._retracted_fields = set(output.retracted_fields)
+    return result
+
+
+def _warm_dictation() -> None:
+    """Exercise local free dictation and schema validation before accepting requests."""
+    schema = {"type": "object", "properties": {
+        "amount_cents": {"type": "integer"},
+        "concept": {"type": "string"},
+        "destination_contact_id": {"type": "string"},
+        "source_account_id": {"type": "string"},
+    }, "required": ["amount_cents", "concept", "destination_contact_id", "source_account_id"]}
+    context = {
+        "contacts": [{"id": "ana", "name": "Ana Prueba"}],
+        "accounts": [{"id": "diaria", "name": "Cuenta diaria"}],
+    }
+    for text, options in (
+        ("Nota de prueba", DictationOptions()),
+        ("Transfiere veinte euros a Ana Prueba con el concepto prueba desde Cuenta diaria",
+         DictationOptions(schema=schema, context=context)),
+    ):
+        _understand(text, options, perf_counter(), None, True, rewrite_model=None)
 
 
 def create_app(
@@ -110,21 +166,20 @@ def create_app(
     folder = data_dir or Path(os.environ.get("CYRANO_DATA_DIR") or PACKAGE.parent / "data")
     token_path = folder / "mcp-token"
     token = read_or_create_token(token_path)
-    # A non-address also prevents the shared health block from discovering the default Hub.
-    family.configure(APP_ID, str(folder), token_file=str(token_path), hub=hub_client.url if hub_client.available else "no_hub",
-                     enabled=None if hub_client.available else False)
+    audit = HubAudit(APP_ID, hub_client, token)
+    hub_address = hub_client.url if hub_client.available else None
     resident = resident_stt
     if resident is None and transcriber is None:
         resident = ResidentSpeech.from_env(folder, hub_client=hub_client)
     cancel_common = None
     if transcriber is None and hub_client.available:
-        transcriber = hub_client.transcribe
-        cancel_common = hub_client.cancel_transcription
+        transcriber = partial(hub_client.transcribe, token=token)
+        cancel_common = partial(hub_client.cancel_transcription, token=token)
     profiles = VoiceProfiles(folder / "voice-profiles", APP_ID)
     speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common,
                                  private_audio_root=profiles.folder)
     store = sessions if sessions is not None else SessionStore()
-    model = rewrite_model if rewrite_model is not None else HubRewriteModel(token)
+    model = rewrite_model if rewrite_model is not None else HubRewriteModel(token, hub_address)
     understand_turn = partial(_understand, rewrite_model=model)
     name = display_name()
     voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(folder, hub_client=hub_client)
@@ -134,8 +189,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         try:
+            warmup = None
             if resident is not None and os.getenv("CYRANO_STT_PREWARM", "1") != "0":
-                resident.warm()
+                warmup = resident.warm()
+            await run_in_threadpool(_warm_dictation)
+            if warmup is not None:
+                try:
+                    await wait_for(wrap_future(warmup), timeout=STT_STARTUP_WAIT_S)
+                except TimeoutError:
+                    log.warning("Resident speech is still warming; requests can use common transcription")
+                except ResidentUnavailable:
+                    # When the resident cannot start, text and common speech stay available.
+                    pass
             voice.start()
             yield
         finally:
@@ -151,13 +216,26 @@ def create_app(
     origins = [origin.strip() for origin in os.environ.get("CYRANO_WEB_ORIGINS", "").split(",") if origin.strip()]
     if "*" in origins or "null" in origins:
         raise ValueError("CYRANO_WEB_ORIGINS requires explicit browser origins")
-    install_guard(app, port_getter=lambda: port, dev_origins=origins, strict_ports=True)
+    install_guard(app, port_getter=lambda: port, dev_origins=origins, strict_ports=True,
+                  faustus_origins=_DockOrigins(hub_address, folder))
     if origins:
         app.add_middleware(
             CORSMiddleware, allow_origins=origins,
             allow_methods=["GET", "POST", "PATCH", "DELETE"],
             allow_headers=["Content-Type", "X-Voice-App", "X-Voice-Key"],
+            expose_headers=["Server-Timing"],
         )
+
+    @app.middleware("http")
+    async def dictation_request_timing(request: Request, call_next):
+        if request.method != "POST" or not request.url.path.startswith(
+            ("/api/dictation/", "/api/speech/", "/api/agent/call"),
+        ):
+            return await call_next(request)
+        start = perf_counter()
+        response = await call_next(request)
+        response.headers.append("Server-Timing", f"boltagon;dur={(perf_counter() - start) * 1000:.2f}")
+        return response
 
     @app.exception_handler(AppError)
     async def app_error(_: Request, exc: AppError) -> JSONResponse:
@@ -189,13 +267,13 @@ def create_app(
         if turn.audio is None:
             assert turn.text is not None
             return understand_turn(turn.text, options, start, None, turn.is_final)
-        text = require_text(speech.upload(turn.audio, options))
-        return understand_turn(text, options, start, (perf_counter() - start) * 1000, turn.is_final)
+        transcription = speech.upload(turn.audio, options)
+        return understand_turn(require_text(transcription), options, start, transcription, turn.is_final)
 
     def from_file(path: str, options: DictationOptions, is_final: bool) -> DictationResult:
         start = perf_counter()
-        text = require_text(speech.file(path, options))
-        return understand_turn(text, options, start, (perf_counter() - start) * 1000, is_final)
+        transcription = speech.file(path, options)
+        return understand_turn(require_text(transcription), options, start, transcription, is_final)
 
     def raw_speech(args: SpeechRequest) -> SpeechResult:
         settings = dict(initial_prompt=args.initial_prompt, vad=args.vad, fallback=args.fallback, timeout_s=args.timeout_s)
@@ -209,6 +287,11 @@ def create_app(
         if args.path is not None and not check_bearer(request.headers.get("authorization"), token):
             raise AppError("unauthorized", "A family token is required to read a local audio file.", status=401)
         return raw_speech(args)
+
+    @app.post("/api/dictation/end-turn", response_model=EndTurnResult)
+    def assess_end_turn(args: EndTurnRequest) -> EndTurnResult:
+        interpretation = _understand(args.text, args, perf_counter(), None, False, rewrite_model=None)
+        return end_turn(args, interpretation)
 
     @app.post("/api/dictation/understand", response_model=DictationResult)
     def understand(request: DictationRequest) -> DictationResult:
@@ -224,8 +307,7 @@ def create_app(
 
     @app.post("/api/dictation/sessions/{session_id}/turn", response_model=SessionView)
     def session_turn(session_id: str, args: SessionTurn) -> SessionView:
-        options, revision = store.begin_turn(session_id, args.revision)
-        options = options.model_copy(update={"context": {**options.context, **args.context}})
+        options, revision = store.begin_turn(session_id, args.revision, args.context)
         return store.turn(session_id, revision, from_upload(args, options))
 
     @app.patch("/api/dictation/sessions/{session_id}/fields", response_model=SessionView)
@@ -241,8 +323,7 @@ def create_app(
         return store.undo(session_id, args.undo_token)
 
     def tool_turn(_: object, args: SessionAgentTurn) -> SessionView:
-        options, revision = store.begin_turn(args.session_id, args.revision)
-        options = options.model_copy(update={"context": {**options.context, **args.context}})
+        options, revision = store.begin_turn(args.session_id, args.revision, args.context)
         if args.path is not None:
             result = from_file(args.path, options, args.is_final)
         else:
@@ -251,13 +332,20 @@ def create_app(
         return store.turn(args.session_id, revision, result)
 
     voice_router, voice_tools = voice_entry_points(voice, profiles, speech)
+    voice_speak = next(tool for tool in voice_tools if tool.name == "voice_speak")
+    gateway = VoiceGateway(hub_client, token, resident=voice, voice_speak=voice_speak,
+                           private_audio_root=profiles.folder)
     app.include_router(voice_router)
+    app.include_router(gateway.routes())
     tools = (
         probar.PHRASE_BANK_TOOL,
         Tool("speech_normalize", "Prepare text for speech / Preparar texto para voz.",
              SpeechNormalizeArguments, ann(read_only=True), lambda _, args: speech_normalize(args), capped=False),
         Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
+        Tool("dictation_end_turn",
+             "Propose an end-of-turn pause from provisional text / Proponer el corte con texto provisional.",
+             EndTurnRequest, ann(read_only=True), lambda _, args: assess_end_turn(args), capped=False),
         Tool("dictation_understand",
              "Clean dictation, extract fields or suggest tone edits on context.draft / "
              "Limpiar dictado, extraer campos o proponer cambios de tono sobre context.draft.",
@@ -278,16 +366,19 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + voice_tools
+    ) + voice_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "name": name, "dictation_version": VERSION, "transcription": "resident-then-family" if resident else "family",
         "rules_ready": rules_ready,
         "tts": voice.health(),
+        "voice_gateway": {"state": "configured" if hub_client.available else "no_hub",
+                          "transcribe_provider": FILE_PROVIDER, "tts_provider": APP_ID,
+                          "tts_compatibility_provider": TTS_PROVIDER},
         "stt": resident.health() if resident else {
             "engine": "family", "model": None, "gpu": None, "warm": False, "state": "disabled",
         },
-    }))
+    }, family_health=audit.health))
     def agent_call(tool: str, args: dict) -> dict:
         try:
             return call_tool(tools, None, tool, args)
@@ -301,6 +392,7 @@ def create_app(
     app.include_router(make_agent_router(
         tools_fn=lambda: tool_catalog(tools), token_fn=lambda: token, app_name=name,
         call_fn=agent_call,
+        audit_call=audit.record_call, skills=skills.auto(name, folder) or False,
         instructions=(
             "Use the versioned dictation result. In free mode, use context.draft and context.edit_mode to propose edits. "
             "Session changes return undo_token. The caller owns dialogue and actions. "
@@ -314,5 +406,10 @@ def create_app(
         return FileResponse(manifest_path().with_name("app-icon.png"), media_type="image/png")
 
     app.include_router(probar.router)
-    install_spa(app, STATIC, copilot=None if hub_client.available else False)
+    if hub_client.available and env_enabled("HOARD_COPILOT"):
+        try:
+            install_copilot(app, APP_ID, folder, app_name=name)
+        except Exception:
+            logging.getLogger(__name__).warning("Copilot could not be mounted", exc_info=True)
+    install_spa(app, STATIC, copilot=False)
     return app

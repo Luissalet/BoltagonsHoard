@@ -9,7 +9,7 @@ from itertools import islice
 import re
 from typing import Any
 
-from .clean import has_amount_correction, mask_quotes, strip_amount_repair_prefix, unquote
+from .clean import has_amount_correction, mask_quotes, negated_directive, strip_amount_repair_prefix, unquote
 from .identifiers import date_mentions, date_value, iban_body, iban_candidate, starts_iban, valid_iban
 from .quantities import AMOUNT, CURRENCY_UNIT, EURO_UNIT, NUMBER, cents_value, fold, number_value
 
@@ -46,8 +46,21 @@ _AMOUNT_UNIT = re.compile(rf"{CURRENCY_UNIT}|\b(?:con|coma|punto)\b")
 _EURO_WITH_SUFFIX = re.compile(rf"{EURO_UNIT}\s+\w")
 _AMOUNT_PENDING = re.compile(r"\s+(?:con|y)[\s.…]*$")
 _LITERAL_IBAN = re.compile(r"[a-z]{2}(?:\d{2}|\s+\d{2})(?=[a-z0-9 ,.-])")
-_TRANSFER_PREFIX = re.compile(r"^(?:transfiere|envia|manda|haz\s+una\s+transferencia)(?:\s+de)?\s+")
+_TRANSFER_PREFIX = re.compile(r"^(?:transfiere|envia|manda|haz\s+una\s+transferencia)(?:\s+de)?(?:\s+|(?=[.…]))")
 _NEGATIVE_OR_CONTROL = re.compile(r"(?:no|si|vale|de acuerdo|confirmo|correcto|adelante|cancela|cancelar)$")
+_REJECTED_TAIL = re.compile(r"[\s,;:.…]+(?:que\s+)?no(?:[\s,;:.…]+(?:mejor(?:\s+dicho)?|espera))?$")
+_REJECTED_HEAD = re.compile(r"^no\s+(?:es|era|sea)\b")
+_NO_CHAIN = r"(?:no[\s,;:.…]+)*no"
+_BARE_REJECTION = re.compile(_NO_CHAIN)
+_DIRECT_REJECTION = re.compile(rf"^{_NO_CHAIN}\s+(?!no\b)\w")
+_BEFORE_REJECTED_FIELD = re.compile(r"(?<!\w)(?P<cue>no(?:\s+(?:es|era|sea|va|iba|vaya))?)$")
+_COURTESY_TAIL = re.compile(r"[\s,;:.…]+(?:(?:muchas\s+)?gracias|por\s+favor)$")
+_MIXED_REJECTION = re.compile(r"^not(?=\s)")
+_NEGATIVE_PRONOUN = re.compile(r"(?:el|ella|ellos|ellas|le|les|es[ea]|es[oa]s|est[ea]|est[oa]s|aquel(?:la)?|nadie)")
+_ACCOUNT_LABEL = re.compile(r"^(?:(?:el|la|mi|una)\s+)?cuenta\b")
+_TRANSFER_WITH_REASON = re.compile(
+    r"^(?P<amount>.+?)\s+(?:a|al|para)\s+(?P<destination>.+?)\s+por\s+(?P<reason>\S.*)$"
+)
 _BOOL = {"si": True, "vale": True, "de acuerdo": True, "verdadero": True, "no": False, "falso": False}
 
 
@@ -140,6 +153,31 @@ def split_turn(text: str, specs: list[Field], requested: str) -> list[tuple[str,
     if value:
         clauses.append((role or ("concept_reply" if requested == "concept" and not clauses else ""), value))
     return _separate_ibans(clauses, specs)
+
+
+def transfer_with_reason(text: str, specs: list[Field]) -> list[tuple[str, str]] | None:
+    """Read a complete transfer even while the dialogue is asking for its concept."""
+    if not {"amount", "destination", "concept"} <= {spec.role for spec in specs}:
+        return None
+    match = _TRANSFER_WITH_REASON.fullmatch(fold(mask_quotes(text, fill="|")))
+    if not match:
+        return None
+    amount = text[:match.end("amount")]
+    command = _TRANSFER_PREFIX.match(fold(amount))
+    if command:
+        amount = amount[command.end():]
+    amount = amount.lstrip(" .…")
+    if not _AMOUNT_UNIT.search(fold(amount)) or cents_value(amount) is None:
+        return None
+    reason = text[match.start("reason"):]
+    target = text[match.start("destination"):match.end("destination")]
+    # A second amount remains an alternative while the dialogue waits for a concept.
+    if cents_value(_trim(reason)) is not None or _currency_mentions(reason)[0] == 0:
+        remainder = [("amount", reason)]
+    else:
+        remainder = split_turn("concepto: " + reason, specs, "concept")
+    recipients = split_turn("destinatario: " + target, specs, "auto")
+    return [("amount", amount), *recipients, *remainder]
 
 
 def _is_iban(text: str) -> bool:
@@ -280,7 +318,7 @@ def _account_label(value: str) -> str:
     return re.sub(r"^(?:(?:el|la|mi|una)\s+)?cuenta\s+", "", value)
 
 
-def _choices(phrase: str, catalog: list[tuple[str, str]], kind: str) -> list[Match]:
+def _choices(phrase: str, catalog: list[tuple[str, str]], kind: str, *, fuzzy: bool = True) -> list[Match]:
     key = _label(phrase)
     if kind == "account":
         key = _account_label(key)
@@ -295,7 +333,7 @@ def _choices(phrase: str, catalog: list[tuple[str, str]], kind: str) -> list[Mat
             score = 1.0
         elif kind == "contact" and len(key) >= 3 and candidate.startswith(key + " "):
             score = 0.92
-        elif kind in {"contact", "account"} and len(key.replace(" ", "")) >= 5 and not re.search(r"\d", key):
+        elif fuzzy and kind in {"contact", "account"} and len(key.replace(" ", "")) >= 5 and not re.search(r"\d", key):
             compared = candidate.split()[0] if kind == "contact" and " " not in key else candidate
             if len(compared.replace(" ", "")) < 5:
                 continue
@@ -312,6 +350,136 @@ def _choices(phrase: str, catalog: list[tuple[str, str]], kind: str) -> list[Mat
     # with several catalog entries remains explicitly ambiguous.
     return [Match(ident, phrase, score) for ident, score in scores.items()
             if (score == 1.0 if strongest == 1.0 else strongest - score <= 0.08)]
+
+
+def _recipient_fields(
+    fields: list[Field], target: str, requested: str, context: dict, vocabulary: list[str],
+) -> list[str]:
+    if _is_iban(target):
+        return [field.name for field in fields if field.kind == "iban"]
+    if _ACCOUNT_LABEL.match(fold(target)):
+        return [field.name for field in fields if field.kind == "account"]
+    named = [
+        field.name for field in fields
+        if field.kind in {"contact", "account", "choice"}
+        and _choices(target, _catalog(field, context, vocabulary), field.kind, fuzzy=False)
+    ]
+    draft = context.get("draft")
+    narrowed = [field.name for field in fields if isinstance(draft, dict) and field.name in draft]
+    # A pronoun with no current destination may refer to any declared destination slot.
+    if _NEGATIVE_PRONOUN.fullmatch(fold(target)) or not target:
+        return narrowed or [field.name for field in fields if field.name == requested] or [field.name for field in fields]
+    return narrowed or named or [field.name for field in fields]
+
+
+def _excluded_recipients(
+    fields: list[Field], target: str, context: dict, vocabulary: list[str],
+) -> list[str]:
+    """A directed prohibition only clears a recipient it excludes in the draft."""
+    draft = context.get("draft")
+    if not isinstance(draft, dict):
+        return []
+    pronoun = _NEGATIVE_PRONOUN.fullmatch(fold(target))
+    excluded = []
+    for field in fields:
+        if field.role != "destination" or field.name not in draft:
+            continue
+        if pronoun:
+            excluded.append(field.name)
+            continue
+        matches, _ = extract(field, [(field.name, target)], expected=True, implicit=False, auto=False,
+                             reference=None, context=context, vocabulary=vocabulary, fuzzy=False)
+        if any(match.value == draft[field.name] for match in matches):
+            excluded.append(field.name)
+    return excluded
+
+
+def _unlabelled_rejection(
+    specs: list[Field], target: str, context: dict, vocabulary: list[str], *, explicit_amount: bool,
+) -> list[Field]:
+    if explicit_amount and _AMOUNT_UNIT.search(fold(target)) and _transfer_amount(target) is not None:
+        return [field for field in specs if field.role == "amount"]
+    # A catalog hit can identify the affected slot without proposing any value.
+    return [
+        field for field in specs if field.role == "destination"
+        and field.kind in {"contact", "account", "choice"}
+        and _choices(target, _catalog(field, context, vocabulary), field.kind)
+    ]
+
+
+def remove_rejected_clauses(
+    clauses: list[tuple[str, str]], specs: list[Field], requested: str,
+    context: dict, vocabulary: list[str], text: str,
+) -> tuple[list[tuple[str, str]], set[str]]:
+    """Remove vetoed spans before any value matcher can interpret them."""
+    retained = []
+    rejected = set()
+    direct = _DIRECT_REJECTION.match(fold(mask_quotes(text)).lstrip("¡¿ "))
+    for index, (role, value) in enumerate(clauses):
+        target = fold(mask_quotes(value, fill="|"))
+        if courtesy := _COURTESY_TAIL.search(target):
+            target = target[:courtesy.start()]
+        matching = [spec for spec in specs if role and (role in {spec.name, spec.role}
+                    or role == "iban" and spec.kind == "iban")]
+        # Interpret a mixed-language veto before an explicit Spanish destination cue.
+        mixed = (not role and index + 1 < len(clauses) and clauses[index + 1][0] in {"destination", "iban"}
+                 and _MIXED_REJECTION.match(target))
+        head = _REJECTED_HEAD.match(target) or mixed
+        if mixed:
+            matching = [spec for spec in specs if spec.role == "destination"]
+        elif not role and (requested not in {"auto", "concept", "amount"} or requested == "amount" and head):
+            # A focused reply may reject a value without repeating the field label.
+            matching = [spec for spec in specs if requested in {spec.name, spec.role}]
+        tail = _REJECTED_TAIL.search(target)
+        bare = bool(role and target == "no")
+        prior_value = retained[-1][1] if retained and not retained[-1][0] else ""
+        prior_text = fold(mask_quotes(prior_value, fill="|"))
+        prior = _BEFORE_REJECTED_FIELD.search(prior_text)
+        # A comma after the last “no” can introduce an affirmative replacement.
+        if prior and prior["cue"] == "no" and not (
+            direct and len(retained) == 1 and _BARE_REJECTION.fullmatch(prior_text)
+        ):
+            prior = None
+        directed = role in {"destination", "iban"} and negated_directive(prior_value)
+        if not (tail or head or prior or bare or directed):
+            retained.append((role, value))
+            continue
+        vetoed = "" if bare else _trim(value[head.end() if head else 0:tail.start() if tail else len(target)])
+        if not role and not matching and vetoed:
+            matching = _unlabelled_rejection(
+                specs, vetoed, context, vocabulary, explicit_amount=bool(head or (tail and tail[0].endswith("no"))),
+            )
+        if not matching or (not role and not vetoed):
+            retained.append((role, value))
+            continue
+        if role == "concept" and not (head or prior or bare or (tail and "," in target[tail.start():])):
+            retained.append((role, value))
+            continue
+        if prior or directed:
+            retained.pop()
+            prefix = _trim(prior_value[:prior.start("cue")]) if prior else ""
+            if prefix and not _BARE_REJECTION.fullmatch(fold(prefix)):
+                retained.append(("", prefix))
+        if directed:
+            rejected.update(_excluded_recipients(matching, vetoed, context, vocabulary))
+            continue
+        names = (_recipient_fields(matching, vetoed, requested, context, vocabulary)
+                 if role == "destination" or all(field.role == "destination" for field in matching)
+                 else [field.name for field in matching])
+        rejected.update(names)
+    return retained, rejected
+
+
+def has_structured_prefix(clauses: list[tuple[str, str]]) -> bool:
+    """A prose concept keeps its weak cues unless the turn has a structured start."""
+    if not clauses or clauses[0][0]:
+        return True
+    prefix = clauses[0][1]
+    return (
+        bool(_NEGATIVE_OR_CONTROL.fullmatch(fold(prefix)))
+        or _transfer_amount(prefix) is not None
+        or _currency_mentions(prefix)[0] is not None
+    )
 
 
 def _targets(
@@ -336,7 +504,7 @@ def _targets(
 
 def extract(
     field: Field, clauses: list[tuple[str, str]], *, expected: bool, implicit: bool, auto: bool,
-    reference: date | None, context: dict, vocabulary: list[str],
+    reference: date | None, context: dict, vocabulary: list[str], fuzzy: bool = True,
 ) -> tuple[list[Match], str | None]:
     kind = field.kind
     targets = _targets(field, clauses, expected, implicit, auto)
@@ -384,7 +552,7 @@ def extract(
             if _is_iban(value):
                 continue
             for alternative in re.split(r"\s+o\s+", value):
-                for match in _choices(alternative, catalog, kind):
+                for match in _choices(alternative, catalog, kind, fuzzy=fuzzy):
                     add(match)
     elif kind == "iban":
         for role, value in targets:

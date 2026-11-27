@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import SchemaError
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
@@ -62,12 +62,26 @@ class SpeechRequest(SpeechOptions):
         return self
 
 
+class SpeechTrace(WireModel):
+    route: Literal["resident", "family", "unavailable"]
+    fallback_reason: str | None = None
+    model: str | None = None
+    gpu: int | None = None
+    input_ms: float = Field(ge=0)
+    queue_ms: float | None = Field(default=None, ge=0)
+    resident_ms: float | None = Field(default=None, ge=0)
+    family_ms: float | None = Field(default=None, ge=0)
+
+
 class SpeechResult(WireModel):
     text: str
     language: str
     duration_s: float | None = Field(ge=0, allow_inf_nan=False)
     ms: float = Field(ge=0, allow_inf_nan=False)
     engine: Literal["faster-whisper", "family"]
+    model: str | None = None
+    gpu: int | None = None
+    trace: SpeechTrace
 
 
 class DictationOptions(SpeechOptions):
@@ -141,6 +155,7 @@ class RulesResult(WireModel):
     confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     warnings: list[str] = Field(default_factory=list)
     ambiguities: dict[str, list[Any]] = Field(default_factory=dict)
+    retracted_fields: list[str] = Field(default_factory=list)
     evidence: dict[str, str] = Field(default_factory=dict)
     field_confidence: dict[str, Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]] = Field(default_factory=dict)
 
@@ -148,6 +163,7 @@ class RulesResult(WireModel):
 class Timings(WireModel):
     transcription: float | None
     rules: float
+    rewrite: float = 0
     validation: float
     total: float
 
@@ -165,6 +181,8 @@ class Ambiguity(WireModel):
 
 
 class DictationResult(WireModel):
+    _retracted_fields: set[str] = PrivateAttr(default_factory=set)
+
     version: Version = VERSION
     raw_transcript: str
     text_clean: str
@@ -175,6 +193,7 @@ class DictationResult(WireModel):
     changed: list[str]
     is_final: bool
     timings_ms: Timings
+    transcription_trace: SpeechTrace | None = None
     warnings: list[str] = Field(default_factory=list)
 
 

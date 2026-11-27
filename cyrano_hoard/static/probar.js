@@ -8,6 +8,8 @@ const copy = {
     refresh: "Actualizar estado", checking: "Consultando…", ready: "Disponible", unavailable: "No disponible",
     family: "Servicio común", cold: "Por cargar", loading: "Cargando", warming: "Calentando",
     busy: "En uso", disabled: "Desactivado", error: "Error del motor", closed: "Cerrado", stopping: "Cerrando",
+    paused: "En pausa", releaseVoice: "Liberar VRAM de voz", resumeVoice: "Reanudar voz",
+    voicePowerError: "No se pudo cambiar el estado de la voz.",
     voiceAbsent: "Sin servicio de voz local", rulesReady: "Reglas disponibles", rulesAbsent: "Reglas sin cargar",
     input: "Entrada", mode: "Modo", free: "Libre", structured: "Estructurado", dictationLanguage: "Idioma del dictado",
     es: "Castellano (España)", en: "Inglés", schema: "Esquema de campos (JSON)", context: "Contexto del turno (JSON)",
@@ -47,6 +49,8 @@ const copy = {
     refresh: "Refresh status", checking: "Checking…", ready: "Available", unavailable: "Unavailable",
     family: "Shared service", cold: "Not yet loaded", loading: "Loading", warming: "Warming up",
     busy: "In use", disabled: "Disabled", error: "Engine error", closed: "Closed", stopping: "Closing",
+    paused: "Paused", releaseVoice: "Release voice VRAM", resumeVoice: "Resume voice",
+    voicePowerError: "Could not change the voice state.",
     voiceAbsent: "Local voice service unavailable", rulesReady: "Rules available", rulesAbsent: "Rules unavailable",
     input: "Input", mode: "Mode", free: "Free", structured: "Structured", dictationLanguage: "Dictation language",
     es: "Spanish (Spain)", en: "English", schema: "Field schema (JSON)", context: "Turn context (JSON)",
@@ -96,6 +100,7 @@ const audioTypes = new Map(Object.entries({
 const resultKeys = ["edits", "fields", "missing", "ambiguous", "changed", "is_final", "timings_ms", "warnings"];
 const state = {
   health: undefined, voice: undefined, healthLoading: false, result: null,
+  voicePowerBusy: false, voicePowerError: false,
   session: null, inputBusy: false, inputMessage: [], inputError: false,
   cases: [], rows: new Map(), files: new Map(), ignored: 0, bankBusy: false,
   bankMessage: ["bankLoading"], bankResults: new Map(),
@@ -124,12 +129,16 @@ function renderHealth() {
   el("speech-engine").textContent = stt?.engine === "family" ? "" :
     [stt?.engine, stt?.model, stt?.gpu == null ? "" : `GPU ${stt.gpu}`].filter(Boolean).join(" · ");
   el("voice-engine").textContent = voice?.engine_id ?? "";
+  el("voice-power").hidden = !voice?.power_available;
+  el("voice-power").disabled = state.voicePowerBusy || state.healthLoading;
+  el("voice-power").textContent = voice?.paused ? t().resumeVoice : t().releaseVoice;
+  renderMessage("voice-power-status", [state.voicePowerError ? "voicePowerError" : ""], state.voicePowerError);
   renderMessage("service-version", [health === undefined ? "checking" : health?.dictation_version ?? "unavailable"]);
   renderMessage("rules-state", [health ? health.rules_ready ? "rulesReady" : "rulesAbsent" : ""]);
   const name = health?.name || "Boltagon's Hoard";
   el("app-name").textContent = name;
   document.title = `${t().try} · ${name}`;
-  el("refresh").disabled = state.healthLoading;
+  el("refresh").disabled = state.healthLoading || state.voicePowerBusy;
 }
 
 function tone(key) {
@@ -149,6 +158,23 @@ async function refreshHealth() {
   ]);
   state.healthLoading = false;
   renderHealth();
+}
+
+async function changeVoicePower() {
+  if (!state.voice?.power_available || state.voicePowerBusy) return;
+  state.voicePowerBusy = true;
+  state.voicePowerError = false;
+  renderHealth();
+  try {
+    state.voice = await client.request("/api/voice/power", "POST", { paused: !state.voice.paused },
+      AbortSignal.timeout(20000));
+  } catch {
+    state.voicePowerError = true;
+    await refreshHealth();
+  } finally {
+    state.voicePowerBusy = false;
+    renderHealth();
+  }
 }
 
 function renderInput() {
@@ -298,10 +324,16 @@ function differences(phrase, result, source) {
   const actualFields = Object.fromEntries(Object.entries(result.fields).map(([key, entry]) => [key, entry.value]));
   const unexpected = ["text_clean", "edits", "missing", "ambiguous"].filter(key => !same(expected[key], result[key]));
   if (!same(expected.fields, actualFields)) unexpected.push("fields");
-  if (!same(Object.keys(expected.fields).sort(), [...result.changed].sort())) unexpected.push("changed");
+  if (!same([...(expected.changed ?? Object.keys(expected.fields))].sort(), [...result.changed].sort())) {
+    unexpected.push("changed");
+  }
   if (!result.is_final) unexpected.push("is_final");
   if (source === "text" && request.text !== result.raw_transcript) unexpected.push("raw_transcript");
-  if (expected.warning && !result.warnings?.includes(expected.warning)) unexpected.push("warnings");
+  if ((expected.warning && !result.warnings?.includes(expected.warning)) ||
+      (expected.confirmation_required !== undefined &&
+       expected.confirmation_required !== Boolean(result.warnings?.includes("confirmation_required")))) {
+    unexpected.push("warnings");
+  }
   if (Object.entries(expected.evidence ?? {}).some(([key, quote]) => result.fields[key]?.quote !== quote) ||
       Object.values(result.fields).some(({ quote }) => !quote || !result.raw_transcript.includes(quote))) {
     unexpected.push("fields.quote");
@@ -475,6 +507,7 @@ el("ui-language").addEventListener("click", () => {
   renderLocale();
 });
 el("refresh").addEventListener("click", refreshHealth);
+el("voice-power").addEventListener("click", changeVoicePower);
 el("input-form").addEventListener("change", renderInput);
 el("input-form").addEventListener("submit", event => {
   event.preventDefault();
