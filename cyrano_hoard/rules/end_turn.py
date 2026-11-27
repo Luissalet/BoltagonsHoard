@@ -10,7 +10,8 @@ from ..contract import DictationOptions, DictationResult, Text, Version, WireMod
 from .quantities import cents_value, fold
 
 SHORT_SILENCE_MS = 650
-LONG_SILENCE_MS = 1750
+CONFIRM_SILENCE_MS = 1500
+LONG_SILENCE_MS = 1650
 
 _CONFIRMATIONS = {
     "si", "si confirmo", "confirmo", "confirmo la transferencia", "adelante",
@@ -70,7 +71,7 @@ def end_turn(request: EndTurnRequest, interpretation: DictationResult) -> EndTur
     """Propose when to finish recording. The caller still owns the final turn and all actions."""
     words = _words(request.text)
     if words in _CONFIRMATIONS and request.dialogue == "confirm":
-        return EndTurnResult(decision="short", silence_ms=SHORT_SILENCE_MS, reason="confirmation")
+        return EndTurnResult(decision="long", silence_ms=CONFIRM_SILENCE_MS, reason="confirmation")
     if words in _CANCELS:
         return EndTurnResult(decision="short", silence_ms=SHORT_SILENCE_MS, reason="cancel")
 

@@ -51,8 +51,8 @@ def test_end_turn_uses_dialogue_and_the_validated_provisional_parse(client, monk
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["reason"] == reason
-    assert result["decision"] == ("long" if reason == "incomplete" else "short")
-    assert result["silence_ms"] == (1750 if reason == "incomplete" else 650)
+    assert result["decision"] == ("long" if reason in {"incomplete", "confirmation"} else "short")
+    assert result["silence_ms"] == {"incomplete": 1650, "confirmation": 1500}.get(reason, 650)
     if reason not in {"confirmation", "cancel"}:
         assert result["interpretation"]["raw_transcript"] == text
         assert result["interpretation"]["is_final"] is False
@@ -80,4 +80,6 @@ def test_end_turn_is_exposed_to_the_same_agent_catalogue(client, tmp_path):
         "name": tool["name"], "arguments": {"version": VERSION, "text": "Sí", "dialogue": "confirm"},
     })
     assert response.status_code == 200
-    assert response.json()["reason"] == "confirmation"
+    assert response.json() == {
+        "decision": "long", "silence_ms": 1500, "reason": "confirmation", "interpretation": None,
+    }
