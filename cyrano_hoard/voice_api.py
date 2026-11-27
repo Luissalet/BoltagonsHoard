@@ -21,15 +21,18 @@ from .voice_engine import VoiceSettings
 
 JobID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 WAIT_S = 55.0
+MAX_VOICE_TEXT_CHARS = 20_000
+MIN_VOICE_SPEED = 0.5
+MAX_VOICE_SPEED = 2.0
 LANGUAGES = {"es": "es-ES", "es-es": "es-ES", "en": "en", "en-us": "en-US", "en-gb": "en-GB"}
 
 
 class VoiceArguments(WireModel):
     version: Literal["cyrano.voice/v0"] = VERSION
-    text: str = Field(min_length=1, max_length=20_000)
+    text: str = Field(min_length=1, max_length=MAX_VOICE_TEXT_CHARS)
     voice: str = Field(default="default", min_length=1, max_length=128)
     lang: str = Field(default="es-ES", min_length=2, max_length=5)
-    speed: float = Field(default=1.0, ge=0.5, le=2.0, allow_inf_nan=False)
+    speed: float = Field(default=1.0, ge=MIN_VOICE_SPEED, le=MAX_VOICE_SPEED, allow_inf_nan=False)
     engine: str | None = Field(default=None, min_length=1, max_length=128)
     wait: bool = Field(default=False, description="Wait up to 55 seconds for the WAV. / Esperar hasta 55 segundos por el WAV.")
 

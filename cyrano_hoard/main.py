@@ -21,11 +21,12 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from . import APP_ID, DEFAULT_PORT, SERVICE, VERSION, __version__, display_name, manifest_path
 from . import probar
+from .audio_compat import CAPABILITIES_PATH, audio_capabilities, audio_routes
 from .contract import (
     Ambiguity, AudioArguments, DictationOptions, DictationRequest, DictationResult, FieldValue,
     RulesResult, SessionAgentFix, SessionAgentTurn, SessionAgentUndo, SessionFix, SessionOpen,
     SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments,
-    Timings, UploadTurn,
+    Timings, UploadTurn, WireModel,
     checked_fields, checked_operations,
 )
 from .hoard_link import family
@@ -302,7 +303,11 @@ def create_app(
 
     voice_router, voice_tools = voice_entry_points(voice)
     app.include_router(voice_router)
+    capabilities = partial(audio_capabilities, name, speech, voice)
+    app.include_router(audio_routes(speech, voice, capabilities))
     tools = (
+        Tool("audio_capabilities", "Discover audio endpoints and limits / Consultar las rutas y límites de audio.",
+             WireModel, ann(read_only=True), lambda _, args: capabilities(), capped=False),
         probar.PHRASE_BANK_TOOL,
         Tool("speech_normalize", "Prepare text for speech / Preparar texto para voz.",
              SpeechNormalizeArguments, ann(read_only=True), lambda _, args: speech_normalize(args), capped=False),
@@ -334,7 +339,7 @@ def create_app(
     ) + voice_tools
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
-        "name": name, "dictation_version": VERSION, "transcription": "resident-then-family" if resident else "family",
+        "name": name, "audio_capabilities_url": CAPABILITIES_PATH, "dictation_version": VERSION, "transcription": "resident-then-family" if resident else "family",
         "rules_ready": rules_ready,
         "tts": voice.health(),
         "stt": resident.health() if resident else {

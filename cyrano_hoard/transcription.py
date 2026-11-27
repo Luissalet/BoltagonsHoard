@@ -40,17 +40,18 @@ def _invalid_audio(message: str) -> AppError:
     return AppError("invalid_audio", message, status=422)
 
 
-def _decode_upload(audio: Audio) -> tuple[bytes, str]:
-    suffix = MIME_SUFFIX.get(audio.mime_type.partition(";")[0].strip().lower())
+def _upload_suffix(mime_type: str) -> str:
+    suffix = MIME_SUFFIX.get(mime_type.partition(";")[0].strip().lower())
     if suffix is None:
         raise _invalid_audio("Unsupported audio type. Use WAV, WebM, Ogg, MP3, M4A, AAC or FLAC.")
+    return suffix
+
+
+def _decode_upload(encoded: str) -> bytes:
     try:
-        content = base64.b64decode(audio.data_base64, validate=True)
+        return base64.b64decode(encoded, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise _invalid_audio("Audio must be plain base64.") from exc
-    if not 0 < len(content) <= MAX_AUDIO_BYTES:
-        raise _invalid_audio("Audio must contain between 1 byte and 12 MiB.")
-    return content, suffix
 
 
 def _readable_file(path: str) -> Path:
@@ -101,8 +102,17 @@ class SpeechTranscription:
 
     def upload(self, audio: Audio, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()
-        content, suffix = _decode_upload(audio)
-        return self._recognize(content, suffix, options, start=start, **settings)
+        suffix = _upload_suffix(audio.mime_type)
+        return self._upload_content(_decode_upload(audio.data_base64), suffix, options, start=start, **settings)
+
+    def upload_bytes(self, content: bytes, mime_type: str, options: SpeechOptions, **settings) -> SpeechResult:
+        start = perf_counter()
+        return self._upload_content(content, _upload_suffix(mime_type), options, start=start, **settings)
+
+    def _upload_content(self, content: bytes, suffix: str, options: SpeechOptions, **settings) -> SpeechResult:
+        if not 0 < len(content) <= MAX_AUDIO_BYTES:
+            raise _invalid_audio("Audio must contain between 1 byte and 12 MiB.")
+        return self._recognize(content, suffix, options, **settings)
 
     def file(self, path: str, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()
