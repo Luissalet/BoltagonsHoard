@@ -25,7 +25,7 @@ from pydantic import Field, StringConstraints
 
 from .contract import Audio, SpeechOptions, WireModel
 from .hoard_link.agentkit import AppError
-from .rules.quantities import AMOUNT, CURRENCY_UNIT, NUMBER_WORDS, cents_value, fold
+from .rules.quantities import AMOUNT, CURRENCY_UNIT, cents_value, fold
 from .rules.speech import prepare_for_synthesis
 from .transcription import SpeechTranscription, _decode_upload
 from .voice_engine import VoiceReference
@@ -44,7 +44,7 @@ Language = Literal["es-ES", "en"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 SPANISH_AMOUNT = re.compile(AMOUNT)
 SPANISH_CURRENCY = re.compile(CURRENCY_UNIT)
-SPANISH_NUMBERS = NUMBER_WORDS - {"y", "un", "una"}
+SPANISH_HOUR = re.compile(r"(\b(?:(?:a|hacia|sobre)\s+las?|son\s+las)\s+)([01]?[0-9]|2[0-3])\.([0-5][0-9])\b")
 
 
 class ProfileRequest(WireModel):
@@ -191,7 +191,8 @@ def _reading(text: str, language: Language) -> tuple[list[str], list[int]]:
             amounts.append(amount)
             return "importe"
 
-        text = SPANISH_AMOUNT.sub(mark_amount, fold(text))
+        text = SPANISH_HOUR.sub(r"\1\2:\3", fold(text))
+        text = SPANISH_AMOUNT.sub(mark_amount, text)
     spoken = prepare_for_synthesis(text, language=language)
     words = re.findall(r"[^\W_]+", fold(spoken) if language == "es-ES" else spoken.casefold())
     return words, amounts
@@ -240,12 +241,7 @@ def validate_take(
                            "La transcripción local no está disponible.", 503, quality=quality) from exc
     actual, actual_amounts = _reading(result.text, take.language)
     errors = word_errors(expected, actual)
-    numbers_match = take.language != "es-ES" or (
-        expected_amounts == actual_amounts
-        and [word for word in expected if word in SPANISH_NUMBERS]
-        == [word for word in actual if word in SPANISH_NUMBERS]
-    )
-    if not actual or not numbers_match or errors > len(expected) // 10:
+    if not actual or expected_amounts != actual_amounts or errors:
         raise ProfileError("profile_transcript_mismatch", "The take does not match the reading text.",
                            "La toma no coincide con el texto de lectura.", quality=quality,
                            transcript=result.text, word_errors=errors)

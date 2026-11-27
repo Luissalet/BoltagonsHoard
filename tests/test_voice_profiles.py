@@ -213,6 +213,11 @@ def test_guided_takes_reject_bad_audio_and_mismatched_transcript(tmp_path):
         stt.text = "El barco gira cerca de la luz"
         reply = client.post(API + "/takes/check", json={"clip": clip()})
         assert reply.status_code == 200 and reply.json()["word_errors"] == 0
+        stt.text = "El barco gira cerca de la luna"
+        long_reading = ("El barco gira cerca de la luz. " + "Hay viento sobre el agua.")
+        stt.text += ". Hay viento sobre el agua."
+        reply = client.post(API + "/takes/check", json={"clip": clip(long_reading)})
+        assert reply.status_code == 422 and reply.json()["detail"]["details"]["word_errors"] == 1
         reply = client.post(API + "/create", json=make_payload(clips=[clip("Mejor el tren nocturno.")], guided=True))
         assert reply.status_code == 422 and reply.json()["detail"]["details"]["clip"] == 1
         reply = client.post(API + "/create", json=make_payload(consent={**make_payload()["consent"], "source": "human"}))
@@ -237,6 +242,17 @@ def test_guided_spanish_numbers_accept_equivalent_currency_format_and_reject_cha
             assert rejected.status_code == 422
             assert rejected.json()["detail"]["code"] == "profile_transcript_mismatch"
             stt.text = correct
+
+
+def test_guided_spanish_hours_accept_a_dot_but_keep_the_value(tmp_path):
+    stt = TranscriptionDouble()
+    app, _, _ = make_app(tmp_path, stt=stt)
+    with TestClient(app, base_url=ORIGIN) as client:
+        take = {"clip": clip("Llegaré mañana sobre las 18:20 si no hay tráfico.")}
+        stt.text = "Llegaré mañana sobre las 18.20 si no hay tráfico."
+        assert client.post(API + "/takes/check", json=take).json()["word_errors"] == 0
+        stt.text = "Llegaré mañana sobre las 18.25 si no hay tráfico."
+        assert client.post(API + "/takes/check", json=take).json()["detail"]["code"] == "profile_transcript_mismatch"
 
 
 def test_delete_cancels_active_jobs_without_leaving_references(tmp_path):
