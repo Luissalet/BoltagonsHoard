@@ -38,6 +38,10 @@ Use `voice_detect_provenance` or `POST /api/voice/provenance/detect` with `{"ver
 
 La caché busca la marca en todo el WAV para conservar también las locuciones que empiezan con una pausa. / The cache searches the whole WAV for the mark, including utterances that start with a pause.
 
+The stream and the WAV carry the same marked PCM. Quality checks on the completed take determine whether it can go into the reusable cache.
+
+El flujo y el WAV contienen el mismo PCM marcado. Los controles de la toma completa determinan si se puede guardar en la caché reutilizable.
+
 ## HTTP y MCP / HTTP and MCP
 
 Every profile request and response uses `cyrano.voice-profile/v1`. The agent tools use the same request fields as the HTTP routes. The local voice service continues to use `cyrano.voice/v0` for synthesis jobs. Errors carry a stable `code`, an English `message` and `details.message_es`.

@@ -9,12 +9,13 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard.voice import PhraseCache
+from cyrano_hoard.main import create_app
+from cyrano_hoard.voice import PhraseCache, ResidentVoice
 from cyrano_hoard.voice_engine import VoiceSettings
 from cyrano_hoard.voice_provenance import (
     VERSION, WATERMARK, add_wav_metadata, detect_pcm, detect_wav, mark_pcm, period_frames, provenance,
 )
-from test_voice_profiles import ORIGIN, create, headers_for, make_app
+from test_voice_profiles import ORIGIN, PORT, RecordingDouble, create, headers_for, make_app
 
 
 def wav_bytes(pcm, rate=8_000):
@@ -177,8 +178,12 @@ def test_hyde_profile_marks_new_and_cached_wav_and_stream(tmp_path):
         assert detect_wav(client.get(plain["audio_url"]).content)["detected"] is False
 
 
-def test_profile_cache_reuses_complete_wav_after_long_leading_pause(tmp_path):
-    app, resident, engine = make_app(tmp_path)
+@pytest.mark.parametrize("check_takes", [False, True])
+def test_profile_cache_reuses_complete_wav_after_long_leading_pause(tmp_path, check_takes):
+    engine = RecordingDouble()
+    resident = ResidentVoice(tmp_path / "voice-cache", factory=lambda: engine, engine_id=engine.engine_id,
+                             check_takes=check_takes, cache_transcriber=lambda *_: engine.observed[-1][0])
+    app = create_app(PORT, data_dir=tmp_path, resident_voice=resident)
     with TestClient(app, base_url=ORIGIN) as client:
         record = create(client, allowed_apps=["hyde"])
         grant = next(row for row in record["grants"] if row["app_id"] == "hyde")
@@ -186,12 +191,16 @@ def test_profile_cache_reuses_complete_wav_after_long_leading_pause(tmp_path):
                 "conversation_id": "hyde-leading-pause", "text": "[[pause:1500ms]] Prueba de voz propia."}
         access = headers_for(grant)
         original = client.post("/api/voice/speak", json=args).raise_for_status().json()
-        assert original["state"] == "succeeded" and not original["cached"]
+        assert original["state"] == "succeeded" and not original["cached"] and not original["quality_warnings"]
         first_wav = client.get(original["audio_url"], headers=access).raise_for_status().content
         with wave.open(io.BytesIO(first_wav)) as wav:
             lead = round(wav.getframerate() * 1.5)
-            assert wav.readframes(lead) == bytes(2 * lead)
+            pcm = wav.readframes(wav.getnframes())
+            assert pcm[:2 * lead] == bytes(2 * lead)
         assert detect_wav(first_wav)["detected"]
+        stream = client.get(original["stream_url"], headers=access).raise_for_status()
+        events = [json.loads(line) for line in stream.iter_lines()]
+        assert b"".join(base64.b64decode(event["data_base64"]) for event in events if event["type"] == "audio") == pcm
         cached_path = resident.get(original["job_id"]).result.path
         written = cached_path.stat().st_mtime_ns
 

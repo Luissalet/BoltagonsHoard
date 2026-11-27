@@ -4,7 +4,7 @@ from array import array
 from math import sqrt
 from sys import byteorder
 
-REVISION = "checked-pcm-3"
+REVISION = "streamed-pcm-4"
 FRAME_S = 0.02
 MAX_TAKE_S = 60
 MAX_SILENCE_S = 1.2
@@ -19,7 +19,7 @@ SUSTAINED_FRAMES = 10
 
 
 class TakeRejected(ValueError):
-    """A synthesis take cannot be played or put in the phrase cache."""
+    """A synthesis take failed a PCM or cache quality check."""
 
 
 def _pcm_samples(pcm: bytes) -> array:
@@ -28,6 +28,44 @@ def _pcm_samples(pcm: bytes) -> array:
     if byteorder != "little":
         samples.byteswap()
     return samples
+
+
+class LiveLeveler:
+    """Set a take's gain on its first voiced packet and limit peaks as packets arrive."""
+
+    def __init__(self) -> None:
+        self.gain: float | None = None
+        self._samples = 0
+        self._clipped = 0
+        self._previous_clipped = False
+        self._consecutive_clipping = False
+
+    @property
+    def clipped(self) -> bool:
+        return self._consecutive_clipping or self._samples > 0 and self._clipped / self._samples >= 0.001
+
+    def apply(self, pcm: bytes) -> bytes:
+        if not isinstance(pcm, bytes) or len(pcm) % 2:
+            raise TakeRejected("invalid_audio")
+        if not pcm:
+            raise TakeRejected("empty_audio")
+        samples = _pcm_samples(pcm)
+        if self.gain is None:
+            rms = sqrt(sum(value * value for value in samples) / len(samples))
+            if rms >= VOICE_FLOOR:
+                peak = max(abs(value) for value in samples)
+                self.gain = min(TARGET_RMS / rms, MAX_GAIN, PEAK_LIMIT / peak)
+        gain = self.gain if self.gain is not None else 1.0
+        for index, value in enumerate(samples):
+            clipped = abs(value) >= 32760
+            self._consecutive_clipping |= clipped and self._previous_clipped
+            self._clipped += clipped
+            self._previous_clipped = clipped
+            samples[index] = max(-PEAK_LIMIT, min(PEAK_LIMIT, round(value * gain)))
+        self._samples += len(samples)
+        if byteorder != "little":
+            samples.byteswap()
+        return samples.tobytes()
 
 
 def _quiet_edge(samples: array, step: int, *, from_end: bool = False) -> int:
@@ -75,8 +113,7 @@ def _reject_level_jump(levels: list[float]) -> None:
             raise TakeRejected("level_jump")
 
 
-def check_and_level(pcm: bytes, sample_rate: int) -> bytes:
-    """Check the take, apply peak-limited gain and trim excess edge silence."""
+def _inspect_take(pcm: bytes, sample_rate: int) -> tuple[array, float, int]:
     if not isinstance(pcm, bytes) or len(pcm) % 2 or sample_rate <= 0:
         raise TakeRejected("invalid_audio")
     if not pcm:
@@ -121,7 +158,18 @@ def check_and_level(pcm: bytes, sample_rate: int) -> bytes:
         raise TakeRejected("long_silence")
     _reject_level_jump(levels)
 
-    rms = sqrt(active_energy / active_frames)
+    return samples, sqrt(active_energy / active_frames), peak
+
+
+def check_take(pcm: bytes, sample_rate: int) -> None:
+    """Check completed audio for disposition in the reusable cache."""
+    _inspect_take(pcm, sample_rate)
+
+
+def check_and_level(pcm: bytes, sample_rate: int) -> bytes:
+    """Check the take, apply peak-limited gain and trim excess edge silence."""
+    samples, rms, peak = _inspect_take(pcm, sample_rate)
+    step = max(1, round(sample_rate * FRAME_S))
     gain = min(TARGET_RMS / rms, MAX_GAIN, PEAK_LIMIT / peak)
     leveled = array("h", (max(-PEAK_LIMIT, min(PEAK_LIMIT, round(value * gain))) for value in samples))
     # Leave room for sentence cadence while preventing two edges from accumulating a long pause.
