@@ -36,3 +36,223 @@ def test_leveling_matches_gain_and_limits_peaks_without_changing_duration():
     limited = array("h", check_and_level(source.tobytes(), RATE))
     assert len(limited) == len(source)
     assert max(limited) == PEAK_LIMIT
+
+
+class Engine:
+    def __init__(self, outputs):
+        self.outputs = iter(outputs)
+        self.seeds = []
+
+    def load(self, stop):
+        pass
+
+    def synthesize(self, text, settings, stop):
+        self.seeds.append(settings.seed)
+        return next(self.outputs)
+
+    def close(self):
+        pass
+
+
+def resident_for(tmp_path, engine, transcribe):
+    from cyrano_hoard.voice import ResidentVoice
+
+    return ResidentVoice(tmp_path, factory=lambda: engine, engine_id="quality-double",
+                         check_takes=True, cache_transcriber=transcribe)
+
+
+def test_second_take_is_the_only_audio_published_and_cache_reuses_it(tmp_path):
+    import hashlib
+
+    from cyrano_hoard.voice_engine import VoiceSettings
+
+    accepted = tone(950)
+    engine = Engine([bytes(RATE), accepted])
+    seen = []
+
+    def transcribe(pcm, rate, lang):
+        seen.append((pcm, rate, lang))
+        return "Las cajas están listas."
+
+    voice = resident_for(tmp_path, engine, transcribe)
+    try:
+        settings = VoiceSettings("default", "es-ES", 1.0)
+        first = voice.submit("Las cajas están listas.", settings, conversation_id="qa-talk")
+        assert voice.view(first, wait_s=5)["state"] == "succeeded"
+        seed = int(hashlib.sha256(b"qa-talk").hexdigest()[:16], 16) & ((1 << 63) - 1)
+        assert engine.seeds == [seed, seed ^ 1]
+        expected = check_and_level(accepted, RATE)
+        assert seen == [(expected, RATE, "es-ES")]
+        assert first.result.pcm() == b"".join(clip.pcm() for clip in first.clips) == expected
+
+        repeated = voice.submit("Las cajas están listas.", settings, conversation_id="qa-talk")
+        assert voice.view(repeated, wait_s=5)["cached"]
+        assert repeated.result.pcm() == expected and engine.seeds == [seed, seed ^ 1]
+    finally:
+        voice.close()
+
+
+def test_two_transcript_mismatches_leave_no_audio_or_cached_entry(tmp_path):
+    from cyrano_hoard.voice_engine import VoiceSettings
+
+    engine = Engine([tone(900), tone(1300)])
+    voice = resident_for(tmp_path, engine, lambda *_: "La caja está vacía.")
+    try:
+        job = voice.submit("La caja está llena.", VoiceSettings("default", "es-ES", 1.0))
+        result = voice.view(job, wait_s=5)
+        assert result["error"]["code"] == "voice_quality_failed"
+        assert result["error"]["cause"]["code"] == "transcript_mismatch"
+        assert len(engine.seeds) == 2 and job.result is None and not job.clips
+        assert not list(tmp_path.rglob("*.wav"))
+    finally:
+        voice.close()
+
+
+def test_acoustically_valid_take_plays_without_transcriber_but_is_not_reused(tmp_path):
+    from cyrano_hoard.voice_engine import VoiceSettings
+
+    engine = Engine([tone(900), tone(1300)])
+    voice = resident_for(tmp_path, engine, lambda *_: None)
+    try:
+        settings = VoiceSettings("default", "en", 1.0)
+        for _ in range(2):
+            job = voice.submit("The boxes are ready.", settings)
+            result = voice.view(job, wait_s=5)
+            assert result["state"] == "succeeded" and not result["cached"]
+            assert job.result.path.parent.name.startswith(".job-")
+        assert len(engine.seeds) == 2 and not list(tmp_path.glob("*.wav"))
+    finally:
+        voice.close()
+
+
+def test_audio_and_cache_wait_for_verification(tmp_path):
+    from threading import Event
+
+    from cyrano_hoard.voice_engine import VoiceSettings
+
+    verifying, finish = Event(), Event()
+
+    def transcribe(*_):
+        verifying.set()
+        assert finish.wait(5)
+        return "The boxes are ready."
+
+    voice = resident_for(tmp_path, Engine([tone(1000)]), transcribe)
+    try:
+        job = voice.submit("The boxes are ready.", VoiceSettings("default", "en", 1.0))
+        assert verifying.wait(5)
+        assert voice.view(job)["state"] == "running"
+        assert not job.clips and not list(tmp_path.rglob("*.wav"))
+        finish.set()
+        assert voice.view(job, wait_s=5)["state"] == "succeeded"
+        assert job.clips and job.result.path.is_file()
+    finally:
+        finish.set()
+        voice.close()
+
+
+def test_cached_transcript_accepts_amount_format_but_keeps_value():
+    from cyrano_hoard.voice_quality import transcript_matches
+
+    assert transcript_matches("Confirma veinticinco euros.", "Confirma 25 €.", "es-ES")
+    assert not transcript_matches("Confirma veinticinco euros.", "Confirma 27 €.", "es-ES")
+
+
+def test_inference_packets_remain_private_until_the_whole_take_passes(tmp_path, monkeypatch):
+    from threading import Event
+
+    from cyrano_hoard import voice as service
+    from cyrano_hoard.voice_engine import VoiceSettings
+
+    first_packet, finish = Event(), Event()
+
+    class PipeDouble(Engine):
+        def process_status(self):
+            return {"state": "ready", "pid": None}
+
+        def stream_pcm(self, text, settings, stop):
+            self.seeds.append(settings.seed)
+            if len(self.seeds) == 1:
+                yield tone(800)
+                first_packet.set()
+                assert finish.wait(5)
+                yield bytes(RATE * 3)
+            else:
+                yield tone(1100)
+
+    monkeypatch.setattr(service, "ProcessVoiceEngine", PipeDouble)
+    engine = PipeDouble([])
+    voice = resident_for(tmp_path, engine, lambda *_: "The boxes are ready.")
+    try:
+        job = voice.submit("The boxes are ready.", VoiceSettings("default", "en", 1.0))
+        assert first_packet.wait(5)
+        assert not job.clips and not list(tmp_path.rglob("*.wav"))
+        finish.set()
+        assert voice.view(job, wait_s=5)["state"] == "succeeded"
+        assert len(engine.seeds) == 2 and job.result.pcm() == check_and_level(tone(1100), RATE)
+    finally:
+        finish.set()
+        voice.close()
+
+
+def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkeypatch):
+    import asyncio
+    import base64
+    import io
+    import json
+    import wave
+    from urllib.parse import urlsplit
+
+    from fastapi.testclient import TestClient
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from cyrano_hoard.hoard_link import bridge as transport
+    from cyrano_hoard.main import create_app
+    from cyrano_hoard.mcp import _DisplayNameBridge
+
+    port = 59543
+    origin = f"http://127.0.0.1:{port}"
+    data = tmp_path / "profile"
+    engine = Engine([bytes(RATE), tone(1000)])
+    voice = resident_for(data / "cache", engine, lambda *_: "The boxes are ready.")
+    app = create_app(port, data_dir=data, resident_voice=voice)
+    bridge = _DisplayNameBridge(app="cyrano", service="cyrano-hoard", package="cyrano_hoard", default_port=port,
+                               base_url=origin, token_file=data / "mcp-token", autostart=False)
+    monkeypatch.delenv("CYRANO_TOKEN", raising=False)
+    monkeypatch.setenv("CYRANO_TOKEN_FILE", str(data / "mcp-token"))
+
+    with TestClient(app, base_url=origin) as browserless:
+        def get(url, timeout):
+            assert url.startswith(origin + "/")
+            return browserless.get(urlsplit(url).path).json()
+
+        async def post(url, payload, headers, timeout):
+            assert url.startswith(origin + "/")
+            reply = await asyncio.to_thread(browserless.post, urlsplit(url).path, json=payload, headers=headers)
+            return reply.status_code, reply.json(), reply.text
+
+        monkeypatch.setattr(transport, "_get_blocking", get)
+        monkeypatch.setattr(transport, "_post", post)
+
+        async def exercise():
+            async with create_connected_server_and_client_session(bridge.build_server()) as agent:
+                controls = []
+                for expected_cache in (False, True):
+                    reply = await agent.call_tool("voice_speak", {
+                        "text": "The boxes are ready.", "lang": "en", "wait": True, "conversation_id": "mpc-check",
+                    })
+                    assert not reply.isError, reply
+                    job = reply.structuredContent
+                    assert job["cached"] is expected_cache and job["state"] == "succeeded"
+                    stream = browserless.get(job["stream_url"])
+                    assert stream.status_code == 200
+                    events = [json.loads(line) for line in stream.iter_lines()]
+                    pcm = b"".join(base64.b64decode(event["data_base64"])
+                                   for event in events if event["type"] == "audio")
+                    with wave.open(io.BytesIO(browserless.get(job["audio_url"]).content), "rb") as wav:
+                        assert pcm == wav.readframes(wav.getnframes())
+                    controls.append(pcm)
+                assert controls == [check_and_level(tone(1000), RATE)] * 2
+
+        asyncio.run(exercise())
+    assert len(engine.seeds) == 2

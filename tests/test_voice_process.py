@@ -110,6 +110,7 @@ from types import SimpleNamespace
 sys.path.insert(0, REPO_ROOT)
 
 inferences = []
+seeds = []
 prompts = {}
 if os.environ.get("CYRANO_TEST_VOICE_DOUBLE") == "1":
     def generate(**args):
@@ -118,7 +119,7 @@ if os.environ.get("CYRANO_TEST_VOICE_DOUBLE") == "1":
         inferences.append({"text": args["text"], "wav": wav, "transcript": transcript})
         yield [0.1] * 3840, 24000, {}
     cuda = SimpleNamespace(device_count=lambda: 1, set_device=lambda _: None, is_initialized=lambda: False)
-    sys.modules["torch"] = SimpleNamespace(cuda=cuda, bfloat16=object())
+    sys.modules["torch"] = SimpleNamespace(cuda=cuda, bfloat16=object(), manual_seed=seeds.append)
     runtime = SimpleNamespace(from_pretrained=lambda *a, **k: SimpleNamespace(
         generate_voice_clone_streaming=generate, _voice_prompt_cache=prompts,
     ))
@@ -132,6 +133,7 @@ def record_modules(engine):
     report = Path(os.environ["CYRANO_TEST_VOICE_MODULES"])
     report.write_text(json.dumps({"pid": os.getpid(),
                                   "inferences": inferences, "prompt_refs": [key[0] for key in prompts],
+                                  "seeds": seeds,
                                   "modules": sorted(name for name, module in sys.modules.copy().items()
                                                     if module is not None)}), encoding="utf-8")
     return original_memory(engine)
@@ -269,8 +271,19 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
             super().__init__(*args, worker=script, **kwargs)
 
     monkeypatch.setattr(voice_service, "ProcessVoiceEngine", ReportingChild)
+    class Recognizer:
+        enabled, gpu = True, None
+
+        def recognize(self, content, *, language, prompt, hotwords, **_):
+            assert content.startswith(b"RIFF") and not prompt and not hotwords
+            heard = "Process check." if language == "en" else "Confirma 25 €."
+            return heard, language, 0.16
+
+        def close(self):
+            pass
+
     app = create_app(64891, data_dir=tmp_path / "app", hub_client=voice_factory.hub_client,
-                     transcriber=lambda *args, **kwargs: None)
+                     transcriber=lambda *args, **kwargs: None, resident_stt=Recognizer())
     with TestClient(app, base_url=ORIGIN) as client:
         reply = client.post("/api/voice/speak", json={"text": "Process check.", "lang": "en", "wait": True})
         assert reply.status_code == 200 and reply.json()["state"] == "succeeded", reply.text
@@ -298,6 +311,7 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
             "text": "Confirma veinticinco euros.", "wav": str(profile_dir / "reference.wav"), "transcript": LINE,
         }]
         assert child["prompt_refs"] == [str(wav)]
+        assert len(child["seeds"]) == 1 and isinstance(child["seeds"][0], int)
         assert delete(client, profile).status_code == 200
         assert not profile_dir.exists()
         status = client.get("/api/voice/status").json()

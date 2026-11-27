@@ -274,7 +274,7 @@ def test_vox_warmup_is_opt_in_and_does_not_enter_cache(tmp_path, monkeypatch, en
 
     def synthesize(text, settings, stop):
         events.append(text)
-        return bytes(1600)
+        return b"\x00\x04\x00\xfc" * 400
 
     class ConfigDouble:
         def cache_revision(self):
@@ -298,7 +298,8 @@ def test_vox_warmup_is_opt_in_and_does_not_enter_cache(tmp_path, monkeypatch, en
     monkeypatch.setattr(vox_voice.VoxConfig, "from_env", ConfigDouble)
     monkeypatch.setattr(voice_module, "ProcessVoiceEngine", VoxDouble)
     hub = SimpleNamespace(available=True)
-    voice = ResidentVoice.from_env(tmp_path, hub_client=hub)
+    voice = ResidentVoice.from_env(tmp_path, hub_client=hub,
+                                   cache_transcriber=lambda *_: "Confirma un euro.")
     try:
         voice.start()
         if not enabled:

@@ -91,3 +91,34 @@ def check_and_level(pcm: bytes, sample_rate: int) -> bytes:
     if byteorder != "little":
         leveled.byteswap()
     return leveled.tobytes()
+
+
+def transcript_matches(expected: str, recognized: str, lang: str) -> bool:
+    from .voice_profiles import _reading
+
+    locale = "es-ES" if lang.lower().split("-")[0] == "es" else "en"
+    words, amounts = _reading(expected, locale)
+    return bool(words) and (words, amounts) == _reading(recognized, locale)
+
+
+def transcribe_take(speech, pcm: bytes, sample_rate: int, lang: str) -> str | None:
+    import base64
+    import io
+    import wave
+
+    from .contract import Audio, SpeechOptions
+    from .hoard_link.agentkit import AppError
+
+    with io.BytesIO() as output:
+        with wave.open(output, "wb") as wav:
+            wav.setparams((1, 2, sample_rate, 0, "NONE", ""))
+            wav.writeframes(pcm)
+        encoded = base64.b64encode(output.getvalue()).decode("ascii")
+    try:
+        result = speech.upload(Audio(mime_type="audio/wav", data_base64=encoded),
+                               SpeechOptions(language=lang), fallback=False)
+    except AppError as exc:
+        if exc.code != "transcription_unavailable":
+            raise
+        return None
+    return result.text

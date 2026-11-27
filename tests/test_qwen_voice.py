@@ -133,8 +133,20 @@ def test_default_prewarm_executes_one_request_and_shared_routes_serve_qwen_pcm(p
         FasterQwen3TTS=SimpleNamespace(from_pretrained=load),
     ))
 
+    class Recognizer:
+        enabled, gpu = True, None
+
+        def recognize(self, content, *, language, prompt, hotwords, **_):
+            assert content.startswith(b"RIFF") and language == "en" and not prompt and not hotwords
+            return next(expected), language, 1.0
+
+        def close(self):
+            pass
+
+    expected = iter(("First stop.", "Second stop."))
     folder = tmp_path / "app"
-    app = create_app(port=59446, data_dir=folder, hub_client=hub, transcriber=lambda *args, **kwargs: None)
+    app = create_app(port=59446, data_dir=folder, hub_client=hub,
+                     transcriber=lambda *args, **kwargs: None, resident_stt=Recognizer())
     with TestClient(app, base_url="http://127.0.0.1:59446") as client:
         assert warm_started.wait(2)
         assert client.get("/api/voice/status").json()["state"] == "loading"
