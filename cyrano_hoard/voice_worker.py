@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from contextlib import closing
+from importlib import import_module
 from pathlib import Path
 from queue import Queue
 from threading import Event, Lock, Thread
@@ -85,29 +86,31 @@ def engine_from_request(request: dict):
     return engine
 
 
-def read_requests(requests: Queue, stops: dict[int, Event], lock: Lock, max_message: int) -> None:
-    # Keep the reader off Python's standard stream, which the interpreter
-    # may close during a load error while this thread is still in a read.
-    with os.fdopen(os.dup(sys.stdin.fileno()), "rb") as source:
+def read_message(source, max_message: int) -> dict:
+    line = source.readline(max_message + 1)
+    if not line:
+        # On non-Windows the owner's pipe also serves as a liveness check.
+        os._exit(0)
+    if len(line) > max_message or not line.endswith(b"\n"):
+        raise ValueError("Invalid IPC frame")
+    message = json.loads(line)
+    if not isinstance(message, dict):
+        raise ValueError("Invalid IPC message")
+    return message
+
+
+def read_requests(source, requests: Queue, stops: dict[int, Event], lock: Lock, max_message: int) -> None:
+    with source:
         while True:
             try:
-                line = source.readline(max_message + 1)
-            except OSError:
-                os._exit(2)
-            if not line:
-                # On non-Windows the owner's pipe also serves as a liveness check.
-                os._exit(0)
-            if len(line) > max_message or not line.endswith(b"\n"):
-                os._exit(2)
-            try:
-                message = json.loads(line)
+                message = read_message(source, max_message)
                 operation = message["op"]
-                request_id = message["request_id"] if operation in {"cancel", "synthesize"} else None
-                if request_id is not None and type(request_id) is not int:
+                if operation not in {"cancel", "synthesize", "close"}:
+                    raise ValueError("Unexpected voice request")
+                request_id = None if operation == "close" else message["request_id"]
+                if operation != "close" and type(request_id) is not int:
                     raise ValueError("Invalid synthesis request ID")
-                if operation in {"cancel", "synthesize"} and request_id is None:
-                    raise ValueError("Missing synthesis request ID")
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, OSError, TypeError, ValueError):
                 os._exit(2)
             with lock:
                 if operation == "cancel":
@@ -145,65 +148,68 @@ def main(job_name: str, parent_pid: int) -> int:
     requests: Queue = Queue()
     stops: dict[int, Event] = {}
     lock = Lock()
-    reader = Thread(target=read_requests, args=(requests, stops, lock, MAX_VOICE_IPC_MESSAGE), daemon=True)
-    reader.start()
+    # Own a separate file so shutdown cannot block on Python's stdin buffer.
+    source = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
     engine = None
-    request_engine = None
     try:
+        try:
+            initial = read_message(source, MAX_VOICE_IPC_MESSAGE)
+            if initial["op"] != "load":
+                raise ValueError("Expected voice load request")
+            request_engine = initial["engine"]
+            engine = engine_from_request(initial)
+            engine.load_reserved(Event())
+            # Initialize native audio conversion before blocking on the pipe
+            # from a second thread. Lazy NumPy loading can stall on Windows.
+            import_module("numpy")
+            reply({"ok": True, "pid": os.getpid(), "sample_rate": engine.sample_rate,
+                   "memory": resident_memory(engine)})
+        except Exception as exc:
+            source.close()
+            reply({"ok": False, "error": type(exc).__name__})
+            return 1
+        Thread(target=read_requests, args=(source, requests, stops, lock, MAX_VOICE_IPC_MESSAGE),
+               daemon=True).start()
+
         while True:
             message, stop = requests.get()
-            operation = message["op"]
-            if operation == "close":
+            if message["op"] == "close":
                 break
+            request_id = message["request_id"]
             try:
-                if operation == "load" and engine is None:
-                    request_engine = message["engine"]
-                    engine = engine_from_request(message)
-                    engine.load_reserved(stop)
-                    result = {"ok": True, "pid": os.getpid(), "sample_rate": engine.sample_rate,
-                              "memory": resident_memory(engine)}
-                elif operation == "synthesize" and engine is not None:
-                    request_id = message["request_id"]
-                    wire_settings = message["settings"]
-                    if reference := wire_settings.get("reference"):
-                        reference["wav"] = Path(reference["wav"])
-                        reference["cache_dir"] = Path(reference["cache_dir"])
-                        wire_settings["reference"] = VoiceReference(**reference)
-                    settings = VoiceSettings(**wire_settings)
-                    result = {"ok": True}
-                    with closing(synthesis_blocks(engine, request_engine, message, settings, stop)) as blocks:
-                        for pcm in blocks:
+                wire_settings = message["settings"]
+                if reference := wire_settings.get("reference"):
+                    reference["wav"] = Path(reference["wav"])
+                    reference["cache_dir"] = Path(reference["cache_dir"])
+                    wire_settings["reference"] = VoiceReference(**reference)
+                settings = VoiceSettings(**wire_settings)
+                result = {"ok": True}
+                packet_bytes = engine.sample_rate * 2 * 160 // 1000
+                with closing(synthesis_blocks(engine, request_engine, message, settings, stop)) as blocks:
+                    for pcm in blocks:
+                        if stop.is_set():
+                            raise VoiceStopped()
+                        if not message["engine_stream"]:
+                            result["pcm"] = base64.b64encode(pcm).decode("ascii")
+                            continue
+                        for offset in range(0, len(pcm), packet_bytes):
                             if stop.is_set():
                                 raise VoiceStopped()
-                            if not message["engine_stream"]:
-                                result["pcm"] = base64.b64encode(pcm).decode("ascii")
-                                continue
-                            packet_bytes = engine.sample_rate * 2 * 160 // 1000
-                            for offset in range(0, len(pcm), packet_bytes):
-                                if stop.is_set():
-                                    raise VoiceStopped()
-                                packet = pcm[offset:offset + packet_bytes]
-                                reply({"ok": True, "request_id": request_id, "more": True,
-                                       "pcm": base64.b64encode(packet).decode("ascii")})
-                            if stop.is_set():
-                                raise VoiceStopped()
-                    result["memory"] = resident_memory(engine)
-                else:
-                    raise ValueError("Unexpected child voice request")
+                            packet = pcm[offset:offset + packet_bytes]
+                            reply({"ok": True, "request_id": request_id, "more": True,
+                                   "pcm": base64.b64encode(packet).decode("ascii")})
+                        if stop.is_set():
+                            raise VoiceStopped()
+                result["memory"] = resident_memory(engine)
             except VoiceStopped:
                 result = {"ok": True, "cancelled": True}
             except Exception as exc:
                 result = {"ok": False, "error": type(exc).__name__}
-            if operation == "synthesize":
-                with lock:
-                    stops.pop(message["request_id"])
-                    if stop.is_set() and result["ok"]:
-                        result = {"ok": True, "cancelled": True}
-                reply({**result, "request_id": message["request_id"]})
-            else:
-                reply(result)
-                if operation == "load" and not result.get("pid"):
-                    return 1
+            with lock:
+                stops.pop(request_id)
+                if stop.is_set() and result["ok"]:
+                    result = {"ok": True, "cancelled": True}
+            reply({**result, "request_id": request_id})
     finally:
         if engine is not None:
             engine.close()
