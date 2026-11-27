@@ -1,0 +1,93 @@
+"""Acoustic checks and level matching for a complete PCM16 synthesis take."""
+
+from array import array
+from math import sqrt
+from sys import byteorder
+
+REVISION = "checked-pcm-1"
+FRAME_S = 0.02
+MAX_TAKE_S = 60
+MAX_SILENCE_S = 1.2
+VOICE_FLOOR = 32768 * 10 ** (-55 / 20)
+TARGET_RMS = 32768 * 10 ** (-20 / 20)
+PEAK_LIMIT = int(32768 * 10 ** (-1 / 20))
+MAX_GAIN = 10 ** (18 / 20)
+JUMP_RATIO = 10 ** (18 / 20)
+STEADY_RATIO = 10 ** (6 / 20)
+
+
+class TakeRejected(ValueError):
+    """A synthesis take cannot be played or put in the phrase cache."""
+
+
+def _reject_level_jump(levels: list[float]) -> None:
+    # Require sustained, relatively steady speech on both sides of a step.
+    # An isolated consonant or a change following a pause is not a jump.
+    sustained = 10
+    for index in range(sustained, len(levels) - sustained + 1):
+        left = levels[index - sustained:index]
+        right = levels[index:index + sustained]
+        left_min, right_min = min(left), min(right)
+        if min(left_min, right_min) < VOICE_FLOOR:
+            continue
+        if max(left) > left_min * STEADY_RATIO or max(right) > right_min * STEADY_RATIO:
+            continue
+        if max(left_min, right_min) > min(max(left), max(right)) * JUMP_RATIO:
+            raise TakeRejected("level_jump")
+
+
+def check_and_level(pcm: bytes, sample_rate: int) -> bytes:
+    """Reject damaged or silent takes and apply a single peak-limited gain."""
+    if not isinstance(pcm, bytes) or len(pcm) % 2 or sample_rate <= 0:
+        raise TakeRejected("invalid_audio")
+    if not pcm:
+        raise TakeRejected("empty_audio")
+    if len(pcm) > 2 * sample_rate * MAX_TAKE_S:
+        raise TakeRejected("audio_too_long")
+
+    samples = array("h")
+    samples.frombytes(pcm)
+    if byteorder != "little":
+        samples.byteswap()
+    clipped = 0
+    previous_clipped = False
+    peak = 0
+    for value in samples:
+        amplitude = abs(value)
+        peak = max(peak, amplitude)
+        at_ceiling = amplitude >= 32760
+        if at_ceiling and previous_clipped:
+            raise TakeRejected("clipping")
+        clipped += at_ceiling
+        previous_clipped = at_ceiling
+    if clipped / len(samples) >= 0.001:
+        raise TakeRejected("clipping")
+
+    step = max(1, round(sample_rate * FRAME_S))
+    levels = []
+    active_energy, active_frames = 0, 0
+    quiet_frames = longest_quiet = 0
+    for begin in range(0, len(samples), step):
+        block = samples[begin:begin + step]
+        energy = sum(sample * sample for sample in block)
+        level = sqrt(energy / len(block))
+        levels.append(level)
+        if level >= VOICE_FLOOR:
+            active_energy += energy
+            active_frames += len(block)
+            quiet_frames = 0
+        else:
+            quiet_frames += len(block)
+            longest_quiet = max(longest_quiet, quiet_frames)
+    if active_frames < round(sample_rate * 0.08):
+        raise TakeRejected("silence")
+    if longest_quiet > round(sample_rate * MAX_SILENCE_S):
+        raise TakeRejected("long_silence")
+    _reject_level_jump(levels)
+
+    rms = sqrt(active_energy / active_frames)
+    gain = min(TARGET_RMS / rms, MAX_GAIN, PEAK_LIMIT / peak)
+    leveled = array("h", (max(-PEAK_LIMIT, min(PEAK_LIMIT, round(value * gain))) for value in samples))
+    if byteorder != "little":
+        leveled.byteswap()
+    return leveled.tobytes()
