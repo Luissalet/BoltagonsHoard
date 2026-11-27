@@ -25,6 +25,7 @@ from pydantic import Field, StringConstraints
 
 from .contract import Audio, SpeechOptions, WireModel
 from .hoard_link.agentkit import AppError
+from .rules.quantities import AMOUNT, CURRENCY_UNIT, NUMBER_WORDS, cents_value, fold
 from .rules.speech import prepare_for_synthesis
 from .transcription import SpeechTranscription, _decode_upload
 from .voice_engine import VoiceReference
@@ -41,6 +42,9 @@ AppId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
 Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{43}$")]
 Language = Literal["es-ES", "en"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+SPANISH_AMOUNT = re.compile(AMOUNT)
+SPANISH_CURRENCY = re.compile(CURRENCY_UNIT)
+SPANISH_NUMBERS = NUMBER_WORDS - {"y", "un", "una"}
 
 
 class ProfileRequest(WireModel):
@@ -176,9 +180,21 @@ def _resample(samples: array, rate: int) -> array:
     return result
 
 
-def _words(text: str, language: Language) -> list[str]:
+def _reading(text: str, language: Language) -> tuple[list[str], list[int]]:
+    amounts = []
+    if language == "es-ES":
+        def mark_amount(match: re.Match[str]) -> str:
+            phrase = match.group()
+            amount = cents_value(phrase) if SPANISH_CURRENCY.search(phrase) else None
+            if amount is None:
+                return phrase
+            amounts.append(amount)
+            return "importe"
+
+        text = SPANISH_AMOUNT.sub(mark_amount, fold(text))
     spoken = prepare_for_synthesis(text, language=language)
-    return re.findall(r"[^\W_]+", spoken.casefold())
+    words = re.findall(r"[^\W_]+", fold(spoken) if language == "es-ES" else spoken.casefold())
+    return words, amounts
 
 
 def word_errors(expected: list[str], actual: list[str]) -> int:
@@ -211,7 +227,7 @@ def validate_take(
         if rejected:
             raise ProfileError(code, en, es, quality=quality)
 
-    expected = _words(take.clip.transcript, take.language)
+    expected, expected_amounts = _reading(take.clip.transcript, take.language)
     if not expected:
         raise ProfileError("profile_empty_transcript", "Enter the words spoken in the clip.",
                            "Indica las palabras que se oyen en el clip.")
@@ -222,9 +238,14 @@ def validate_take(
     except AppError as exc:
         raise ProfileError("profile_transcription_unavailable", "Local transcription is unavailable.",
                            "La transcripción local no está disponible.", 503, quality=quality) from exc
-    actual = _words(result.text, take.language)
+    actual, actual_amounts = _reading(result.text, take.language)
     errors = word_errors(expected, actual)
-    if not actual or errors > len(expected) // 10:
+    numbers_match = take.language != "es-ES" or (
+        expected_amounts == actual_amounts
+        and [word for word in expected if word in SPANISH_NUMBERS]
+        == [word for word in actual if word in SPANISH_NUMBERS]
+    )
+    if not actual or not numbers_match or errors > len(expected) // 10:
         raise ProfileError("profile_transcript_mismatch", "The take does not match the reading text.",
                            "La toma no coincide con el texto de lectura.", quality=quality,
                            transcript=result.text, word_errors=errors)

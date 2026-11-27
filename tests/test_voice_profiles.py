@@ -220,6 +220,25 @@ def test_guided_takes_reject_bad_audio_and_mismatched_transcript(tmp_path):
         assert not (tmp_path / "voice-profiles").exists()
 
 
+def test_guided_spanish_numbers_accept_equivalent_currency_format_and_reject_changes(tmp_path):
+    stt = TranscriptionDouble()
+    app, _, _ = make_app(tmp_path, stt=stt)
+    with TestClient(app, base_url=ORIGIN) as client:
+        reading = client.get(API + "/guide").json()["passes"][1]["spoken"]
+        stt.text = "El 28 de abril, a las 9 y 35, pese 3,5 kilos. En la caja quedaron 16,42 euros."
+        take = {"clip": clip(reading)}
+        accepted = client.post(API + "/takes/check", json=take)
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["word_errors"] == 0
+        for original, changed in (("16,42", "17,42"), ("28", "27")):
+            correct = stt.text
+            stt.text = correct.replace(original, changed)
+            rejected = client.post(API + "/takes/check", json=take)
+            assert rejected.status_code == 422
+            assert rejected.json()["detail"]["code"] == "profile_transcript_mismatch"
+            stt.text = correct
+
+
 def test_delete_cancels_active_jobs_without_leaving_references(tmp_path):
     class HeldEngine(RecordingDouble):
         started = Event()
