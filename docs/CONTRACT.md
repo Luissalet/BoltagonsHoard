@@ -50,6 +50,14 @@ Each field contains its normalized `value` and a literal `quote` from the raw in
 
 Stage timings are milliseconds. Text skips transcription and gives that stage a null time.
 
+### Confirmation after a structured correction
+
+An explicit rejection such as «a Marta, no», «a ese no» or «el importe no es 25 euros» can clear a field. The result omits the retracted value from `fields`, includes the field in `changed`, and returns `{"field":"destination_contact_id","candidates":[]}` in `ambiguous` for an unresolved recipient. It cites only accepted replacement values. The stateless route accepts current field values in `context.draft` to locate the active destination slot for pronouns. Sessions use the values they already hold. If the utterance identifies only a destination and its slot is unknown, each possible destination slot is marked unresolved.
+
+On a final result with `warnings: ["confirmation_required"]` (possibly alongside other warnings), discard any previous approval of the draft. Apply validated proposals and clear explicitly retracted fields, including values entered manually. Ask for the missing or ambiguous value first. Once a recipient is available, show the resolved recipient prominently and request explicit confirmation before applying the action. Stateless callers carry the confirmation requirement into later turns. Sessions retain this warning while the draft is being resolved. Only the application can collect confirmation and apply the action.
+
+A bare correction marker such as «no, mejor» or «perdón» supplies no concept. A complete turn such as «25 euros a Pablo por el alquiler» can supply an amount, recipient, and concept while `context.field` is `"concept"`.
+
 ## Draft edit commands
 
 Free dictation (omit `schema`) can propose an edit to the text snapshot in `context.draft`. Choose the mode per utterance with `context.edit_mode`.
@@ -122,11 +130,11 @@ Session creation accepts version, language, vocabulary, schema and context. Rout
 | `DELETE /{session_id}` | — | Cancels the session |
 | `POST /{session_id}/undo` | `{"undo_token":"…"}` | Undoes the latest session write |
 
-Session routes return `session_id`, `state`, `revision`, `expires_in_s`, `result`, and `undo_token`. Final turns merge their validated fields. A new ambiguity clears the previous spoken value of that field while preserving a typed value. A typed value holds until the user changes or clears it. A provisional turn previews proposed values without advancing the revision. Stale concurrent writes return 409 `session_changed`. Sessions are in memory and expire after 15 minutes of inactivity. Cancellation can be undone within that window. The app handles questions, confirmation and application actions.
+Session routes return `session_id`, `state`, `revision`, `expires_in_s`, `result`, and `undo_token`. Final turns merge their validated fields. A new ambiguity clears the previous spoken value of that field. Typed values hold until the user changes them, clears them, or explicitly rejects the field in a final turn. A provisional turn previews proposed values without advancing the revision. Stale concurrent writes return 409 `session_changed`. Sessions are in memory and expire after 15 minutes of inactivity. Cancellation can be undone within that window. The app handles questions, confirmation and application actions.
 
 ## Rules interface
 
-Provide `cyrano_hoard.rules.understand(text, *, language, vocabulary, schema, context)`. The mapping contains `text` and may contain plain extracted `fields`, `evidence` per field, `ambiguities` per field, `operations`, `confidence`, `field_confidence`, and diagnostic `warnings`. Cyrano checks the values and evidence. If rules omit evidence for a valid field, the quote is the complete raw utterance. Cyrano rejects an explicit quote missing from the original text. It infers missing and changed fields from session state and the declared schema.
+Provide `cyrano_hoard.rules.understand(text, *, language, vocabulary, schema, context)`. The mapping contains `text` and may contain plain extracted `fields`, `evidence` per field, `ambiguities` per field, `operations`, `confidence`, `field_confidence`, diagnostic `warnings`, and `retracted_fields` for explicitly rejected properties, including those with a replacement. Cyrano checks the values and evidence. If rules omit evidence for a valid field, the quote is the complete raw utterance. Cyrano rejects an explicit quote missing from the original text. It infers missing and changed fields from session state and the declared schema.
 
 The simulated transfer can declare `source_account_id`, `destination_account_id`, `destination_contact_id`, `destination_iban`, `amount_cents`, and `concept`. The banking app applies its exactly-one destination condition and confirms independently.
 

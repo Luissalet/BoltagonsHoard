@@ -62,6 +62,10 @@ _NEGATIVE_REQUEST = re.compile(
     r"(?:hacer(?:\s+una)?\s+transferencia|transfier\w*|transfer\w*|envi(?:ar|es|eis)|hagas|mandes)\b"
 )
 _CONCEPT = re.compile(r"\bconcepto\b")
+_REPAIR_ONLY = re.compile(rf"(?:{_AMOUNT_MARKERS}|{_AMOUNT_RETRACTION})")
+_STRUCTURED_REPAIR_START = re.compile(
+    rf"^(?:{_REPAIR_MARKER}|{_AMOUNT_RETRACTION}|no)\s*[,;:]\s*"
+)
 
 
 def _replace(text: str, pattern: re.Pattern, replacement) -> str:
@@ -177,6 +181,27 @@ def strip_amount_repair_prefix(text: str) -> str:
     if replacement and cents_value(replacement.rstrip(" \t.,;:!?…")) is not None:
         return replacement
     return text
+
+
+def repair_only(text: str) -> bool:
+    phrase = fold(mask_quotes(text, fill="|")).strip(" \t¡¿.!?…")
+    return phrase != "no" and bool(_REPAIR_ONLY.fullmatch(phrase))
+
+
+def strip_concept_repair_prefix(text: str) -> str:
+    marker = _STRUCTURED_REPAIR_START.match(fold(text))
+    return text[marker.end():] if marker and text[marker.end():] else text
+
+
+def structured_repair(text: str) -> bool:
+    phrase = fold(mask_quotes(text, fill="|")).strip(" \t¡¿")
+    return (
+        bool(_STRUCTURED_REPAIR_START.match(phrase) or _REPAIR_PREFIX.match(phrase))
+        or repair_only(text)
+        or any(pattern.search(phrase) for pattern in (
+            _DESTINATION_REPAIR, _SOURCE_REPAIR, _LABELED_AMOUNT_REPAIR, _AMOUNT_REPAIR, _DATE_REPAIR,
+        ))
+    )
 
 
 def has_amount_correction(text: str) -> bool:

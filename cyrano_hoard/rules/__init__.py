@@ -7,15 +7,18 @@ from datetime import date
 from difflib import SequenceMatcher
 import re
 from typing import Any
+from unicodedata import normalize
 
 from .clean import (
     amount_repair_tail, cancelled, clean_text, has_amount_correction, is_edit_command, is_rewrite_command,
-    negated_request,
+    negated_request, repair_only, strip_concept_repair_prefix, structured_repair,
     strip_amount_repair_prefix,
     strip_repair_prefix,
 )
 from .edits import propose
-from .fields import Field, Match, extract, split_turn
+from .fields import (
+    Field, Match, extract, has_structured_prefix, remove_rejected_clauses, split_turn, transfer_with_reason,
+)
 from .quantities import AMOUNT, CURRENCY_UNIT, cents_value, fold
 
 
@@ -103,12 +106,12 @@ def _analyze(
     elif is_edit_command(cleaned, context.get("draft")):
         output["warnings"].append("edit_not_supported")
         return output
-    if not cleaned or cancelled(cleaned) or negated_request(cleaned):
+    if not cleaned or cancelled(cleaned):
         return output
     schema = schema or {}
     properties = schema.get("properties", {})
     if not properties:
-        output["text_clean"] = strip_repair_prefix(cleaned)
+        output["text_clean"] = cleaned if negated_request(cleaned) else strip_repair_prefix(cleaned)
         return output
 
     from ..contract import checked_fields
@@ -125,6 +128,14 @@ def _analyze(
 
     requested_spec = next((spec for spec in specs if spec.name == requested), None)
     requested_role = requested_spec.role if requested_spec else requested
+    confirmation = structured_repair(text)
+    if negated_request(cleaned):
+        output["warnings"].append("confirmation_required")
+        return output
+    if confirmation:
+        output["warnings"].append("confirmation_required")
+    if requested_role == "concept" and repair_only(cleaned):
+        return output
     if repair := _spoken_amount_repair(cleaned):
         tail, quote, amount = repair
         draft = context.get("draft")
@@ -146,7 +157,31 @@ def _analyze(
     else:
         cleaned = strip_repair_prefix(cleaned)
     output["text_clean"] = cleaned
-    clauses = split_turn(cleaned, specs, requested_role)
+    vocab = vocabulary or []
+    transfer = transfer_with_reason(cleaned, specs)
+    clauses = transfer or split_turn(cleaned, specs, requested_role)
+    accepted, rejected = remove_rejected_clauses(clauses, specs, requested, context, vocab, cleaned)
+    if not rejected and not transfer and requested_role == "concept":
+        alternatives = split_turn(cleaned, specs, "auto")
+        kept, vetoed = remove_rejected_clauses(alternatives, specs, requested, context, vocab, cleaned)
+        if vetoed and has_structured_prefix(kept):
+            accepted, rejected = kept, vetoed
+        elif len(clauses) == 1 and clauses[0][0] == "concept_reply":
+            reply = strip_concept_repair_prefix(cleaned)
+            if reply != cleaned:
+                output["text_clean"] = reply
+                accepted = split_turn(reply, specs, requested_role)
+    if confirmation and cleaned != text:
+        # Cleanup can keep only the replacement. Recover rejections from the
+        # spoken turn so an unresolved replacement cannot revive a prior value.
+        spoken = normalize("NFC", text)
+        _, original_rejections = remove_rejected_clauses(
+            split_turn(spoken, specs, "auto"), specs, requested, context, vocab, spoken,
+        )
+        rejected |= original_rejections
+    if rejected and not confirmation:
+        output["warnings"].append("confirmation_required")
+    rejected_roles = {spec.role for spec in specs if spec.name in rejected}
     amount_correction = has_amount_correction(text)
     groups = {spec.name: ("numeric" if spec.kind in _NUMERIC_KINDS else spec.kind) for spec in specs}
     counts = Counter(groups.values())
@@ -154,12 +189,20 @@ def _analyze(
         expected = requested == spec.name or (requested in _FIELD_ROLES and requested == spec.role)
         implicit = counts[groups[spec.name]] == 1
         matches, warning = extract(
-            spec, clauses, expected=expected, implicit=implicit, auto=requested == "auto", reference=reference,
-            context=context, vocabulary=vocabulary or [],
+            spec, accepted, expected=expected, implicit=implicit, auto=requested == "auto", reference=reference,
+            context=context, vocabulary=vocab,
+            fuzzy=spec.role not in rejected_roles and not (confirmation and spec.role == "destination"),
         )
         if spec.kind == "amount" and amount_correction and len(matches) == 1 and warning is None:
             if not checked_fields({spec.name: matches[0].value}, schema):
                 matches, warning = [], "ambiguous_amount"
+        if spec.name in rejected:
+            output.setdefault("retracted_fields", []).append(spec.name)
+            if warning or len(matches) != 1 or not checked_fields({spec.name: matches[0].value}, schema):
+                output["ambiguous"].append({"field": spec.name, "candidates": []})
+                if spec.kind == "amount" and "ambiguous_amount" not in output["warnings"]:
+                    output["warnings"].append("ambiguous_amount")
+                continue
         if len(matches) > 1 or warning == "ambiguous_amount":
             output["ambiguous"].append({
                 "field": spec.name, "candidates": [match.value for match in matches],
@@ -169,7 +212,8 @@ def _analyze(
         if warning and warning not in output["warnings"]:
             output["warnings"].append(warning)
 
-    ambiguous_fields = {item["field"] for item in output["ambiguous"]}
+    explicit_retractions = set(output.get("retracted_fields", []))
+    ambiguous_fields = {item["field"] for item in output["ambiguous"]} - explicit_retractions
     destinations = [
         spec.name for spec in specs if spec.role == "destination"
         and (spec.name in output["fields"] or spec.name in ambiguous_fields)
@@ -194,6 +238,7 @@ def understand(text: str, **options) -> dict[str, Any]:
         "confidence": min((field["confidence"] for field in fields.values()), default=None),
         "evidence": {name: field["quote"] for name, field in fields.items()},
         "field_confidence": {name: field["confidence"] for name, field in fields.items()},
+        **({"retracted_fields": result["retracted_fields"]} if result.get("retracted_fields") else {}),
         **({"ambiguities": {
             item["field"]: item["candidates"] for item in result["ambiguous"]
         }} if result["ambiguous"] else {}),
