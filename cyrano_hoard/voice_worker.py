@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import json
+import logging
 import os
 import sys
 from contextlib import closing
@@ -20,6 +21,9 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cyrano_hoard.voice_job_object import join_voice_job
+
+
+LOG = logging.getLogger(__name__)
 
 
 def hide_windows_helpers() -> None:
@@ -137,9 +141,13 @@ def read_requests(source, requests: Queue, stops: dict[int, Event], lock: Lock, 
 
 def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Event):
     from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceStopped, decode_frame_budget, resample_pcm16
+    from cyrano_hoard.voice_runaway import EarlyRunawayDetector, expected_frame_count
 
     text = message["text"]
-    byte_budget = decode_frame_budget(text, engine.sample_rate) * 2
+    rate = engine.sample_rate
+    frame_budget = decode_frame_budget(text, rate)
+    byte_budget = frame_budget * 2
+    early_guard = EarlyRunawayDetector(rate, expected_frame_count(text, rate))
     native = (
         engine.stream_pcm(text, replace(settings, speed=1.0), stop)
         if engine_id == "qwen3-tts"
@@ -155,6 +163,11 @@ def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Even
             limited = len(pcm) > byte_budget
             if limited:
                 pcm = pcm[:byte_budget]
+            if (cutoff := early_guard.cutoff(pcm)) is not None:
+                cutoff_frame = frame_budget - byte_budget // 2 + cutoff // 2
+                LOG.warning("Early duration guard at %d native frames (hard limit %d)", cutoff_frame, frame_budget)
+                pcm = pcm[:cutoff]
+                limited = True
             byte_budget -= len(pcm)
             if not forward:
                 buffered.extend(pcm)
