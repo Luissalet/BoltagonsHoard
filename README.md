@@ -10,7 +10,7 @@ Boltagon is a local voice service for applications. It transcribes audio, interp
 
 ## What it does
 
-- **Transcription.** Recognises speech from an upload or a local audio file. The caller can pass a language and vocabulary hints. The resident recogniser uses local models and can fall back to family transcription through the Hub. The response reports which route handled the audio.
+- **Transcription.** Recognises speech from an upload or a local audio file. [Live transcription](docs/SPEECH-STREAM.md) accepts PCM or WebM/Opus over WebSocket and returns partial transcripts and finals while the connection stays open. The caller can pass a language and vocabulary hints. The resident recogniser uses local models and can fall back to family transcription through the Hub. The response reports which route handled the audio.
 - **Dictation.** Cleans up dictated text and can interpret Spanish (Spain) corrections and editing commands. When the caller supplies a schema, Boltagon returns validated field values with quotes from the original utterance, plus missing or ambiguous fields. A separate tool suggests when to end a turn from a partial transcript.
 - **Dictation sessions.** Accumulate fields over several turns, including provisional results, typed corrections, cancellation and undo of the last change.
 - **Text to speech.** Queues speech, streams PCM audio as it becomes available, and returns the completed WAV. It reuses cached phrases and can pause or release its voice worker while dictation remains available. The synthesis engine is configurable.
