@@ -294,9 +294,10 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
         assert job["state"] == "succeeded" and job["path"] is None
         assert job["timings_ms"]["first_audio"] is not None
         assert client.get(job["audio_url"]).status_code == 403
-        wav = client.get(job["audio_url"], headers=headers_for(grant)).content
-        assert detect_wav(wav)["detected"]
-        assert detect_wav(wav)["metadata"] == job["provenance"] == provenance()
+        rendered_wav = client.get(job["audio_url"], headers=headers_for(grant)).content
+        detected = detect_wav(rendered_wav)
+        assert detected["detected"]
+        assert detected["metadata"] == job["provenance"] == provenance()
         stream = client.get(job["stream_url"], headers=headers_for(grant))
         events = [json.loads(row) for row in stream.text.splitlines()]
         assert events[0]["provenance"] == provenance()
