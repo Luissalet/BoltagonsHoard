@@ -1,6 +1,9 @@
 import asyncio
+import json
 import wave
+from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
+from urllib.error import URLError
 from urllib.parse import urlsplit
 
 import pytest
@@ -8,7 +11,7 @@ from fastapi.testclient import TestClient
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from cyrano_hoard import APP_ID, SERVICE, hub_client, main
-from cyrano_hoard.hoard_link import bridge, fam_media, family
+from cyrano_hoard.hoard_link import _hubclient, bridge, fam_media, family
 from cyrano_hoard.hoard_link.agentkit import AppError, Tool, ann
 from cyrano_hoard.mcp import _DisplayNameBridge
 from cyrano_hoard.voice import ResidentVoice
@@ -47,6 +50,10 @@ def open_gateway(tmp_path, monkeypatch):
             return fake_hub(url, body["tool"], body["arguments"])
 
         monkeypatch.setattr(hub_client, "fetch_detailed", transport)
+        if "resident_voice" not in kwargs:
+            kwargs["resident_voice"] = ResidentVoice(
+                tmp_path / "resident", factory=ToneVoiceEngine, engine_id=ToneVoiceEngine.engine_id,
+            )
         app = main.create_app(59479, data_dir=tmp_path, hub_client=hub_client.HubClient(HUB), **kwargs)
         return TestClient(app, base_url=ORIGIN)
 
@@ -330,8 +337,10 @@ def test_direct_family_voice_routes_keep_token_and_legacy_error_envelopes(open_g
         seen.append(tool)
         if tool == "transcribe_file":
             return answer({"job_id": JOB, "status": "queued", "progress": 0.0, "engine": "whisper"})
-        assert tool == "transcribe_status"
-        return 404, {"ok": False, "status": 404, "error": {"code": "not_found", "error": "No such job"}}, ""
+        if tool == "transcribe_status":
+            return 404, {"ok": False, "status": 404, "error": {"code": "not_found", "error": "No such job"}}, ""
+        assert tool == "voice_tts" and url.endswith("/apps/prospero/call")
+        return 400, {"ok": False, "status": 400, "error": "'unknown' is not an installed speech engine here"}, ""
 
     voice = ResidentVoice(tmp_path / "voice", factory=ToneVoiceEngine, engine_id=ToneVoiceEngine.engine_id)
     with open_gateway(provider, resident_voice=voice) as client:
@@ -346,4 +355,146 @@ def test_direct_family_voice_routes_keep_token_and_legacy_error_envelopes(open_g
         voiced = client.post("/api/agent/voice_tts", headers=auth(tmp_path), json={"text": "Hola", "engine": "unknown"})
         assert voiced.status_code == 400 and voiced.json()["error"] == "unknown_engine"
         assert voiced.json()["message"]
-    assert seen == ["transcribe_file", "transcribe_status"]
+    assert seen == ["transcribe_file", "transcribe_status", "voice_tts"]
+
+
+
+
+@pytest.mark.parametrize("failure,tool", [
+    ("disconnect", "transcribe_file"), ("disconnect", "speech_transcribe"),
+    ("receipt", "transcribe_file"), ("receipt", "speech_transcribe"),
+    ("refused", "transcribe_file"),
+])
+def test_hub_reply_loss_after_forwarding_keeps_submission_uncertain(tmp_path, monkeypatch, failure, tool):
+    """Reproduce Funes accepting a job before the Hub's connection to Boltagon goes away."""
+    source = wave_file(tmp_path / "fixture.wav")
+    accepted = []
+    sent = []
+
+    class TruncatedReply:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def read(self):
+            receipt = {"ok": True, "request_id": "hub-request", "result": {"job_id": JOB, "status": "queued"}}
+            raise IncompleteRead(json.dumps(receipt).encode(), expected=1)
+
+    class FakeOpener:
+        def open(self, request, *, timeout):
+            assert request.full_url == f"{HUB}/api/apps/funes/call"
+            request_body = json.loads(request.data)
+            assert request_body["tool"] == "transcribe_file"
+            assert request_body["arguments"]["path"] == source
+            sent.append(request_body["tool"])
+            if failure == "refused":
+                raise URLError(ConnectionRefusedError("Connection refused before send"))
+            accepted.append(JOB)
+            if failure == "disconnect":
+                raise RemoteDisconnected("Remote end closed connection without response")
+            return TruncatedReply()
+
+    monkeypatch.setattr(_hubclient, "_opener", lambda _: FakeOpener())
+    app = main.create_app(59479, data_dir=tmp_path, hub_client=hub_client.HubClient(HUB))
+    with TestClient(app, base_url=ORIGIN) as client:
+        reply = call(client, tmp_path, tool, {"path": source})
+    assert sent == ["transcribe_file"]
+    data = reply.json()
+    if failure == "refused":
+        assert accepted == [] and reply.status_code == 503 and data["code"] == "hub_down"
+        assert "outcome_unknown" not in data["details"]
+        return
+
+    assert accepted == [JOB]
+    assert reply.status_code == (503 if tool == "speech_transcribe" else 502)
+    assert data["details"]["kind"] == "outcome_unknown"
+    assert data["details"]["outcome_unknown"] is True
+    assert data["details"]["provider"] == "funes" and data["details"]["tool"] == "transcribe_file"
+    assert data["details"]["reconcile_action"] == "read_current_state_before_retry"
+    if failure == "receipt":
+        assert data["details"]["job_id"] == JOB and data["details"]["request_id"] == "hub-request"
+    else:
+        assert "job_id" not in data["details"]
+
+
+@pytest.mark.parametrize("overrides", [
+    {"lang": "fr"}, {"engine": "piper"}, {"voice": "fixture-saved-voice"},
+    {"lang": "fr", "engine": "piper", "voice": "fixture-saved-voice"},
+], ids=["french", "piper", "saved-voice", "combined"])
+def test_voice_tts_preserves_legacy_language_engine_and_saved_voice(
+    open_gateway, tmp_path, monkeypatch, overrides,
+):
+    wav = wave_file(tmp_path / "legacy-output.wav")
+    parameters = {"text": "Bonjour", "voice": None, "lang": "es", "engine": None, "speed": 1.2, **overrides}
+    calls = []
+
+    def provider(url, tool, args):
+        calls.append((url, tool, args))
+        return answer({"ok": True, "path": wav, "engine_id": "piper"})
+
+    def resident_rejected(*_args):
+        pytest.fail("An unsupported request was submitted to the resident")
+
+    patch_voice_speak(monkeypatch, resident_rejected)
+    voice = ResidentVoice(tmp_path / "voice", factory=ToneVoiceEngine, engine_id=ToneVoiceEngine.engine_id,
+                          voices=("default",))
+    with open_gateway(provider, resident_voice=voice) as client:
+        response = call(client, tmp_path, "voice_tts", parameters)
+    assert response.status_code == 200 and response.json()["path"] == wav
+    assert calls == [(f"{HUB}/api/apps/prospero/call", "voice_tts", {
+        **parameters, "reason": "Synthesize the requested text as a WAV file",
+    })]
+
+
+def test_voice_tts_never_replays_a_resident_failure_through_the_hub(open_gateway, tmp_path, monkeypatch):
+    calls = []
+
+    def failed_synthesis(_, args):
+        calls.append(args.text)
+        raise AppError("voice_synthesis_failed", "Synthetic inference failure", status=502)
+
+    patch_voice_speak(monkeypatch, failed_synthesis)
+    with open_gateway(lambda *_: pytest.fail("A resident submission was replayed")) as client:
+        response = call(client, tmp_path, "voice_tts", {"text": "Hola", "lang": "es"})
+    assert response.status_code == 502 and response.json()["code"] == "voice_synthesis_failed"
+    assert calls == ["Hola"]
+
+
+def test_voice_tts_uses_legacy_provider_when_resident_is_disabled(open_gateway, tmp_path):
+    wav = wave_file(tmp_path / "legacy-output.wav")
+    seen = []
+
+    def provider(url, tool, args):
+        seen.append((url, tool))
+        return answer({"ok": True, "path": wav, "engine_id": "piper"})
+
+    with open_gateway(provider, resident_voice=ResidentVoice(tmp_path / "disabled")) as client:
+        response = call(client, tmp_path, "voice_tts", {"text": "Hola", "lang": "es"})
+    assert response.status_code == 200 and response.json()["path"] == wav
+    assert seen == [(f"{HUB}/api/apps/prospero/call", "voice_tts")]
+
+
+
+
+def test_legacy_tts_keeps_uncertain_outcome_without_retrying_either_provider(open_gateway, tmp_path, monkeypatch):
+    calls = []
+
+    def provider(url, tool, args):
+        calls.append((url, tool))
+        return None, None, "response_lost"
+
+    def resident_not_called(*_args):
+        pytest.fail("An uncertain legacy synthesis fell through to the resident")
+
+    patch_voice_speak(monkeypatch, resident_not_called)
+    with open_gateway(provider) as client:
+        response = call(client, tmp_path, "voice_tts", {"text": "Bonjour", "lang": "fr"})
+    assert response.status_code == 502
+    body = response.json()
+    assert body["code"] == "outcome_unknown" and body["details"]["outcome_unknown"] is True
+    assert body["details"]["provider"] == "prospero"
+    assert calls == [(f"{HUB}/api/apps/prospero/call", "voice_tts")]

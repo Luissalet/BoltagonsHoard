@@ -42,7 +42,7 @@ from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
 from .voice_api import voice_entry_points
-from .voice_gateway import FILE_PROVIDER, VoiceGateway
+from .voice_gateway import FILE_PROVIDER, TTS_PROVIDER, VoiceGateway
 
 PACKAGE = Path(__file__).resolve().parent
 STATIC = PACKAGE / "static"
@@ -261,7 +261,7 @@ def create_app(
 
     voice_router, voice_tools = voice_entry_points(voice)
     voice_speak = next(tool for tool in voice_tools if tool.name == "voice_speak")
-    gateway = VoiceGateway(hub_client, token, voice_speak=voice_speak)
+    gateway = VoiceGateway(hub_client, token, resident=voice, voice_speak=voice_speak)
     app.include_router(voice_router)
     app.include_router(gateway.routes())
     tools = (
@@ -297,7 +297,8 @@ def create_app(
         "rules_ready": rules_ready,
         "tts": voice.health(),
         "voice_gateway": {"state": "configured" if hub_client.available else "no_hub",
-                          "transcribe_provider": FILE_PROVIDER, "tts_provider": APP_ID},
+                          "transcribe_provider": FILE_PROVIDER, "tts_provider": APP_ID,
+                          "tts_compatibility_provider": TTS_PROVIDER},
         "stt": resident.health() if resident else {
             "engine": "family", "model": None, "gpu": None, "warm": False, "state": "disabled",
         },

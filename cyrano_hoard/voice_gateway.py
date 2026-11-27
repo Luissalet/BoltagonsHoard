@@ -14,8 +14,11 @@ from pydantic import BaseModel, Field
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool
 from .hoard_link.tokens import check_bearer
 from .hub_client import HubClient
+from .voice import ResidentVoice
+from .voice_api import LANGUAGES
 
 FILE_PROVIDER = "funes"
+TTS_PROVIDER = "prospero"
 NONTERMINAL = ("queued", "running")
 JOB_STATES = (*NONTERMINAL, "done", "error", "cancelled")
 
@@ -65,9 +68,10 @@ class _CompatibilityRoute(APIRoute):
 
 
 class VoiceGateway:
-    def __init__(self, hub_client: HubClient, token: str, *, voice_speak: Tool):
+    def __init__(self, hub_client: HubClient, token: str, *, resident: ResidentVoice, voice_speak: Tool):
         self.hub_client = hub_client
         self.token = token
+        self.resident = resident
         self.voice_speak = voice_speak
 
     def _call(self, app: str, tool: str, arguments: dict, timeout_s: float) -> dict:
@@ -113,17 +117,26 @@ class VoiceGateway:
     def voice_tts(self, args: VoiceTtsArgs) -> dict:
         if not self.hub_client.available:
             raise AppError("no_hub", "No Hub configured / Sin Hub", status=503, details={"kind": "no_hub"})
-        try:
-            result = call_tool(
-                (self.voice_speak,), None, "voice_speak",
-                {**args.model_dump(exclude_none=True), "wait": True}, cap=False,
-            )
-        except AppError as exc:
-            if exc.code == "voice_engine_unavailable" and args.engine is not None:
-                raise AppError("unknown_engine", str(exc), status=400, details=exc.details) from exc
-            if exc.code == "voice_disabled":
-                raise AppError("tts_not_installed", str(exc), status=400, details=exc.details) from exc
-            raise
+        language = (args.lang or "").strip()
+        engine = (args.engine or "").strip()
+        voice = (args.voice or "").strip()
+        health = self.resident.health()
+        configured = health["state"] != "disabled" and (health["error"] or {}).get("code") != "voice_config_invalid"
+        supported_voices = self.resident.voices if self.resident.voices is not None else ("default",)
+        compatible = (
+            configured and (not language or language.lower() in LANGUAGES)
+            and (not engine or engine == self.resident.engine_id)
+            and (voice or "default") in supported_voices
+        )
+        if compatible:
+            resident_args = args.model_dump(exclude={"voice", "lang", "engine"}, exclude_none=True)
+            resident_args.update({key: value for key, value in (("voice", voice), ("lang", language), ("engine", engine))
+                                  if value})
+            result = call_tool((self.voice_speak,), None, "voice_speak", {**resident_args, "wait": True}, cap=False)
+        else:
+            # Select a provider before submitting. An accepted or failed local job never falls through.
+            arguments = {**args.model_dump(), "reason": "Synthesize the requested text as a WAV file"}
+            result = self._call(TTS_PROVIDER, "voice_tts", arguments, 120)
         if result.get("state") in NONTERMINAL and result.get("job_id"):
             details = {"kind": "timeout", "job_id": result["job_id"], "status_url": result.get("status_url")}
             raise AppError("timeout", "Synthesis is still running / La síntesis sigue en curso", status=504,
@@ -160,5 +173,5 @@ class VoiceGateway:
             Tool("transcribe_cancel", "Cancel a transcription job / Cancelar un trabajo de transcripción.",
                  TranscribeCancelArgs, ann(idempotent=True), lambda _, args: self.transcribe_cancel(args), timeout_s=15, capped=False),
             Tool("voice_tts", "Synthesize text and return a WAV path / Sintetizar texto y devolver la ruta WAV.",
-                 VoiceTtsArgs, ann(draft_safe=True), lambda _, args: self.voice_tts(args), timeout_s=65, capped=False),
+                 VoiceTtsArgs, ann(draft_safe=True), lambda _, args: self.voice_tts(args), timeout_s=130, capped=False),
         )
