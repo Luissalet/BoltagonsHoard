@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -70,24 +71,44 @@ def mark_pcm(pcm: bytes, offset_frames: int = 0, *, sample_rate: int = 24_000) -
     return np.clip(marked, -32768, 32767).astype("<i2").tobytes()
 
 
-def detect_pcm(pcm: bytes, *, sample_rate: int = 24_000) -> bool:
-    if not _supported_rate(sample_rate):
-        return False
+def _detect_pcm_blocks(blocks: Iterable[bytes | memoryview], sample_rate: int) -> bool:
     frames = period_frames(sample_rate)
-    samples = np.frombuffer(pcm, dtype="<i2")
-    usable = len(samples) // frames * frames
     spectrum = np.zeros(frames // 2 + 1, dtype=np.complex128)
     # Fold repetitions to suppress speech and scan circular delays to recover crop alignment.
     # Normalising each cross-spectrum phase makes the comparison insensitive to gain.
-    span = _FOLD_PERIODS * frames
-    for start in range(0, usable, span):
-        folded = samples[start:min(start + span, usable)].reshape(-1, frames).mean(axis=0)
+    for block in blocks:
+        if len(block) % 2:
+            return False
+        samples = np.frombuffer(block, dtype="<i2")
+        usable = len(samples) // frames * frames
+        if not usable:
+            continue
+        folded = samples[:usable].reshape(-1, frames).mean(axis=0)
+        if not folded.any():
+            continue
         cross = np.fft.rfft(folded)[_BINS] * _PHASES.conj()
         spectrum[_BINS] = cross / np.maximum(abs(cross), 1)
         peak = np.fft.irfft(spectrum, n=frames).max() * frames / (2 * len(_BINS))
         if peak >= _MATCH:
             return True
     return False
+
+
+def detect_pcm(pcm: bytes | memoryview, *, sample_rate: int = 24_000) -> bool:
+    if not _supported_rate(sample_rate):
+        return False
+    span = 2 * _FOLD_PERIODS * period_frames(sample_rate)
+    samples = memoryview(pcm)
+    blocks = (samples[start:start + span] for start in range(0, len(samples), span))
+    return _detect_pcm_blocks(blocks, sample_rate)
+
+
+def detect_pcm_reader(read_frames: Callable[[int], bytes], *, sample_rate: int) -> bool:
+    """Search a PCM reader through EOF in the same windows as the download detector."""
+    if not _supported_rate(sample_rate):
+        return False
+    span = _FOLD_PERIODS * period_frames(sample_rate)
+    return _detect_pcm_blocks(iter(lambda: read_frames(span), b""), sample_rate)
 
 
 def add_wav_metadata(path: Path) -> None:

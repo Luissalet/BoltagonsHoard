@@ -36,6 +36,8 @@ Use `voice_detect_provenance` or `POST /api/voice/provenance/detect` with `{"ver
 
 `detected` indica si la señal conserva la marca y `metadata` recoge la declaración RIFF reconocida. La marca espectral pública se repite cada 40 ms. Las pruebas cubren recortes, ganancias de 0,5× a 2× sin saturación y vueltas a PCM16 a la frecuencia original desde FLAC, MP3 y AAC. Las pruebas con pérdida usan 96 kb/s. Un negativo deja sin confirmar el origen de una grabación.
 
+La caché busca la marca en todo el WAV para conservar también las locuciones que empiezan con una pausa. / The cache searches the whole WAV for the mark, including utterances that start with a pause.
+
 ## HTTP y MCP / HTTP and MCP
 
 Every profile request and response uses `cyrano.voice-profile/v1`. The agent tools use the same request fields as the HTTP routes. The local voice service continues to use `cyrano.voice/v0` for synthesis jobs. Errors carry a stable `code`, an English `message` and `details.message_es`.

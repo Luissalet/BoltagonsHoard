@@ -175,3 +175,29 @@ def test_hyde_profile_marks_new_and_cached_wav_and_stream(tmp_path):
         plain = client.post("/api/voice/speak", json={"text": "Voz normal.", "wait": True}).json()
         assert "provenance" not in plain
         assert detect_wav(client.get(plain["audio_url"]).content)["detected"] is False
+
+
+def test_profile_cache_reuses_complete_wav_after_long_leading_pause(tmp_path):
+    app, resident, engine = make_app(tmp_path)
+    with TestClient(app, base_url=ORIGIN) as client:
+        record = create(client, allowed_apps=["hyde"])
+        grant = next(row for row in record["grants"] if row["app_id"] == "hyde")
+        args = {"profile": grant, "require_watermark": True, "wait": True,
+                "conversation_id": "hyde-leading-pause", "text": "[[pause:1500ms]] Prueba de voz propia."}
+        access = headers_for(grant)
+        original = client.post("/api/voice/speak", json=args).raise_for_status().json()
+        assert original["state"] == "succeeded" and not original["cached"]
+        first_wav = client.get(original["audio_url"], headers=access).raise_for_status().content
+        with wave.open(io.BytesIO(first_wav)) as wav:
+            lead = round(wav.getframerate() * 1.5)
+            assert wav.readframes(lead) == bytes(2 * lead)
+        assert detect_wav(first_wav)["detected"]
+        cached_path = resident.get(original["job_id"]).result.path
+        written = cached_path.stat().st_mtime_ns
+
+        repeated = client.post("/api/voice/speak", json=args).raise_for_status().json()
+        assert repeated["state"] == "succeeded" and repeated["cached"]
+        assert len(engine.observed) == 1
+        assert resident.get(repeated["job_id"]).result.path == cached_path
+        assert cached_path.stat().st_mtime_ns == written
+        assert client.get(repeated["audio_url"], headers=access).raise_for_status().content == first_wav

@@ -29,7 +29,7 @@ from .rules.speech import SYNTHESIS_PROFILE, pause_spans, prepare_for_synthesis
 from .voice_engine import (ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceInvalidAudio,
                            VoiceLeaseUnavailable, VoiceSettings, VoiceStopped, VoiceWorkerUnavailable)
 from .voice_process import ProcessVoiceEngine, configured_timeout
-from .voice_provenance import (WATERMARK, add_wav_metadata, detect_pcm, detect_wav, has_cached_metadata,
+from .voice_provenance import (WATERMARK, add_wav_metadata, detect_pcm_reader, detect_wav, has_cached_metadata,
                                mark_pcm, period_frames, provenance)
 from .voice_quality import (MAX_SILENCE_S, MAX_TAKE_S, REVISION as QUALITY_REVISION, TakeRejected,
                             check_and_level, check_join, transcript_matches)
@@ -203,15 +203,16 @@ class PhraseCache:
                 frames = audio.getnframes()
                 if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, self.sample_rate):
                     if frames:
-                        if self.generated and not (
-                            has_cached_metadata(path) and detect_pcm(
-                                audio.readframes(min(frames, self.sample_rate)), sample_rate=self.sample_rate,
-                            )
-                        ):
-                            return None
                         audio.setpos(frames - 1)
-                        if len(audio.readframes(1)) == 2:
-                            return Clip(path, frames, path.stat().st_size)
+                        if len(audio.readframes(1)) != 2:
+                            return None
+                        if self.generated:
+                            if not has_cached_metadata(path):
+                                return None
+                            audio.rewind()
+                            if not detect_pcm_reader(audio.readframes, sample_rate=self.sample_rate):
+                                return None
+                        return Clip(path, frames, path.stat().st_size)
         except (OSError, EOFError, wave.Error):
             pass
         return None
