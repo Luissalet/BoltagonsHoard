@@ -186,12 +186,18 @@ def has_amount_correction(text: str) -> bool:
     return heard != "no" and bool(_AMOUNT_CORRECTION.search(heard))
 
 
+_REWRITE = re.compile(r"^(?:reescribe|acorta|resume|ponlo mas formal)\b")
 _EDIT = re.compile(
     r"^(?:(?:cambia|sustituye|reemplaza)\s+\S.+\s+por\s+\S"
-    r"|(?:borra|elimina|quita)\s+\S|(?:añade|agrega)\s+\S.+\s+al final"
-    r"|(?:reescribe|acorta|resume|ponlo mas formal)\b)"
+    r"|(?:borra|elimina|quita)\s+\S|(?:añade|agrega)\s+\S.+\s+al final)"
 )
 
 
+def is_rewrite_command(text: str, draft: object) -> bool:
+    return isinstance(draft, str) and bool(draft.strip()) and bool(_REWRITE.match(fold(text)))
+
+
 def is_edit_command(text: str, draft: object) -> bool:
-    return isinstance(draft, str) and bool(draft.strip()) and bool(_EDIT.match(fold(text)))
+    return is_rewrite_command(text, draft) or (
+        isinstance(draft, str) and bool(draft.strip()) and bool(_EDIT.match(fold(text)))
+    )
