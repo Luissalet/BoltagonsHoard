@@ -45,6 +45,7 @@ from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
 from .rules.end_turn import EndTurnRequest, EndTurnResult, end_turn
 from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
+from .speech_stream import speech_stream_routes
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
 from .voice_api import PROFILE_TOOLS, voice_entry_points
@@ -340,6 +341,7 @@ def create_app(
     gateway = VoiceGateway(hub_client, token, resident=voice, voice_speak=voice_speak,
                            private_audio_root=profiles.folder, pronunciations=dictionaries.words)
     app.include_router(pronunciation_router)
+    app.include_router(speech_stream_routes(speech))
     app.include_router(voice_router)
     app.include_router(gateway.routes())
     capabilities = partial(audio_capabilities, name, speech, voice)

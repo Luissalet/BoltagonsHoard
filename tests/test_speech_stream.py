@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import io
+import wave
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from cyrano_hoard.main import create_app
+from cyrano_hoard.resident_stt import ResidentUnavailable
+from cyrano_hoard.speech_stream import VERSION
+
+URL = "ws://127.0.0.1:18738/api/speech/stream"
+ORIGIN = "http://127.0.0.1:18738"
+PCM = b"\x01\x00" * 16_000
+
+
+class Resident:
+    enabled = True
+    gpu = 1
+
+    def __init__(self):
+        self.calls = []
+        self.error = None
+
+    def warm(self):
+        return None
+
+    def close(self):
+        pass
+
+    def recognize(self, audio, *, attempt, **options):
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (16_000, 1, 2)
+            frames = wav.getnframes()
+        self.calls.append(options)
+        if self.error:
+            raise self.error
+        attempt.model = "test-model"
+        return f"text {frames}", "es", frames / 16_000
+
+
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    monkeypatch.setenv("CYRANO_TTS_ENABLED", "0")
+    monkeypatch.delenv("CYRANO_WEB_ORIGINS", raising=False)
+    resident = Resident()
+    family_calls = []
+
+    def family(path, **options):
+        with wave.open(path, "rb") as audio:
+            family_calls.append((audio.getnframes(), options))
+        return {"ok": True, "text": "family text", "language": "es", "duration_s": 1}
+
+    app = create_app(port=18738, data_dir=tmp_path, resident_stt=resident, transcriber=family)
+    with TestClient(app, base_url=ORIGIN) as client:
+        yield SimpleNamespace(client=client, resident=resident, family_calls=family_calls)
+
+
+def start(ws, **arguments):
+    ws.send_json({"type": "start", "encoding": "pcm_s16le", "version": VERSION, **arguments})
+    assert ws.receive_json() == {"type": "ready", "version": VERSION}
+
+
+def test_partials_two_utterances_and_session_final(service):
+    client = service.client
+    with client.websocket_connect(URL, headers={"origin": ORIGIN}) as ws:
+        start(ws, vocabulary=["Lucía"])
+        ws.send_bytes(PCM[:17])
+        ws.send_bytes(PCM[17:])
+        partial = ws.receive_json()
+        assert (partial["type"], partial["utterance"], partial["text"]) == ("partial", 1, "text 16000")
+        assert partial["audio_bytes"] == len(PCM)
+        assert partial["trace"]["route"] == "resident"
+
+        ws.send_json({"type": "end_utterance"})
+        first = ws.receive_json()
+        assert (first["type"], first["scope"], first["text"]) == ("final", "utterance", partial["text"])
+        assert len(service.resident.calls) == 1
+
+        ws.send_bytes(PCM[:3200])
+        ws.send_json({"type": "end_input"})
+        second = ws.receive_json()
+        assert (second["type"], second["utterance"], second["text"]) == ("final", 2, "text 1600")
+        assert ws.receive_json() == {
+            "type": "final", "scope": "session", "utterances": 2, "text": "text 16000 text 1600",
+        }
+        # This message reaches the application because end_input didn't close the transport.
+        ws.send_bytes(PCM[:3200])
+        assert ws.receive_json()["code"] == "input_ended"
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == 1008
+
+    assert all(call["hotwords"] == "Lucía" and call["beam_size"] == 1 for call in service.resident.calls)
+    assert not service.family_calls
+
+
+def test_final_recognizes_audio_added_after_partial(service):
+    with service.client.websocket_connect(URL) as ws:
+        start(ws)
+        ws.send_bytes(PCM)
+        assert ws.receive_json()["text"] == "text 16000"
+        ws.send_bytes(PCM[:6400])
+        ws.send_json({"type": "end_input"})
+        assert ws.receive_json()["text"] == "text 19200"
+        assert ws.receive_json()["text"] == "text 19200"
+    assert len(service.resident.calls) == 2
+
+
+def test_only_final_can_use_family_fallback(service):
+    service.resident.error = ResidentUnavailable("resident_disabled")
+    with service.client.websocket_connect(URL) as ws:
+        start(ws)
+        ws.send_bytes(PCM)
+        ws.send_json({"type": "end_input"})
+        assert ws.receive_json()["engine"] == "family"
+        assert ws.receive_json()["text"] == "family text"
+    assert len(service.family_calls) == 1
+
+
+def test_empty_input_finishes_without_recognition(service):
+    with service.client.websocket_connect(URL) as ws:
+        start(ws)
+        ws.send_json({"type": "end_input"})
+        assert ws.receive_json() == {"type": "final", "scope": "session", "text": "", "utterances": 0}
+    assert not service.resident.calls
+
+
+def test_rejects_malformed_pcm(service):
+    with service.client.websocket_connect(URL) as ws:
+        start(ws)
+        ws.send_bytes(b"\x01")
+        ws.send_json({"type": "end_input"})
+        assert ws.receive_json()["code"] == "invalid_audio"
+    assert not service.resident.calls
+
+
+def test_rejects_untrusted_browser_origin(service):
+    with pytest.raises(WebSocketDisconnect) as rejected:
+        with service.client.websocket_connect(URL, headers={"origin": "http://127.0.0.1:19100"}):
+            pass
+    assert rejected.value.code == 1008
+
+
+def test_webm_opus_fragments_are_one_utterance(service):
+    av = pytest.importorskip("av")
+    output = io.BytesIO()
+    with av.open(output, "w", format="webm") as container:
+        stream = container.add_stream("libopus", rate=48_000)
+        stream.layout = "mono"
+        for _ in range(10):
+            frame = av.AudioFrame("s16", layout="mono", samples=960)
+            frame.sample_rate = 48_000
+            frame.planes[0].update(b"\x01\x00" * 960)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+    webm = output.getvalue()
+
+    with service.client.websocket_connect(URL) as ws:
+        start(ws, encoding="webm_opus")
+        ws.send_bytes(webm[:91])
+        ws.send_bytes(webm[91:])
+        ws.send_json({"type": "end_input"})
+        final = ws.receive_json()
+        assert final["type"] == "final"
+        assert final["scope"] == "utterance"
+        assert final["audio_bytes"] == len(webm)
+        assert final["duration_s"] == pytest.approx(0.2, abs=0.03)
+        assert ws.receive_json()["scope"] == "session"

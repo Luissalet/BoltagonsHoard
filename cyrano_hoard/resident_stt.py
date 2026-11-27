@@ -120,7 +120,10 @@ class ResidentSpeech:
         self._infer(audio, "es", "Confirmación", "Confirmación", False, None)
         self._infer(audio, "es", "Confirmación", "Confirmación", True, None)
 
-    def recognize(self, audio: bytes, *, language, prompt, hotwords, vad, timeout, attempt: ResidentAttempt | None = None):
+    def recognize(
+        self, audio: bytes, *, language, prompt, hotwords, vad, timeout,
+        attempt: ResidentAttempt | None = None, beam_size: int = 5,
+    ):
         if self._state == "disabled":
             raise ResidentUnavailable("resident_disabled")
         if self._state == "no_hub":
@@ -136,7 +139,7 @@ class ResidentSpeech:
             attempt.started_at = monotonic()
             if attempt.started_at >= deadline:
                 raise ResidentUnavailable("resident_queue_timeout")
-            return self._infer(audio, language, prompt, hotwords, vad, deadline, attempt=attempt)
+            return self._infer(audio, language, prompt, hotwords, vad, deadline, attempt=attempt, beam_size=beam_size)
 
         future = self.executor.submit(run)
         try:
@@ -184,7 +187,7 @@ class ResidentSpeech:
         self._active_name = name
         self._state = "warming"
 
-    def _decode(self, audio, language, prompt, hotwords, vad, deadline):
+    def _decode(self, audio, language, prompt, hotwords, vad, deadline, *, beam_size):
         _check_deadline(deadline)
         prompt = (prompt or "").strip()
         hotwords = (hotwords or "").strip()
@@ -192,7 +195,7 @@ class ResidentSpeech:
         initial_prompt = prompt if prompt and prompt != hotwords else None
         try:
             segments, info = self._model.transcribe(
-                io.BytesIO(audio), language=None if language == "auto" else language, beam_size=5,
+                io.BytesIO(audio), language=None if language == "auto" else language, beam_size=beam_size,
                 # Use the same minimum silence as the family recognizer for short utterances.
                 vad_filter=vad, vad_parameters={"min_silence_duration_ms": 500} if vad else None,
                 word_timestamps=False, condition_on_previous_text=False,
@@ -214,7 +217,7 @@ class ResidentSpeech:
                 raise ResidentUnavailable("resident_invalid_audio") from exc
             raise
 
-    def _infer(self, audio, language, prompt, hotwords, vad, deadline, *, attempt=None):
+    def _infer(self, audio, language, prompt, hotwords, vad, deadline, *, attempt=None, beam_size=5):
         if self._retry_at:
             if monotonic() < self._retry_at:
                 raise ResidentUnavailable(self._candidate_failure or "resident_unavailable")
@@ -233,7 +236,7 @@ class ResidentSpeech:
             try:
                 if self._model is None:
                     self._load(name)
-                result = self._decode(audio, language, prompt, hotwords, vad, deadline)
+                result = self._decode(audio, language, prompt, hotwords, vad, deadline, beam_size=beam_size)
             except ResidentUnavailable as exc:
                 if str(exc) in ("resident_timeout", "resident_invalid_audio"):
                     raise
