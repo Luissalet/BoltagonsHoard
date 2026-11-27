@@ -475,10 +475,10 @@ def test_quality_checked_cancellation_keeps_the_worker_warm(voice_factory):
         active = voice.submit("Controlled audio.", settings)
         eventually(voice_factory.resume.with_suffix(".started").exists)
         original_pid = voice.health()["child"]["pid"]
-        assert original_pid is not None and not active.clips
+        assert original_pid is not None and active.clips
         voice.cancel(active.id)
         assert voice.view(active, wait_s=8)["state"] == "cancelled"
-        assert not active.clips
+        assert active.result is None
         following = voice.submit("Next utterance.", settings)
         assert voice.view(following, wait_s=8)["state"] == "succeeded"
         assert voice.health()["child"]["pid"] == original_pid

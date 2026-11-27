@@ -3,7 +3,7 @@ from array import array
 
 import pytest
 
-from cyrano_hoard.voice_quality import PEAK_LIMIT, TARGET_RMS, TakeRejected, check_and_level
+from cyrano_hoard.voice_quality import PEAK_LIMIT, TARGET_RMS, LiveLeveler, TakeRejected, check_and_level
 
 RATE = 8000
 
@@ -75,7 +75,7 @@ def resident_for(tmp_path, engine, transcribe):
 
 
 @pytest.mark.parametrize("reason", ["long_silence", "level_jump"])
-def test_bad_join_from_phrase_cache_is_withheld(tmp_path, reason):
+def test_bad_join_from_phrase_cache_plays_without_caching_the_combination(tmp_path, reason):
     from cyrano_hoard.voice_engine import VoiceSettings
 
     engine = Engine([])
@@ -94,33 +94,27 @@ def test_bad_join_from_phrase_cache_is_withheld(tmp_path, reason):
     try:
         job = voice.submit(text, settings)
         result = voice.view(job, wait_s=5)
-        assert result["error"]["code"] == "voice_quality_failed"
-        assert result["error"]["cause"]["code"] == reason
-        assert [clip.pcm() for clip in job.clips] == [left]
-        assert job.result is None and not voice.cache.path(text, settings).exists()
+        assert result["state"] == "succeeded" and result["quality_warnings"] == [reason]
+        assert [clip.pcm() for clip in job.clips] == [left, right]
+        assert job.result.pcm() == left + right
+        assert not voice.cache.path(text, settings).exists()
         assert not engine.seeds
     finally:
         voice.close()
 
 
-def test_two_bad_level_joins_leave_no_second_phrase_or_combined_wav(tmp_path):
+def test_two_unusable_takes_fail_without_audio_or_cached_entry(tmp_path):
     from cyrano_hoard.voice_engine import VoiceSettings
 
-    first, second = "The boxes are ready.", "Close the door."
-    quiet = peak_limited_tone()
-    loud = tone(6000, seconds=0.5)
-    engine = Engine([quiet, loud, loud])
-    transcripts = iter((first, second, second))
-    voice = resident_for(tmp_path, engine, lambda *_: next(transcripts))
+    engine = Engine([b"", b"\0"])
+    voice = resident_for(tmp_path, engine, None)
     try:
-        job = voice.submit(f"{first} {second}", VoiceSettings("default", "en", 1.0, seed=23))
+        job = voice.submit("The boxes are ready.", VoiceSettings("default", "en", 1.0, seed=23))
         result = voice.view(job, wait_s=5)
         assert result["error"]["code"] == "voice_quality_failed"
-        assert result["error"]["cause"]["code"] == "level_jump"
-        assert engine.seeds == [23, 23, 22]
-        assert next(transcripts) == second
-        assert [clip.pcm() for clip in job.clips] == [check_and_level(quiet, RATE)]
-        assert job.result is None and list(tmp_path.glob("*.wav")) == [job.clips[0].path]
+        assert result["error"]["cause"]["code"] == "invalid_audio"
+        assert engine.seeds == [23, 22]
+        assert not job.clips and job.result is None and not list(tmp_path.rglob("*.wav"))
     finally:
         voice.close()
 
@@ -131,7 +125,7 @@ def test_second_take_is_the_only_audio_published_and_cache_reuses_it(tmp_path):
     from cyrano_hoard.voice_engine import VoiceSettings
 
     accepted = tone(950)
-    engine = Engine([bytes(RATE), accepted])
+    engine = Engine([b"", accepted])
     seen = []
 
     def transcribe(pcm, rate, lang):
@@ -156,18 +150,20 @@ def test_second_take_is_the_only_audio_published_and_cache_reuses_it(tmp_path):
         voice.close()
 
 
-def test_two_transcript_mismatches_leave_no_audio_or_cached_entry(tmp_path):
+def test_transcript_mismatch_plays_first_take_and_only_keeps_the_job_wav(tmp_path):
     from cyrano_hoard.voice_engine import VoiceSettings
 
-    engine = Engine([tone(900), tone(1300)])
+    take = tone(900)
+    engine = Engine([take])
     voice = resident_for(tmp_path, engine, lambda *_: "La caja está vacía.")
     try:
-        job = voice.submit("La caja está llena.", VoiceSettings("default", "es-ES", 1.0))
+        job = voice.submit("La caja tiene 846291750340 etiquetas.", VoiceSettings("default", "es-ES", 1.0))
         result = voice.view(job, wait_s=5)
-        assert result["error"]["code"] == "voice_quality_failed"
-        assert result["error"]["cause"]["code"] == "transcript_mismatch"
-        assert len(engine.seeds) == 2 and job.result is None and not job.clips
-        assert not list(tmp_path.rglob("*.wav"))
+        assert result["state"] == "succeeded" and result["error"] is None
+        assert result["quality_warnings"] == ["transcript_mismatch"]
+        assert len(engine.seeds) == 1
+        assert job.result.pcm() == b"".join(clip.pcm() for clip in job.clips) == LiveLeveler().apply(take)
+        assert not list(tmp_path.glob("*.wav"))
     finally:
         voice.close()
 
@@ -183,13 +179,14 @@ def test_acoustically_valid_take_plays_without_transcriber_but_is_not_reused(tmp
             job = voice.submit("The boxes are ready.", settings)
             result = voice.view(job, wait_s=5)
             assert result["state"] == "succeeded" and not result["cached"]
+            assert result["quality_warnings"] == ["transcription_unavailable"]
             assert job.result.path.parent.name.startswith(".job-")
         assert len(engine.seeds) == 2 and not list(tmp_path.glob("*.wav"))
     finally:
         voice.close()
 
 
-def test_audio_and_cache_wait_for_verification(tmp_path):
+def test_only_reusable_cache_waits_for_verification(tmp_path):
     from threading import Event
 
     from cyrano_hoard.voice_engine import VoiceSettings
@@ -206,7 +203,8 @@ def test_audio_and_cache_wait_for_verification(tmp_path):
         job = voice.submit("The boxes are ready.", VoiceSettings("default", "en", 1.0))
         assert verifying.wait(5)
         assert voice.view(job)["state"] == "running"
-        assert not job.clips and not list(tmp_path.rglob("*.wav"))
+        assert voice.stream_item(job, 0)[0] == "audio"
+        assert not list(tmp_path.glob("*.wav"))
         finish.set()
         assert voice.view(job, wait_s=5)["state"] == "succeeded"
         assert job.clips and job.result.path.is_file()
@@ -222,7 +220,8 @@ def test_cached_transcript_accepts_amount_format_but_keeps_value():
     assert not transcript_matches("Confirma veinticinco euros.", "Confirma 27 €.", "es-ES")
 
 
-def test_inference_packets_remain_private_until_the_whole_take_passes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tail,warning", [(bytes(RATE * 3), "long_silence"), (b"\0", "invalid_audio")])
+def test_inference_packets_play_before_acoustic_checks(tmp_path, monkeypatch, tail, warning):
     from threading import Event
 
     from cyrano_hoard import voice as service
@@ -236,13 +235,10 @@ def test_inference_packets_remain_private_until_the_whole_take_passes(tmp_path, 
 
         def stream_pcm(self, text, settings, stop):
             self.seeds.append(settings.seed)
-            if len(self.seeds) == 1:
-                yield tone(800)
-                first_packet.set()
-                assert finish.wait(5)
-                yield bytes(RATE * 3)
-            else:
-                yield tone(1100)
+            yield tone(800)
+            first_packet.set()
+            assert finish.wait(5)
+            yield tail
 
     monkeypatch.setattr(service, "ProcessVoiceEngine", PipeDouble)
     engine = PipeDouble([])
@@ -250,10 +246,14 @@ def test_inference_packets_remain_private_until_the_whole_take_passes(tmp_path, 
     try:
         job = voice.submit("The boxes are ready.", VoiceSettings("default", "en", 1.0))
         assert first_packet.wait(5)
-        assert not job.clips and not list(tmp_path.rglob("*.wav"))
+        first = LiveLeveler().apply(tone(800))
+        assert voice.stream_item(job, 0)[1].pcm() == first
+        assert not list(tmp_path.glob("*.wav"))
         finish.set()
-        assert voice.view(job, wait_s=5)["state"] == "succeeded"
-        assert len(engine.seeds) == 2 and job.result.pcm() == check_and_level(tone(1100), RATE)
+        result = voice.view(job, wait_s=5)
+        assert result["state"] == "succeeded" and result["quality_warnings"] == [warning]
+        assert len(engine.seeds) == 1 and job.result.pcm() == (first if warning == "invalid_audio" else first + tail)
+        assert not list(tmp_path.glob("*.wav"))
     finally:
         finish.set()
         voice.close()
@@ -282,26 +282,28 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
     first, second = "The boxes are ready.", "Close the door."
     marker = " [[pause:2000ms]] " if case.startswith("marked_pause") else " "
     marked_silence = bytes(4 * RATE) if case.startswith("marked_pause") else b""
+    expected_warnings = []
     if case == "retry":
         text = first
-        takes = [bytes(RATE), tone(1000)]
+        takes = [b"", tone(1000)]
         transcripts = iter((first,))
         expected = check_and_level(tone(1000), RATE)
     elif case in {"level_join", "marked_pause_level_join"}:
         text = f"{first}{marker}{second}"
         quiet = peak_limited_tone()
         loud = tone(6000, seconds=0.5)
-        retry = bytes(RATE // 2) + loud
-        takes = [quiet, loud, retry]
+        takes = [quiet, loud]
         transcripts = iter((first, second))
-        expected = check_and_level(quiet, RATE) + marked_silence + check_and_level(retry, RATE)
+        expected = LiveLeveler().apply(quiet) + marked_silence + LiveLeveler().apply(loud)
+        expected_warnings = ["level_jump"]
     else:
         text = f"{first}{marker}{second}"
-        silence = bytes(round(0.8 * RATE) * 2)
+        silence = bytes(round((0.2 if marked_silence else 0.8) * RATE) * 2)
         left, right = tone(1000, seconds=0.4), tone(1250, seconds=0.4)
         takes = [left + silence, silence + right]
         transcripts = iter((first, second))
-        expected = check_and_level(left, RATE) + bytes(RATE * 2) + marked_silence + check_and_level(right, RATE)
+        expected = LiveLeveler().apply(takes[0]) + marked_silence + LiveLeveler().apply(takes[1])
+        expected_warnings = [] if marked_silence else ["long_silence"]
     engine = Engine(takes)
     voice = resident_for(data / "cache", engine, lambda *_: next(transcripts))
     app = create_app(port, data_dir=data, resident_voice=voice)
@@ -332,13 +334,14 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
                     assert not reply.isError, reply
                     assert reply.structuredContent["state"] == "succeeded"
                 controls = []
-                for expected_cache in (False, True):
+                for expected_cache in (False, not expected_warnings):
                     reply = await agent.call_tool("voice_speak", {
                         "text": text, "lang": "en", "wait": True, "conversation_id": "mpc-check",
                     })
                     assert not reply.isError, reply
                     job = reply.structuredContent
                     assert job["cached"] is expected_cache and job["state"] == "succeeded"
+                    assert job["quality_warnings"] == expected_warnings
                     stream = browserless.get(job["stream_url"])
                     assert stream.status_code == 200
                     events = [json.loads(line) for line in stream.iter_lines()]
@@ -351,9 +354,4 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
                 assert controls == [expected, expected]
 
         asyncio.run(exercise())
-    if case in {"level_join", "marked_pause_level_join"}:
-        first_seed, rejected_seed, retry_seed = engine.seeds
-        assert first_seed == rejected_seed
-        assert retry_seed == rejected_seed ^ 1
-    else:
-        assert len(engine.seeds) == 2
+    assert len(engine.seeds) == 2
