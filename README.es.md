@@ -17,7 +17,7 @@ Cyrano ofrece servicios locales de entrada por voz y dictado para la familia Hoa
 
 Instala el paquete en el entorno de Python de la aplicación e iníciala bajo demanda desde el Hub. El extra opcional `speech` fija las versiones del motor residente y PyAV. Coloca los dos modelos locales bajo `<datos>/models/whisper` antes de abrir Cyrano. El manifiesto declara el puerto `5253` y el puente MCP. El nombre se puede editar en `name`, dentro de `faustus-plugin.json`.
 
-La transcripción residente usa un umbral de 500 ms para detectar los silencios cuando `vad` está activo. La duración de la respuesta corresponde al audio original.
+La transcripción residente usa un umbral de 500 ms para detectar los silencios cuando `vad` está activo. La duración de la respuesta corresponde al audio original. Cuando el contexto inicial coincide con las pistas de vocabulario, el reconocedor recibe ese contexto una sola vez.
 
 Desde Python, usa `cyrano_hoard.client.DictationClient`. Una página local puede importar `/cyrano-client.js` o servir ese módulo con la aplicación y configurar una dirección local. Para otro puerto del mismo equipo, usa un proxy local o indica el origen exacto en `CYRANO_WEB_ORIGINS`.
 

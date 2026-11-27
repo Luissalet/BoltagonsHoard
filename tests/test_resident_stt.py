@@ -1,4 +1,5 @@
 import base64
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -92,7 +93,7 @@ def test_one_resident_model_drives_http_dictation_and_agent_audio(tmp_path, monk
     assert [options["gpu"] for options in reservations] == [1]
     assert [thread for thread, _ in decodes] == [loads[0][-1]] * 3
     expected = "Haz una transferencia, Concepto cena, Lucía, Cuenta diaria"
-    assert [args["initial_prompt"] for _, args in decodes] == [expected] * 3
+    assert [args["initial_prompt"] for _, args in decodes] == [None] * 3
     assert [args["hotwords"] for _, args in decodes] == [expected] * 3
     assert [args["vad_filter"] for _, args in decodes] == [True, True, False]
 
@@ -134,6 +135,56 @@ def test_resident_uses_short_pause_vad_before_decoding_numbers(tmp_path, monkeyp
         assert response.json()["text"] == text
         assert received[1]["vad_filter"] is False
         assert received[1]["vad_parameters"] is None
+
+
+def test_distinct_prompt_and_hotwords_both_reach_the_decoder(tmp_path):
+    captured = []
+
+    def transcribe(_audio, **kwargs):
+        captured.append(kwargs)
+        return (), SimpleNamespace(language="es", duration=0.0)
+
+    worker = resident_stt.ResidentSpeech("small", tmp_path)
+    worker._model = SimpleNamespace(transcribe=transcribe)
+    try:
+        worker._decode(b"", "es", "Contexto de la visita", "Álvaro, reunión", True, None)
+    finally:
+        worker.close()
+
+    assert captured[0]["initial_prompt"] == "Contexto de la visita"
+    assert captured[0]["hotwords"] == "Álvaro, reunión"
+
+
+def test_real_decoder_keeps_one_spoken_year_with_duplicated_hints(tmp_path):
+    fixture = os.getenv("CYRANO_STT_REGRESSION_WAV")
+    weights = os.getenv("CYRANO_STT_REGRESSION_MODEL_DIR")
+    if fixture is None or weights is None:
+        pytest.skip("Requires the isolated synthetic utterance and local CPU model")
+
+    from ctranslate2 import set_random_seed
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(weights, device="cpu", compute_type="int8", cpu_threads=2,
+                         num_workers=1, local_files_only=True)
+    content = Path(fixture).read_bytes()
+    hints = "veinte, treinta, dos mil, veinticuatro"
+    observed = []
+
+    def transcribe(audio, **options):
+        observed.append((options["initial_prompt"], options["hotwords"]))
+        return model.transcribe(audio, **options)
+
+    worker = resident_stt.ResidentSpeech("small", tmp_path)
+    worker._model = SimpleNamespace(transcribe=transcribe)
+    try:
+        for vad in (False, True):
+            set_random_seed(4160)
+            text, language, duration = worker._decode(content, "es", hints, hints, vad, None)
+            assert language == "es" and duration == pytest.approx(2.755)
+            assert text.casefold().strip(" .") in {"2020", "dos mil veinte"}
+        assert observed == [(None, hints), (None, hints)]
+    finally:
+        worker.close()
 
 
 def test_load_failure_releases_gpu_and_uses_family_with_same_hints(tmp_path, monkeypatch):
