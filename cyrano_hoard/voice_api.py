@@ -58,6 +58,11 @@ class VoiceCancelArguments(WireModel):
     undo_token: JobID
 
 
+class VoicePowerArguments(WireModel):
+    version: Literal["cyrano.voice/v0"] = VERSION
+    paused: bool
+
+
 def as_app_error(error: VoiceError) -> AppError:
     wire = error.wire()
     details = {"version": VERSION, "message_es": wire["message_es"]}
@@ -138,6 +143,13 @@ def voice_entry_points(voice: ResidentVoice) -> tuple[APIRouter, tuple[Tool, ...
             health["job"] = job_links(voice.view(get(job_id)))
         return health
 
+    @router.post("/power")
+    def power(args: VoicePowerArguments) -> dict:
+        try:
+            return voice.power(paused=args.paused)
+        except VoiceError as exc:
+            raise as_app_error(exc) from exc
+
     @router.delete("/jobs/{job_id}")
     def cancel(job_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]) -> dict:
         try:
@@ -169,4 +181,6 @@ def voice_entry_points(voice: ResidentVoice) -> tuple[APIRouter, tuple[Tool, ...
              VoiceStatusArguments, ann(read_only=True), lambda _, args: status(args.job_id), capped=False),
         Tool("voice_cancel", "Cancel a voice job with its undo token / Cancelar una locución con su token.",
              VoiceCancelArguments, ann(idempotent=True), lambda _, args: cancel(args.undo_token), capped=False),
+        Tool("voice_power", "Pause voice and release its process, or resume voice / Pausar y liberar el proceso de voz o reanudarlo.",
+             VoicePowerArguments, ann(idempotent=True), lambda _, args: power(args), timeout_s=20, capped=False),
     )

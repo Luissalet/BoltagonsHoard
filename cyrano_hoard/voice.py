@@ -7,13 +7,14 @@ import json
 import logging
 import os
 import re
+import sys
 import wave
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Condition, Event, Thread
+from threading import Condition, Event, Lock, Thread
 from time import monotonic
 from unicodedata import normalize
 from uuid import uuid4
@@ -21,7 +22,9 @@ from uuid import uuid4
 from .hoard_link.lease import LeaseError
 from .hub_client import NO_HUB, HubClient
 from .rules.speech import SYNTHESIS_PROFILE, prepare_for_synthesis
-from .voice_engine import ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
+from .voice_engine import (ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceLeaseUnavailable, VoiceSettings,
+                           VoiceStopped, VoiceWorkerUnavailable)
+from .voice_process import ProcessVoiceEngine, configured_timeout
 
 VERSION = "cyrano.voice/v0"
 DEFAULT_ENGINE = "qwen3-tts"
@@ -39,6 +42,8 @@ ERRORS = {
     "no_hub": ("Voice synthesis is unavailable without a Hub client.", "La síntesis de voz no está disponible sin Hub."),
     "voice_unknown": ("The requested voice is unavailable.", "La voz solicitada no está disponible."),
     "voice_engine_unavailable": ("The requested voice engine is unavailable.", "El motor de voz solicitado no está disponible."),
+    "voice_worker_unavailable": ("The voice process is unavailable.", "El proceso de voz no está disponible."),
+    "voice_paused": ("Voice is paused. Resume it to synthesize.", "La voz está en pausa. Reanúdala para sintetizar."),
     "voice_load_failed": ("The voice engine could not load.", "No se ha podido cargar el motor de voz."),
     "voice_config_invalid": ("The voice engine configuration is invalid.", "La configuración del motor de voz no es válida."),
     "voice_lease_unavailable": ("The GPU reservation is unavailable. Retry synthesis.", "La reserva de GPU no está disponible. Vuelve a intentar la síntesis."),
@@ -70,6 +75,8 @@ class VoiceError(Exception):
 
 
 def failure_cause(exc: Exception) -> str:
+    if isinstance(exc, VoiceWorkerUnavailable):
+        return str(exc)
     if isinstance(exc, VoiceLeaseUnavailable):
         return "gpu_reservation_busy"
     if isinstance(exc, LeaseError):
@@ -221,11 +228,15 @@ class ResidentVoice:
         self._startup_error = startup_error
         self._factory = factory
         self._condition = Condition()
+        self._power_lock = Lock()
         self._stop = Event()
         self._thread: Thread | None = None
         self._closing = False
         self._closed = False
         self._engine: VoiceEngine | None = None
+        self._loading_engine: VoiceEngine | None = None
+        self._last_process: dict | None = None
+        self._paused = False
         self._loading = False
         self._starting = bool(factory and (prewarm or preload))
         self._active: VoiceJob | None = None
@@ -272,7 +283,7 @@ class ResidentVoice:
                 sample_rate=ToneVoiceEngine.sample_rate, **common,
             )
         if engine == "voxcpm2":
-            from .vox_voice import VoxConfig as Config, VoxVoiceEngine as Backend
+            from .vox_voice import GPU_INDEX, VoxConfig as Config, VoxVoiceEngine as Backend
 
             warmup = PRELOAD[0][0] if common["prewarm"] else None
         elif engine == DEFAULT_ENGINE:
@@ -285,8 +296,17 @@ class ResidentVoice:
             return cls(folder, engine_id=Backend.engine_id, sample_rate=Backend.sample_rate,
                        startup_error=VoiceError("no_hub"), **common)
         config = Config.from_env()
+        python = Path(os.getenv("CYRANO_TTS_PYTHON") or sys.executable)
+        if not python.is_absolute():
+            raise ValueError("CYRANO_TTS_PYTHON must be an absolute interpreter path")
+        load_timeout = configured_timeout("CYRANO_TTS_WORKER_LOAD_TIMEOUT_S", 240)
+        call_timeout = configured_timeout("CYRANO_TTS_WORKER_CALL_TIMEOUT_S", 120)
+        gpu = GPU_INDEX if engine == "voxcpm2" else config.gpu
         return cls(
-            folder, factory=lambda: Backend(config, hub_client=hub_client), engine_id=Backend.engine_id,
+            folder, factory=lambda: ProcessVoiceEngine(
+                python, engine_id=Backend.engine_id, sample_rate=Backend.sample_rate, config=config,
+                gpu=gpu, hub_client=hub_client, load_timeout=load_timeout, call_timeout=call_timeout,
+            ), engine_id=Backend.engine_id,
             sample_rate=Backend.sample_rate, cache_revision=config.cache_revision(),
             voices=("default",), warmup=warmup, **common,
         )
@@ -318,6 +338,8 @@ class ResidentVoice:
         with self._condition:
             if self._closing or self._closed:
                 raise VoiceError("voice_stopping")
+            if self._paused:
+                raise VoiceError("voice_paused")
             if self._startup_error is not None:
                 raise self._startup_error
             if not self._factory:
@@ -363,13 +385,56 @@ class ResidentVoice:
             self._closing = True
             if not drain:
                 self._stop.set()
-                if self._active is not None:
-                    self._active.stop.set()
-                while self._queue:
-                    self._finish_locked(self._queue.popleft(), "cancelled", VoiceError("voice_cancelled", 409))
+                self._cancel_all_locked()
             self._condition.notify_all()
             if self._thread is None:
                 self._closed = True
+
+    def _cancel_all_locked(self) -> None:
+        if self._active is not None:
+            self._active.stop.set()
+        while self._queue:
+            self._finish_locked(self._queue.popleft(), "cancelled", VoiceError("voice_cancelled", 409))
+
+    def power(self, *, paused: bool) -> dict:
+        """Release only voice. Resuming follows the configured cold/warm policy."""
+        with self._power_lock, self._condition:
+            if self._closing or self._closed:
+                raise VoiceError("voice_stopping")
+            if not self._factory:
+                raise self._startup_error or VoiceError("voice_disabled")
+            changed = self._paused != paused
+            if changed and not paused:
+                self._await_release_locked()
+                if self._closing:
+                    raise VoiceError("voice_stopping")
+            self._paused = paused
+            if paused:
+                self._stop.set()
+                self._cancel_all_locked()
+                if self._thread is None:
+                    self._starting = False
+                self._condition.notify_all()
+                self._await_release_locked()
+                if self._last_process and self._last_process.get("pid") is not None:
+                    raise VoiceError("voice_worker_unavailable", cause="worker_exit_timeout")
+            elif changed:
+                self._stop.clear()
+                self._error = self._load_error = None
+                self._starting = bool(self.prewarm or self.preload)
+                if self._starting:
+                    self._start_locked()
+                self._condition.notify_all()
+            result = self.health()
+            if changed:
+                result["undo"] = {"paused": not paused}
+            return result
+
+    def _await_release_locked(self) -> None:
+        if not self._condition.wait_for(
+            lambda: not (self._engine or self._loading or self._active or self._starting), timeout=15,
+        ):
+            raise VoiceError("voice_worker_unavailable", cause="worker_stop_timeout")
 
     def close(self, *, drain: bool = False) -> None:
         self.request_close(drain=drain)
@@ -382,12 +447,16 @@ class ResidentVoice:
         job.finished = monotonic()
         self._condition.notify_all()
 
-    def _load(self) -> VoiceEngine:
+    def _load(self, stop: Event | None = None) -> VoiceEngine:
+        stop = self._stop if stop is None else stop
         if self._engine is not None:
-            return self._engine
-        if self._load_error is not None and self._load_error.code != "voice_lease_unavailable":
+            if not isinstance(self._engine, ProcessVoiceEngine) or self._engine.process_status()["state"] == "ready":
+                return self._engine
+            if not self._discard_process(self._engine):
+                raise VoiceError("voice_worker_unavailable", cause="worker_exit_timeout")
+        if self._load_error is not None and self._load_error.code not in ("voice_lease_unavailable", "voice_worker_unavailable"):
             raise self._load_error
-        if self._stop.is_set():
+        if stop.is_set():
             raise VoiceStopped()
         warm_settings = VoiceSettings("default", "es-ES", 1.0)
         warmup = self._speech_text(self.warmup, warm_settings) if self.warmup is not None else None
@@ -398,12 +467,17 @@ class ResidentVoice:
         try:
             assert self._factory is not None
             engine = self._factory()
-            engine.load(self._stop)
+            with self._condition:
+                self._loading_engine = engine
+            load_stop = stop if isinstance(engine, ProcessVoiceEngine) else self._stop
+            engine.load(load_stop)
             if warmup is not None:
                 # Prepare native inference without updating playback RTF or the phrase cache.
-                synthesize_pcm(engine, warmup, warm_settings, self._stop)
+                synthesize_pcm(engine, warmup, warm_settings, load_stop)
         except Exception as exc:
-            self._release(engine)
+            if not self._release(engine):
+                with self._condition:
+                    self._engine = engine
             if isinstance(exc, VoiceStopped):
                 raise
             if isinstance(exc, VoiceHubUnavailable):
@@ -414,6 +488,9 @@ class ResidentVoice:
             if isinstance(exc, VoiceLeaseUnavailable):
                 LOG.info("Voice engine admission unavailable: %s", exc)
                 code = "voice_lease_unavailable"
+            elif isinstance(exc, VoiceWorkerUnavailable):
+                LOG.info("Voice child unavailable during startup: %s", exc)
+                code = "voice_worker_unavailable"
             else:
                 LOG.exception("Voice engine load failed")
                 code = "voice_load_failed"
@@ -430,13 +507,28 @@ class ResidentVoice:
             with self._condition:
                 self._load_ms = (monotonic() - start) * 1000
                 self._loading = False
+                self._loading_engine = None
+                self._condition.notify_all()
 
-    def _release(self, engine: VoiceEngine | None) -> None:
+    def _release(self, engine: VoiceEngine | None) -> bool:
         if engine is not None:
             try:
                 engine.close()
             except Exception:
                 LOG.exception("Voice engine close failed")
+            if isinstance(engine, ProcessVoiceEngine):
+                with self._condition:
+                    self._last_process = engine.process_status()
+                    return self._last_process["pid"] is None
+        return True
+
+    def _discard_process(self, engine: ProcessVoiceEngine) -> bool:
+        if not self._release(engine):
+            return False
+        with self._condition:
+            self._engine = None
+            self._condition.notify_all()
+        return True
 
     def _render(self, text: str, settings: VoiceSettings, path: Path, *, stop: Event | None = None) -> tuple[Clip, float]:
         stop = self._stop if stop is None else stop
@@ -445,14 +537,20 @@ class ResidentVoice:
         hit = self.cache.lookup(path)
         if hit is not None:
             return hit, 0.0
-        engine = self._load()
+        engine = self._load(stop)
         if stop.is_set():
             raise VoiceStopped()
         start = monotonic()
         try:
             pcm = synthesize_pcm(engine, text, settings, stop)
         except VoiceStopped:
+            if isinstance(engine, ProcessVoiceEngine) and engine.process_status()["state"] == "stopped":
+                self._discard_process(engine)
             raise
+        except VoiceWorkerUnavailable as exc:
+            if isinstance(engine, ProcessVoiceEngine):
+                self._discard_process(engine)
+            raise VoiceError("voice_worker_unavailable", cause=failure_cause(exc), error=exc) from exc
         except Exception as exc:
             LOG.exception("Voice synthesis failed")
             raise VoiceError("voice_synthesis_failed") from exc
@@ -549,18 +647,36 @@ class ResidentVoice:
 
     def _work(self) -> None:
         try:
-            if self._starting:
-                self._prepare()
             while True:
                 with self._condition:
-                    self._condition.wait_for(lambda: self._queue or self._closing)
-                    if not self._queue:
+                    self._condition.wait_for(lambda: self._starting or self._queue or self._closing
+                                             or (self._paused and self._engine is not None))
+                    if self._closing and not self._queue:
                         break
-                    job = self._queue.popleft()
-                    self._active = job
-                    self._error = None
-                    job.started = monotonic()
-                    job.state = "running"
+                    releasing = self._engine if self._paused else None
+                    preparing = self._starting and not self._paused
+                    job = None
+                    if self._paused:
+                        self._starting = False
+                        self._condition.notify_all()
+                    elif not preparing:
+                        job = self._queue.popleft()
+                        self._active = job
+                        self._error = None
+                        job.started = monotonic()
+                        job.state = "running"
+                if releasing is not None:
+                    if isinstance(releasing, ProcessVoiceEngine):
+                        self._discard_process(releasing)
+                    else:
+                        self._release(releasing)
+                        with self._condition:
+                            self._engine = None
+                            self._condition.notify_all()
+                if preparing:
+                    self._prepare()
+                if job is None:
+                    continue
                 state, error = "succeeded", None
                 try:
                     self._perform(job)
@@ -586,16 +702,22 @@ class ResidentVoice:
             self._release(self._engine)
             with self._condition:
                 self._engine = None
+                self._starting = False
                 self._closed = True
                 self._condition.notify_all()
 
     def health(self) -> dict:
         with self._condition:
             error = self._startup_error or self._load_error or self._error
+            engine = self._loading_engine or self._engine
+            child = engine.process_status() if isinstance(engine, ProcessVoiceEngine) else self._last_process
+            lost = isinstance(self._engine, ProcessVoiceEngine) and child["state"] != "ready"
             if self._closed:
                 state = "closed"
             elif self._closing:
                 state = "stopping"
+            elif self._paused:
+                state = "paused"
             elif error and error.code == "no_hub":
                 state = "no_hub"
             elif self._startup_error is not None:
@@ -606,6 +728,9 @@ class ResidentVoice:
                 state = "loading"
             elif self._active is not None:
                 state = "busy"
+            elif lost:
+                state = "error"
+                error = error or VoiceError("voice_worker_unavailable", cause="worker_exited")
             elif error:
                 state = "error"
             else:
@@ -613,7 +738,8 @@ class ResidentVoice:
             slow = self._rtf is not None and self._rtf > 1
             return {
                 "version": VERSION, "state": state, "engine_id": self.engine_id or None,
-                "loaded": self._engine is not None, "load_ms": self._load_ms,
+                "loaded": self._engine is not None and not lost, "load_ms": self._load_ms,
+                "paused": self._paused, "power_available": bool(self._factory), "child": child,
                 "rtf": self._rtf, "degraded": slow, "queue_length": len(self._queue),
                 "queue_limit": self.queue_limit,
                 "active_job_id": self._active.id if self._active else None,

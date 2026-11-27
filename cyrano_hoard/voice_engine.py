@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from dataclasses import dataclass
 from math import pi, sin
+from os import getenv
 from sys import byteorder
 from threading import Event
 from typing import Protocol
@@ -32,6 +33,13 @@ class VoiceLeaseUnavailable(RuntimeError):
     """A transient GPU admission failure. The next voice job can retry."""
 
 
+class VoiceWorkerUnavailable(RuntimeError):
+    """The owned inference interpreter could not complete the current request."""
+
+
+MAX_VOICE_IPC_MESSAGE = 16 * 1024 * 1024
+
+
 class VoiceEngine(Protocol):
     """Return nonempty signed 16-bit little-endian mono PCM at the configured rate."""
 
@@ -52,6 +60,14 @@ def reserve_voice_gpu(vram_mb: int, *, gpu: int, hub_client: HubClient):
         held.release()
         raise VoiceLeaseUnavailable(f"Resident voice GPU{gpu} lease was not granted")
     return held
+
+
+def check_voice_gpu_uuid(torch, ordinal: int) -> None:
+    expected = getenv("CYRANO_TTS_EXPECTED_GPU_UUID")
+    if expected:
+        actual = str(torch.cuda.get_device_properties(ordinal).uuid)
+        if actual.lower().removeprefix("gpu-") != expected.lower().removeprefix("gpu-"):
+            raise RuntimeError("The GPU UUID does not match the configured voice device")
 
 
 def pcm16le(samples) -> bytes:

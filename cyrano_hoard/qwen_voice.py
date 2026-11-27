@@ -11,7 +11,8 @@ from pathlib import Path
 from threading import Event
 
 from .hub_client import NO_HUB, HubClient
-from .voice_engine import VoiceHubUnavailable, VoiceSettings, VoiceStopped, pcm16le, reserve_voice_gpu, resample_pcm16
+from .voice_engine import (VoiceHubUnavailable, VoiceSettings, VoiceStopped, check_voice_gpu_uuid, pcm16le,
+                           reserve_voice_gpu, resample_pcm16)
 
 WARM_TEXT = "Vale, lo apunto."
 CHUNK_SIZE = 4
@@ -80,6 +81,14 @@ class QwenVoiceEngine:
         visible = os.getenv("CUDA_VISIBLE_DEVICES")
         device = cuda_ordinal(self.config.gpu, visible)
         self._held = reserve_voice_gpu(self.config.vram_mb, gpu=self.config.gpu, hub_client=self._hub_client)
+        self._load_device(stop, visible, device)
+
+    def load_reserved(self, stop: Event) -> None:
+        """Load in the child after its owner passes the matching lease."""
+        visible = os.getenv("CUDA_VISIBLE_DEVICES")
+        self._load_device(stop, visible, cuda_ordinal(self.config.gpu, visible))
+
+    def _load_device(self, stop: Event, visible: str | None, device: int) -> None:
         if stop.is_set():
             raise VoiceStopped()
 
@@ -90,6 +99,7 @@ class QwenVoiceEngine:
         count = torch.cuda.device_count()
         if count <= device or (visible is not None and count != len(visible.split(","))):
             raise RuntimeError("Qwen3-TTS cannot resolve its reserved CUDA device")
+        check_voice_gpu_uuid(torch, device)
         torch.cuda.set_device(device)
         self._model = FasterQwen3TTS.from_pretrained(
             str(self.config.model_dir), device=f"cuda:{device}", dtype=torch.bfloat16,

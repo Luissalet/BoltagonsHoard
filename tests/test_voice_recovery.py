@@ -265,7 +265,7 @@ def test_warmup_and_preload_use_the_same_normalizer(tmp_path):
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_vox_warmup_is_opt_in_and_does_not_enter_cache(tmp_path, monkeypatch, enabled):
-    from cyrano_hoard import vox_voice
+    from cyrano_hoard import voice as voice_module, vox_voice
 
     events = []
 
@@ -284,13 +284,16 @@ def test_vox_warmup_is_opt_in_and_does_not_enter_cache(tmp_path, monkeypatch, en
         engine_id = "voxcpm2"
         sample_rate = 8_000
 
-        def __init__(self, config, *, hub_client):
+        def __init__(self, python, *, config, hub_client, **_):
             assert hub_client is hub
             super().__init__(load=load, synthesize=synthesize)
+
+        def process_status(self):
+            return {"state": "ready", "pid": None}
     monkeypatch.setenv("CYRANO_TTS_ENGINE", "voxcpm2")
     monkeypatch.setenv("CYRANO_TTS_PREWARM", str(int(enabled)))
     monkeypatch.setattr(vox_voice.VoxConfig, "from_env", ConfigDouble)
-    monkeypatch.setattr(vox_voice, "VoxVoiceEngine", VoxDouble)
+    monkeypatch.setattr(voice_module, "ProcessVoiceEngine", VoxDouble)
     hub = SimpleNamespace(available=True)
     voice = ResidentVoice.from_env(tmp_path, hub_client=hub)
     try:

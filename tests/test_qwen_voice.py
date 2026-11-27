@@ -83,6 +83,18 @@ def test_mask_mismatch_fails_before_reservation_or_torch(profile, mask, monkeypa
 
 
 def test_default_prewarm_executes_one_request_and_shared_routes_serve_qwen_pcm(profile, tmp_path, monkeypatch):
+    from cyrano_hoard import voice as voice_module
+
+    class InferenceDouble(QwenVoiceEngine):
+        """Run the adapter against the in-memory module doubles in this test."""
+
+        def __init__(self, python, *, config, hub_client, **_):
+            super().__init__(config, hub_client=hub_client)
+
+        def process_status(self):
+            return {"state": "ready", "pid": None}
+
+    monkeypatch.setattr(voice_module, "ProcessVoiceEngine", InferenceDouble)
     np = pytest.importorskip("numpy")
     warm_started = Event()
     warm_allowed = Event()

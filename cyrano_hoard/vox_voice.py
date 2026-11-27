@@ -12,7 +12,8 @@ from pathlib import Path
 from threading import Event
 
 from .hub_client import NO_HUB, HubClient
-from .voice_engine import VoiceHubUnavailable, VoiceSettings, VoiceStopped, pcm16le, reserve_voice_gpu, resample_pcm16
+from .voice_engine import (VoiceHubUnavailable, VoiceSettings, VoiceStopped, check_voice_gpu_uuid, pcm16le,
+                           reserve_voice_gpu, resample_pcm16)
 
 GPU_INDEX = 2
 
@@ -73,8 +74,14 @@ class VoxVoiceEngine:
         if os.environ.get("CUDA_VISIBLE_DEVICES") != str(GPU_INDEX):
             raise RuntimeError("VoxCPM2 requires CUDA_VISIBLE_DEVICES=2 before process startup")
         self._held = reserve_voice_gpu(self.config.vram_mb, gpu=GPU_INDEX, hub_client=self._hub_client)
+        self.load_reserved(stop)
+
+    def load_reserved(self, stop: Event) -> None:
+        """Load in the child after its owner passes the matching lease."""
         if stop.is_set():
             raise VoiceStopped()
+        if os.environ.get("CUDA_VISIBLE_DEVICES") != str(GPU_INDEX):
+            raise RuntimeError("VoxCPM2 requires CUDA_VISIBLE_DEVICES=2 before process startup")
 
         import torch
         from voxcpm import VoxCPM
@@ -82,6 +89,7 @@ class VoxVoiceEngine:
         self._torch = torch
         if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
             raise RuntimeError("VoxCPM2 requires exactly one visible CUDA device")
+        check_voice_gpu_uuid(torch, 0)
         self._model = VoxCPM.from_pretrained(
             str(self.config.model_dir), load_denoiser=False, local_files_only=True,
             optimize=self.config.compile_model, device="cuda",
