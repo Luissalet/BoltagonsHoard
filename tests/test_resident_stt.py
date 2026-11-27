@@ -155,7 +155,7 @@ def test_distinct_prompt_and_hotwords_both_reach_the_decoder(tmp_path):
     assert captured[0]["hotwords"] == "Álvaro, reunión"
 
 
-def test_real_decoder_keeps_one_spoken_year_with_duplicated_hints(tmp_path):
+def test_real_decoder_keeps_one_spoken_year_with_duplicated_hints(tmp_path, monkeypatch):
     fixture = os.getenv("CYRANO_STT_REGRESSION_WAV")
     weights = os.getenv("CYRANO_STT_REGRESSION_MODEL_DIR")
     if fixture is None or weights is None:
@@ -171,20 +171,48 @@ def test_real_decoder_keeps_one_spoken_year_with_duplicated_hints(tmp_path):
     observed = []
 
     def transcribe(audio, **options):
-        observed.append((options["initial_prompt"], options["hotwords"]))
-        return model.transcribe(audio, **options)
+        assert audio.getvalue() == content
+        set_random_seed(4160)
+        segments, info = model.transcribe(audio, **options)
+        observed.append((options["initial_prompt"], options["hotwords"], info.duration_after_vad))
+        return segments, info
 
-    worker = resident_stt.ResidentSpeech("small", tmp_path)
-    worker._model = SimpleNamespace(transcribe=transcribe)
-    try:
+    # The lease is a double and the loader above only constructs a CPU decoder.
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("CYRANO_STT_PREWARM", "0")
+    monkeypatch.setenv("CYRANO_TTS_ENGINE", "off")
+    # The CPU replay verifies recognition independently of the resident GPU latency budget.
+    monkeypatch.setattr(transcription, "RESIDENT_WAIT_S", 45.0)
+    lease = LeaseDouble()
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_args: SimpleNamespace(transcribe=transcribe),
+        hub_client=hub_double(lambda **_options: lease),
+    )
+    app = main.create_app(59452, data_dir=tmp_path, resident_stt=resident)
+    request = {
+        "audio": {"mime_type": "audio/wav", "data_base64": base64.b64encode(content).decode("ascii")},
+        "language": "es-ES",
+        "initial_prompt": hints,
+        "fallback": False,
+        "timeout_s": 45,
+    }
+    with TestClient(app, base_url=ORIGIN) as client:
+        token = (tmp_path / "mcp-token").read_text().strip()
         for vad in (False, True):
-            set_random_seed(4160)
-            text, language, duration = worker._decode(content, "es", hints, hints, vad, None)
-            assert language == "es" and duration == pytest.approx(2.755)
-            assert text.casefold().strip(" .") in {"2020", "dos mil veinte"}
-        assert observed == [(None, hints), (None, hints)]
-    finally:
-        worker.close()
+            response = client.post("/api/agent/call", headers={"Authorization": f"Bearer {token}"}, json={
+                "name": "speech_transcribe", "arguments": {**request, "vad": vad},
+            })
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["trace"]["route"] == "resident" and result["model"] == "small"
+            assert result["language"] == "es" and result["duration_s"] == pytest.approx(2.755)
+            assert result["text"].casefold().strip(" .") in {"2020", "dos mil veinte"}
+
+    assert [(prompt, hotwords) for prompt, hotwords, _ in observed] == [(None, hints), (None, hints)]
+    untrimmed, trimmed = (duration for _, _, duration in observed)
+    assert untrimmed == pytest.approx(2.755)
+    assert 0 < trimmed < untrimmed
+    assert lease.state == "released"
 
 
 def test_load_failure_releases_gpu_and_uses_family_with_same_hints(tmp_path, monkeypatch):
