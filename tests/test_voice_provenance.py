@@ -50,6 +50,15 @@ def test_metadata_alone_does_not_confirm_waveform(tmp_path):
         detect_wav(path.read_bytes()[:-1])
 
 
+def test_detects_quiet_mark_across_a_loud_transition():
+    rate = 24_000
+    frames = period_frames(rate)
+    loud = np.random.default_rng(4143).integers(-20_000, 20_001, frames, dtype="<i2").tobytes()
+    pcm = (bytes(4 * frames * 2) + loud * 4) * 3
+    assert not detect_pcm(pcm, sample_rate=rate)
+    assert detect_pcm(mark_pcm(pcm, sample_rate=rate), sample_rate=rate)
+
+
 RATE = 24_000
 
 

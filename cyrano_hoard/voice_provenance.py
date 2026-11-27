@@ -76,6 +76,16 @@ def _detect_pcm_blocks(blocks: Iterable[bytes | memoryview], sample_rate: int) -
     spectrum = np.zeros(frames // 2 + 1, dtype=np.complex128)
     # Fold repetitions to suppress speech and scan circular delays to recover crop alignment.
     # Normalising each cross-spectrum phase makes the comparison insensitive to gain.
+    def matches(periods: np.ndarray) -> bool:
+        folded = periods.mean(axis=0)
+        if not folded.any():
+            return False
+        cross = np.fft.rfft(folded)[_BINS] * _PHASES.conj()
+        spectrum[_BINS] = cross / np.maximum(abs(cross), 1)
+        peak = np.fft.irfft(spectrum, n=frames).max() * frames / (2 * len(_BINS))
+        return peak >= _MATCH
+
+    half = _FOLD_PERIODS // 2
     for block in blocks:
         if len(block) % 2:
             return False
@@ -83,14 +93,14 @@ def _detect_pcm_blocks(blocks: Iterable[bytes | memoryview], sample_rate: int) -
         usable = len(samples) // frames * frames
         if not usable:
             continue
-        folded = samples[:usable].reshape(-1, frames).mean(axis=0)
-        if not folded.any():
-            continue
-        cross = np.fft.rfft(folded)[_BINS] * _PHASES.conj()
-        spectrum[_BINS] = cross / np.maximum(abs(cross), 1)
-        peak = np.fft.irfft(spectrum, n=frames).max() * frames / (2 * len(_BINS))
-        if peak >= _MATCH:
+        periods = samples[:usable].reshape(-1, frames)
+        if matches(periods):
             return True
+        if len(periods) > half:
+            # A loud phoneme in one part of a window can mask quieter marked periods.
+            for start in range(0, len(periods) - half + 1, half // 2):
+                if matches(periods[start:start + half]):
+                    return True
     return False
 
 

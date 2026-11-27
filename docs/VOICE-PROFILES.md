@@ -38,9 +38,9 @@ Use `voice_detect_provenance` or `POST /api/voice/provenance/detect` with `{"ver
 
 La caché busca la marca en todo el WAV para conservar también las locuciones que empiezan con una pausa. / The cache searches the whole WAV for the mark, including utterances that start with a pause.
 
-The stream and the WAV carry the same marked PCM. Quality checks on the completed take determine whether it can go into the reusable cache.
+The stream and the WAV carry the same marked PCM. The detector also checks shorter sections where a loud sound would otherwise hide the mark. Quality checks on the completed take determine whether it can go into the reusable cache.
 
-El flujo y el WAV contienen el mismo PCM marcado. Los controles de la toma completa determinan si se puede guardar en la caché reutilizable.
+El flujo y el WAV contienen el mismo PCM marcado. El detector también examina tramos más cortos cuando un sonido fuerte puede ocultar la marca. Los controles de la toma completa determinan si se puede guardar en la caché reutilizable.
 
 ## HTTP y MCP / HTTP and MCP
 
