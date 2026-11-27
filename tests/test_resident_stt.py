@@ -502,3 +502,47 @@ def test_common_fallback_identifies_queue_budget_expiry_without_a_duplicate_deco
             release.set()
         assert first.result(timeout=5) == ("first", "es", 1.0)
     assert decoded == [b"first"] and common_calls == ["called"]
+
+
+def test_startup_grace_expiry_does_not_queue_the_first_request_behind_warmup(tmp_path, monkeypatch):
+    monkeypatch.setenv("CYRANO_STT_PREWARM", "1")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(main, "STT_STARTUP_WAIT_S", 0.05)
+    loading, release = Event(), Event()
+    observed = []
+
+    class Lease:
+        via, gpu, state = "hub", 1, "granted"
+        def acquire(self):
+            return self
+        def release(self):
+            pass
+
+    def load(*_args):
+        loading.set()
+        assert release.wait(5)
+        return SimpleNamespace(transcribe=lambda *_a, **_kw: (
+            [SimpleNamespace(text="resident")], SimpleNamespace(language="es", duration=1.0),
+        ))
+
+    def common(*_a, **_kw):
+        observed.append(release.is_set())
+        return {"ok": True, "text": "family"}
+
+    resident = resident_stt.ResidentSpeech("large-v3-turbo", tmp_path, loader=load,
+                                          hub_client=SimpleNamespace(available=True, reserve=lambda **_: Lease()))
+    app = main.create_app(59478, data_dir=tmp_path, resident_stt=resident, transcriber=common)
+    audio = {"mime_type": "audio/wav", "data_base64": "Ym9ndXM="}
+    with TestClient(app, base_url="http://127.0.0.1:59478") as client:
+        try:
+            assert loading.wait(3)
+            assert client.get("/api/health").json()["stt"]["state"] == "loading"
+            direct = client.post("/api/speech/transcribe", json={"audio": audio, "fallback": False})
+            assert direct.status_code == 503 and direct.json()["detail"]["cause"] == "resident_prewarming"
+            reply = client.post("/api/speech/transcribe", json={"audio": audio}).json()
+            assert reply["text"] == "family" and reply["trace"]["fallback_reason"] == "resident_prewarming"
+            assert observed == [False] and reply["trace"]["queue_ms"] is None
+        finally:
+            release.set()
+        resident.warm().result(timeout=5)
+        assert client.post("/api/speech/transcribe", json={"audio": audio}).json()["text"] == "resident"

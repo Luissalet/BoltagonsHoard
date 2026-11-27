@@ -82,6 +82,7 @@ class ResidentSpeech:
         self.loader = loader if loader is not None else load_model
         self.hub_client = hub_client
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cyrano-stt")
+        self._warmup_future: Future | None = None
         self._model = None
         self._active_name = None
         self._lease = None
@@ -109,9 +110,9 @@ class ResidentSpeech:
                 "warm": self._state == "ready", "state": self._state}
 
     def warm(self) -> Future | None:
-        if self._state not in ("disabled", "no_hub"):
-            return self.executor.submit(self._warmup)
-        return None
+        if self._warmup_future is None and self._state not in ("disabled", "no_hub"):
+            self._warmup_future = self.executor.submit(self._warmup)
+        return self._warmup_future
 
     def _warmup(self) -> None:
         audio = _warmup_audio()
@@ -124,6 +125,9 @@ class ResidentSpeech:
             raise ResidentUnavailable("resident_disabled")
         if self._state == "no_hub":
             raise ResidentUnavailable("no_hub")
+        # After the startup grace period, the common path can answer immediately.
+        if self._warmup_future is not None and not self._warmup_future.done():
+            raise ResidentUnavailable("resident_prewarming")
         attempt = attempt if attempt is not None else ResidentAttempt()
         attempt.queued_at = monotonic()
         deadline = attempt.queued_at + timeout
