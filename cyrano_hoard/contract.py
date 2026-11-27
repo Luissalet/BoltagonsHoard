@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import SchemaError
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
@@ -155,6 +155,7 @@ class RulesResult(WireModel):
     confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     warnings: list[str] = Field(default_factory=list)
     ambiguities: dict[str, list[Any]] = Field(default_factory=dict)
+    retracted_fields: list[str] = Field(default_factory=list)
     evidence: dict[str, str] = Field(default_factory=dict)
     field_confidence: dict[str, Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]] = Field(default_factory=dict)
 
@@ -180,6 +181,8 @@ class Ambiguity(WireModel):
 
 
 class DictationResult(WireModel):
+    _retracted_fields: set[str] = PrivateAttr(default_factory=set)
+
     version: Version = VERSION
     raw_transcript: str
     text_clean: str

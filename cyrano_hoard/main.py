@@ -99,10 +99,11 @@ def _understand(
         ambiguous.append(Ambiguity(field=name, candidates=candidates))
     edits = checked_operations(output.operations, options.context.get("draft"))
     end = perf_counter()
-    return DictationResult(
+    result = DictationResult(
         raw_transcript=text, text_clean=output.text, edits=edits, fields=fields,
         missing=[name for name in schema.get("required", []) if name not in fields],
-        ambiguous=ambiguous, changed=list(fields), is_final=is_final, warnings=output.warnings,
+        ambiguous=ambiguous, is_final=is_final, warnings=output.warnings,
+        changed=[*fields, *(item.field for item in ambiguous if item.field in output.retracted_fields)],
         timings_ms=Timings(
             transcription=transcription.ms if transcription is not None else None,
             rules=(rules_end - rules_start) * 1000, rewrite=rewrite_ms,
@@ -110,6 +111,8 @@ def _understand(
         ),
         transcription_trace=transcription.trace if transcription is not None else None,
     )
+    result._retracted_fields = set(output.retracted_fields)
+    return result
 
 
 def _warm_dictation() -> None:
@@ -273,8 +276,7 @@ def create_app(
 
     @app.post("/api/dictation/sessions/{session_id}/turn", response_model=SessionView)
     def session_turn(session_id: str, args: SessionTurn) -> SessionView:
-        options, revision = store.begin_turn(session_id, args.revision)
-        options = options.model_copy(update={"context": {**options.context, **args.context}})
+        options, revision = store.begin_turn(session_id, args.revision, args.context)
         return store.turn(session_id, revision, from_upload(args, options))
 
     @app.patch("/api/dictation/sessions/{session_id}/fields", response_model=SessionView)
@@ -290,8 +292,7 @@ def create_app(
         return store.undo(session_id, args.undo_token)
 
     def tool_turn(_: object, args: SessionAgentTurn) -> SessionView:
-        options, revision = store.begin_turn(args.session_id, args.revision)
-        options = options.model_copy(update={"context": {**options.context, **args.context}})
+        options, revision = store.begin_turn(args.session_id, args.revision, args.context)
         if args.path is not None:
             result = from_file(args.path, options, args.is_final)
         else:

@@ -19,6 +19,8 @@ Instala el paquete en el entorno de Python de la aplicación e iníciala bajo de
 
 Desde Python, usa `cyrano_hoard.client.DictationClient`. Una página local puede importar `/cyrano-client.js` o servir ese módulo con la aplicación y configurar una dirección local. Para otro puerto del mismo equipo, usa un proxy local o indica el origen exacto en `CYRANO_WEB_ORIGINS`.
 
+En el dictado estructurado, una negación sin sustituto puede retirar un campo del borrador. Si el servicio devuelve `confirmation_required`, la aplicación pide los datos pendientes y muestra el destinatario de forma destacada antes de pedir una nueva confirmación.
+
 El [contrato](docs/CONTRACT.md) documenta los dos modos, las rutas de sesión y los esquemas. El [contrato de voz](docs/VOICE.md) explica la configuración de texto a voz y el reproductor web. [FAUSTUS.md](FAUSTUS.md) recoge la configuración y las herramientas para agentes.
 
 `cyrano_hoard/` contiene el servicio y los clientes. `docs/` recoge el contrato y `tests/` contiene las comprobaciones ejecutables. [Licencia MIT](LICENSE).

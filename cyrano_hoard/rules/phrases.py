@@ -74,6 +74,7 @@ SCHEMAS = {
 def _case(
     name, category, text, *, clean=None, profile="", field="auto", fields=None, evidence=None,
     ambiguous=None, context=None, language="es-ES", vocabulary=None, warning=None, edits=None,
+    changed=None, confirmation=None,
 ):
     request = {"version": VERSION, "text": text, "language": language}
     if profile:
@@ -96,6 +97,8 @@ def _case(
             "edits": edits or [],
             **({"evidence": evidence} if evidence is not None else {}),
             **({"warning": warning} if warning else {}),
+            **({"changed": changed} if changed is not None else {}),
+            **({"confirmation_required": confirmation} if confirmation is not None else {}),
 
         },
     }
@@ -377,6 +380,148 @@ CASES = [
     _case("edit_without_draft", "edit_commands", "Cambia martes por jueves"),
     _case("different_language", "language", "Um, send fifty euros", profile="bank", language="en-GB",
           warning="unsupported_rules_language"),
+]
+
+# A separate profile keeps the original corpus and its catalogs reproducible.
+_PABLO = {"id": "pablo", "name": "Pablo León"}
+SCHEMAS["bank_retractions"] = {
+    **BANK,
+    "properties": {
+        **BANK["properties"],
+        "destination_contact_id": {"type": "string", "enum": [row["id"] for row in [*CONTACTS, _PABLO]]},
+    },
+}
+
+
+def _retraction(name, text, *cleared, field="auto", draft=None, fields=None, evidence=None,
+                profile="bank_retractions", clean=None):
+    context = {"contacts": [*CONTACTS, _PABLO], "accounts": ACCOUNTS}
+    if draft:
+        context["draft"] = draft
+    return _case(
+        name, "field_retractions", text, profile=profile, field=field, context=context, clean=clean,
+        fields=fields, evidence=evidence or {},
+        ambiguous=[{"field": name, "candidates": []} for name in cleared],
+        changed=[*(fields or {}), *cleared], confirmation=True,
+    )
+
+
+_CONTACT = "destination_contact_id"
+_ACCOUNT = "destination_account_id"
+_IBAN_FIELD = "destination_iban"
+_AMOUNT_FIELD = "amount_cents"
+_SOURCE_FIELD = "source_account_id"
+
+CASES += [
+    _retraction("veto_named_twice", "no, a Marta no", _CONTACT, field="concept"),
+    _retraction("veto_name_then_no", "a Marta, no", _CONTACT),
+    _retraction("veto_with_incomplete_restart", "a Marta Ríos, no, a", _CONTACT),
+    _retraction("veto_with_terminal_punctuation", "¿Para Marta Ríos no?", _CONTACT),
+    _retraction("veto_before_named_contact", "No a Marta", _CONTACT),
+    _retraction("veto_before_destination_account", "No a la cuenta ahorro", _ACCOUNT),
+    _retraction("veto_after_destination_account", "a la cuenta ahorro, no", _ACCOUNT),
+    _retraction("veto_deictic_contact", "a ese no", _CONTACT, draft={_CONTACT: "marta"}),
+    _retraction("veto_deictic_iban", "no es para el", _IBAN_FIELD, draft={_IBAN_FIELD: IBAN_GROUPS}),
+    _retraction("veto_deictic_account", "A esa no.", _ACCOUNT, draft={_ACCOUNT: "savings"}),
+    _retraction("veto_deictic_without_draft", "para ella no", _CONTACT, _ACCOUNT, _IBAN_FIELD),
+    _retraction("veto_recipient_label", "El destinatario no", _CONTACT, draft={_CONTACT: "marta"}),
+    _retraction("veto_iban_literal", "No al IBAN ES64 0000 1234 5600 1200 3456", _IBAN_FIELD),
+    _retraction("veto_uncertain_replacement", "No es para Marta, a Pablito", _CONTACT, draft={_CONTACT: "marta"}),
+    _retraction("veto_survives_inline_uncertain_replacement", "a Marta, no, a Marhta Ríos", _CONTACT,
+                draft={_CONTACT: "marta"}, clean="a Marhta Ríos"),
+    _retraction("veto_survives_cross_kind_replacement", "a Marta, no, a la cuenta ahorro", _CONTACT,
+                draft={_CONTACT: "marta"}, clean="a la cuenta ahorro",
+                fields={_ACCOUNT: "savings"}, evidence={_ACCOUNT: "la cuenta ahorro"}),
+    _retraction("veto_replacement_with_multiple_matches", "No es para Marta, para María", _CONTACT),
+    _retraction("veto_with_literal_replacement", "No es para Marta, a Pablo", fields={_CONTACT: "pablo"},
+                evidence={_CONTACT: "Pablo"}, draft={_CONTACT: "marta"}),
+    _retraction("veto_focused_name", "Marta no", _CONTACT, field=_CONTACT),
+    _retraction("veto_unlabelled_name", "Marta Ríos, no", _CONTACT),
+    _retraction("veto_unlabelled_approximate_name", "Martta Ríos no", _CONTACT),
+    _retraction("veto_unlabelled_amount", "25 euros, no", _AMOUNT_FIELD),
+    _retraction("veto_preserves_independent_origin", "No es para ella, desde la cuenta diaria", _CONTACT,
+                field="concept", draft={_CONTACT: "marta"},
+                fields={_SOURCE_FIELD: "daily"}, evidence={_SOURCE_FIELD: "diaria"}),
+    _retraction("veto_preserves_amount_and_concept", "25 euros a Marta no, concepto alquiler", _CONTACT,
+                field="concept", fields={_AMOUNT_FIELD: 2500, "concept": "alquiler"},
+                evidence={_AMOUNT_FIELD: "25 euros", "concept": "alquiler"}),
+    _retraction("veto_labelled_amount", "importe no es 25 euros", _AMOUNT_FIELD, draft={_AMOUNT_FIELD: 2500}),
+    _retraction("veto_focused_amount", "No es 25 euros", _AMOUNT_FIELD, field="amount"),
+    _retraction("veto_account_origin", "desde la cuenta diaria, no", _SOURCE_FIELD),
+    _retraction("veto_labelled_origin", "cuenta de origen no es diaria", _SOURCE_FIELD),
+    _retraction("veto_labelled_concept", "El concepto no es cena", "concept"),
+    _retraction("veto_labelled_date", "Fecha no es mañana", "due", profile="date"),
+    _retraction("veto_inside_full_transfer", "25 euros a Pablo no por el alquiler", _CONTACT, field="concept",
+                fields={_AMOUNT_FIELD: 2500, "concept": "el alquiler"},
+                evidence={_AMOUNT_FIELD: "25 euros", "concept": "el alquiler"}),
+]
+
+
+def _bank_reply(name, text, *, fields=None, evidence=None, field="concept", clean=None,
+                confirmation=False, warning=None, ambiguous=None, draft=None):
+    context = {"contacts": [*CONTACTS, _PABLO], "accounts": ACCOUNTS}
+    if draft:
+        context["draft"] = draft
+    return _case(
+        name, "structured_replies", text, profile="bank_retractions", field=field, context=context,
+        clean=clean, fields=fields, evidence=evidence, warning=warning, ambiguous=ambiguous,
+        confirmation=confirmation, changed=list(fields or {}),
+    )
+
+
+_TRANSFER_FIELDS = {_AMOUNT_FIELD: 2500, _CONTACT: "pablo", "concept": "el alquiler"}
+_TRANSFER_QUOTES = {_AMOUNT_FIELD: "25 euros", _CONTACT: "Pablo", "concept": "el alquiler"}
+CASES += [
+    _bank_reply("empty_no_mejor_concept", "no, mejor", confirmation=True),
+    _bank_reply("empty_perdon_concept", "perdón", confirmation=True),
+    _bank_reply("empty_perdon_without_accent", "perdon", confirmation=True),
+    _bank_reply("empty_punctuated_apology", "¿Perdona?", confirmation=True),
+    _bank_reply("empty_repair_chain_concept", "Perdón, no, mejor dicho.", confirmation=True),
+    _bank_reply("concept_after_apology", "Perdón, alquiler", clean="alquiler", confirmation=True,
+                fields={"concept": "alquiler"}, evidence={"concept": "alquiler"}),
+    _bank_reply("literal_correction_as_concept", "concepto «No, mejor»",
+                fields={"concept": "No, mejor"}, evidence={"concept": "«No, mejor»"}),
+    _bank_reply("literal_veto_as_concept", "«a Marta no»",
+                fields={"concept": "a Marta no"}, evidence={"concept": "«a Marta no»"}),
+    _bank_reply("prose_with_weak_destination_cue", "Regalo para Marta no",
+                fields={"concept": "Regalo para Marta no"}),
+    _bank_reply("explicit_prose_with_weak_destination_cue", "concepto regalo para Marta no",
+                fields={"concept": "regalo para Marta no"}),
+    _bank_reply("recipient_after_bare_no_comma", "No, a Lucía", field="destination", confirmation=True,
+                fields={_CONTACT: "lucia"}, evidence={_CONTACT: "Lucía"}),
+    _bank_reply("recipient_after_inline_restart", "a Marta, no, a Lucía", field="destination",
+                clean="a Lucía", confirmation=True, fields={_CONTACT: "lucia"}, evidence={_CONTACT: "Lucía"}),
+    _bank_reply("money_after_correction_while_waiting_for_concept", "No, mejor cincuenta.",
+                draft={_AMOUNT_FIELD: 2500}, clean="cincuenta.", confirmation=True,
+                fields={_AMOUNT_FIELD: 5000}, evidence={_AMOUNT_FIELD: "cincuenta"}),
+    _bank_reply("transfer_as_requested_concept", "25 euros a Pablo por el alquiler",
+                fields=_TRANSFER_FIELDS, evidence=_TRANSFER_QUOTES),
+    _bank_reply("transfer_with_ascii_pause", "Envía ...25 euros a Pablo por el alquiler",
+                clean="Envía...25 euros a Pablo por el alquiler",
+                fields=_TRANSFER_FIELDS, evidence=_TRANSFER_QUOTES),
+    _bank_reply("transfer_with_unicode_pause", "…25 euros a Pablo por el alquiler",
+                fields=_TRANSFER_FIELDS, evidence=_TRANSFER_QUOTES),
+    _bank_reply("transfer_auto_with_reason", "Envía 25 euros a Pablo por el alquiler", field="auto",
+                fields=_TRANSFER_FIELDS, evidence=_TRANSFER_QUOTES),
+    _bank_reply("transfer_with_origin_after_reason", "25 euros a Pablo por el alquiler desde la cuenta diaria",
+                fields={**_TRANSFER_FIELDS, _SOURCE_FIELD: "daily"},
+                evidence={**_TRANSFER_QUOTES, _SOURCE_FIELD: "diaria"}),
+    _bank_reply("transfer_reason_with_preposition", "25 euros a Pablo por reserva para dos",
+                fields={**_TRANSFER_FIELDS, "concept": "reserva para dos"},
+                evidence={**_TRANSFER_QUOTES, "concept": "reserva para dos"}),
+    _bank_reply("transfer_reason_with_indefinite_article", "25 euros a la cuenta ahorro por un regalo",
+                fields={_AMOUNT_FIELD: 2500, _ACCOUNT: "savings", "concept": "un regalo"},
+                evidence={_AMOUNT_FIELD: "25 euros", _ACCOUNT: "la cuenta ahorro", "concept": "un regalo"}),
+    _bank_reply("transfer_reason_with_incidental_amount", "25 euros a Pablo por un regalo de 10 euros",
+                fields={**_TRANSFER_FIELDS, "concept": "un regalo de 10 euros"},
+                evidence={**_TRANSFER_QUOTES, "concept": "un regalo de 10 euros"}),
+    _bank_reply("transfer_with_alternative_recipients", "25 euros a Pablo o a Lucía por el alquiler",
+                fields={_AMOUNT_FIELD: 2500, "concept": "el alquiler"},
+                evidence={_AMOUNT_FIELD: "25 euros", "concept": "el alquiler"}, warning="ambiguous_contact",
+                ambiguous=[{"field": _CONTACT, "candidates": ["pablo", "lucia"]}]),
+    _bank_reply("two_amounts_during_concept_turn", "25 euros a Pablo por 35 euros",
+                fields={_CONTACT: "pablo"}, evidence={_CONTACT: "Pablo"}, warning="ambiguous_amount",
+                ambiguous=[{"field": _AMOUNT_FIELD, "candidates": [2500, 3500]}]),
 ]
 
 
