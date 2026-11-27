@@ -129,7 +129,17 @@ def _analyze(
     requested_spec = next((spec for spec in specs if spec.name == requested), None)
     requested_role = requested_spec.role if requested_spec else requested
     confirmation = structured_repair(text)
+    vocab = vocabulary or []
     if negated_request(cleaned):
+        # A negated transfer never supplies values. A rejection directed at
+        # the recipient can still retire that slot in the existing draft.
+        _, rejected = remove_rejected_clauses(
+            split_turn(cleaned, specs, "auto"), specs, requested, context, vocab, cleaned,
+        )
+        recipients = [spec.name for spec in specs if spec.role == "destination" and spec.name in rejected]
+        if recipients:
+            output["retracted_fields"] = recipients
+            output["ambiguous"] = [{"field": name, "candidates": []} for name in recipients]
         output["warnings"].append("confirmation_required")
         return output
     if confirmation:
@@ -157,7 +167,6 @@ def _analyze(
     else:
         cleaned = strip_repair_prefix(cleaned)
     output["text_clean"] = cleaned
-    vocab = vocabulary or []
     transfer = transfer_with_reason(cleaned, specs)
     clauses = transfer or split_turn(cleaned, specs, requested_role)
     accepted, rejected = remove_rejected_clauses(clauses, specs, requested, context, vocab, cleaned)

@@ -9,7 +9,7 @@ from itertools import islice
 import re
 from typing import Any
 
-from .clean import has_amount_correction, mask_quotes, strip_amount_repair_prefix, unquote
+from .clean import has_amount_correction, mask_quotes, negated_directive, strip_amount_repair_prefix, unquote
 from .identifiers import date_mentions, date_value, iban_body, iban_candidate, starts_iban, valid_iban
 from .quantities import AMOUNT, CURRENCY_UNIT, EURO_UNIT, NUMBER, cents_value, fold, number_value
 
@@ -50,8 +50,12 @@ _TRANSFER_PREFIX = re.compile(r"^(?:transfiere|envia|manda|haz\s+una\s+transfere
 _NEGATIVE_OR_CONTROL = re.compile(r"(?:no|si|vale|de acuerdo|confirmo|correcto|adelante|cancela|cancelar)$")
 _REJECTED_TAIL = re.compile(r"[\s,;:.…]+(?:que\s+)?no(?:[\s,;:.…]+(?:mejor(?:\s+dicho)?|espera))?$")
 _REJECTED_HEAD = re.compile(r"^no\s+(?:es|era|sea)\b")
-_DIRECT_REJECTION = re.compile(r"^no\s+\w")
-_BEFORE_REJECTED_FIELD = re.compile(r"(?:^|\s)(?P<cue>no(?:\s+(?:es|era|sea))?)$")
+_NO_CHAIN = r"(?:no[\s,;:.…]+)*no"
+_BARE_REJECTION = re.compile(_NO_CHAIN)
+_DIRECT_REJECTION = re.compile(rf"^{_NO_CHAIN}\s+(?!no\b)\w")
+_BEFORE_REJECTED_FIELD = re.compile(r"(?<!\w)(?P<cue>no(?:\s+(?:es|era|sea|va|iba|vaya))?)$")
+_COURTESY_TAIL = re.compile(r"[\s,;:.…]+(?:(?:muchas\s+)?gracias|por\s+favor)$")
+_MIXED_REJECTION = re.compile(r"^not(?=\s)")
 _NEGATIVE_PRONOUN = re.compile(r"(?:el|ella|ellos|ellas|le|les|es[ea]|es[oa]s|est[ea]|est[oa]s|aquel(?:la)?|nadie)")
 _ACCOUNT_LABEL = re.compile(r"^(?:(?:el|la|mi|una)\s+)?cuenta\b")
 _TRANSFER_WITH_REASON = re.compile(
@@ -389,26 +393,36 @@ def remove_rejected_clauses(
     retained = []
     rejected = set()
     direct = _DIRECT_REJECTION.match(fold(mask_quotes(text)).lstrip("¡¿ "))
-    for role, value in clauses:
+    for index, (role, value) in enumerate(clauses):
         target = fold(mask_quotes(value, fill="|"))
+        if courtesy := _COURTESY_TAIL.search(target):
+            target = target[:courtesy.start()]
         matching = [spec for spec in specs if role and (role in {spec.name, spec.role}
                     or role == "iban" and spec.kind == "iban")]
-        head = _REJECTED_HEAD.match(target)
-        if not role and (requested not in {"auto", "concept", "amount"} or requested == "amount" and head):
+        # Interpret a mixed-language veto before an explicit Spanish destination cue.
+        mixed = (not role and index + 1 < len(clauses) and clauses[index + 1][0] in {"destination", "iban"}
+                 and _MIXED_REJECTION.match(target))
+        head = _REJECTED_HEAD.match(target) or mixed
+        if mixed:
+            matching = [spec for spec in specs if spec.role == "destination"]
+        elif not role and (requested not in {"auto", "concept", "amount"} or requested == "amount" and head):
             # A focused reply may reject a value without repeating the field label.
             matching = [spec for spec in specs if requested in {spec.name, spec.role}]
         tail = _REJECTED_TAIL.search(target)
         bare = bool(role and target == "no")
         prior_value = retained[-1][1] if retained and not retained[-1][0] else ""
-        prior = _BEFORE_REJECTED_FIELD.search(fold(mask_quotes(prior_value, fill="|")))
-        # A comma is meaningful in “no, a Lucía”, an affirmative replacement.
-        # Only a bare “no a Lucía” (without the comma) is a prefix retraction.
-        if prior and prior["cue"] == "no" and not (direct and len(retained) == 1 and fold(prior_value) == "no"):
+        prior_text = fold(mask_quotes(prior_value, fill="|"))
+        prior = _BEFORE_REJECTED_FIELD.search(prior_text)
+        # A comma after the last “no” can introduce an affirmative replacement.
+        if prior and prior["cue"] == "no" and not (
+            direct and len(retained) == 1 and _BARE_REJECTION.fullmatch(prior_text)
+        ):
             prior = None
-        if not (tail or head or prior or bare):
+        directed = role in {"destination", "iban"} and negated_directive(prior_value)
+        if not (tail or head or prior or bare or directed):
             retained.append((role, value))
             continue
-        vetoed = "" if bare else _trim(value[head.end() if head else 0:tail.start() if tail else len(value)])
+        vetoed = "" if bare else _trim(value[head.end() if head else 0:tail.start() if tail else len(target)])
         if not role and not matching and vetoed:
             matching = _unlabelled_rejection(
                 specs, vetoed, context, vocabulary, explicit_amount=bool(head or (tail and tail[0].endswith("no"))),
@@ -419,9 +433,10 @@ def remove_rejected_clauses(
         if role == "concept" and not (head or prior or bare or (tail and "," in target[tail.start():])):
             retained.append((role, value))
             continue
-        if prior:
+        if prior or directed:
             retained.pop()
-            if prefix := _trim(prior_value[:prior.start("cue")]):
+            prefix = _trim(prior_value[:prior.start("cue")]) if prior else ""
+            if prefix and not _BARE_REJECTION.fullmatch(fold(prefix)):
                 retained.append(("", prefix))
         names = (_recipient_fields(matching, vetoed, requested, context, vocabulary)
                  if role == "destination" or all(field.role == "destination" for field in matching)

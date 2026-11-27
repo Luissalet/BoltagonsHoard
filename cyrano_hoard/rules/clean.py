@@ -165,6 +165,11 @@ def negated_request(text: str) -> bool:
     return bool(_NEGATIVE_REQUEST.search(head))
 
 
+def negated_directive(text: str) -> bool:
+    """Match a command clause immediately before a field cue."""
+    return bool(_NEGATIVE_REQUEST.fullmatch(fold(text)))
+
+
 def strip_repair_prefix(text: str) -> str:
     marker = _REPAIR_PREFIX.match(fold(text))
     return text[marker.end():] if marker else text

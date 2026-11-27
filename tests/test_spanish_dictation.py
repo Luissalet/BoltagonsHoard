@@ -208,6 +208,94 @@ def test_explicit_rejection_can_replace_a_typed_recipient(client):
     assert "confirmation_required" in result["warnings"]
 
 
+@pytest.fixture
+def session_tool(client, app_data):
+    token = (app_data / "mcp-token").read_text(encoding="utf-8-sig").strip()
+
+    def call(name, **arguments):
+        response = client.post(
+            "/api/agent/call", headers={"Authorization": f"Bearer {token}"},
+            json={"name": "dictation_session_" + name, "arguments": arguments},
+        )
+        response.raise_for_status()
+        return response.json()
+
+    return call
+
+
+_CONTACT = "destination_contact_id"
+_SOURCE = "source_account_id"
+_AMOUNT = "amount_cents"
+
+
+@pytest.mark.parametrize("utterance,previous,field,replacement,manual", [
+    pytest.param("A Lucía, no.", "lucia", _CONTACT, None, False, id="named-terminal"),
+    pytest.param("A ese no, gracias.", "pablo", _CONTACT, None, False, id="courtesy-tail"),
+    pytest.param("No es para ella, por favor.", "marta", _CONTACT, None, False, id="courtesy-head"),
+    pytest.param("No va para Marta.", "marta", _CONTACT, None, False, id="destination-predicate"),
+    pytest.param("No, no es para él.", "pablo", _CONTACT, None, False, id="repeated-pronoun"),
+    pytest.param("No, no a Pablo.", "pablo", _CONTACT, None, False, id="repeated-named"),
+    pytest.param("No transfieras a Marta.", "marta", _CONTACT, None, False, id="spoken-directive"),
+    pytest.param("No transfieras a Marta.", "marta", _CONTACT, None, True, id="typed-directive"),
+    pytest.param("A Marta no, para Lucía.", "marta", _CONTACT, ("lucia", "Lucía"), False, id="literal-replacement"),
+    pytest.param("A Pablo no, a Marta Ríos.", "pablo", _CONTACT, ("marta", "Marta Ríos"), False, id="full-name"),
+    pytest.param("A Marta no, a Marla Tolés.", "marta", _CONTACT, None, False, id="unknown-replacement"),
+    pytest.param("Desde la cuenta diaria no.", "marta", _SOURCE, None, False, id="source-only"),
+    pytest.param("25 euros no.", "marta", _AMOUNT, None, False, id="amount-only"),
+    pytest.param("Sí, claro, a Marta, no.", "marta", _CONTACT, None, False, id="ironic-yes"),
+    pytest.param("Not Marta, para Pablo.", "marta", _CONTACT, ("pablo", "Pablo"), False, id="mixed-language"),
+    pytest.param("No, no, a Pablo.", "marta", _CONTACT, ("pablo", "Pablo"), False, id="affirmative-after-comma"),
+])
+def test_reviewed_negations_through_session_tools(
+    session_tool, response_schema, utterance, previous, field, replacement, manual,
+):
+    contacts = [*phrases.CONTACTS, {"id": "pablo", "name": "Pablo Soler"}]
+    session = session_tool(
+        "open", schema=phrases.SCHEMAS["bank_retractions"], language="es-ES",
+        context={"contacts": contacts, "accounts": phrases.ACCOUNTS},
+    )["session_id"]
+    name = next(row["name"].split()[0] for row in contacts if row["id"] == previous)
+    seed = session_tool("turn", session_id=session, text=f"25 euros a {name}")["result"]
+    assert seed["fields"][_CONTACT]["value"] == previous
+    assert seed["fields"][_CONTACT]["confidence"] == 1.0
+    fixed = {_SOURCE: "daily", "concept": "cena"}
+    if manual:
+        fixed[_CONTACT] = previous
+    before = session_tool("fix", session_id=session, fields=fixed)["result"]
+    if manual:
+        assert before["fields"][_CONTACT]["quote"] is None
+
+    focus = {_SOURCE: "source", _AMOUNT: "amount"}.get(field, "auto")
+    result = session_tool("turn", session_id=session, text=utterance, context={"field": focus})["result"]
+    assert session_tool("get", session_id=session)["result"] == result
+    response_schema.validate(result)
+    assert result["raw_transcript"] == utterance
+    assert result["changed"] == [field]
+    assert "confirmation_required" in result["warnings"]
+    assert {key: value for key, value in result["fields"].items() if key != field} == {
+        key: value for key, value in before["fields"].items() if key != field
+    }
+    if replacement is None:
+        assert field not in result["fields"]
+        assert result["ambiguous"] == [{"field": field, "candidates": []}]
+    else:
+        value, quote = replacement
+        assert result["fields"][field]["value"] == value
+        assert result["fields"][field]["quote"] == quote
+        assert result["ambiguous"] == []
+
+
+@pytest.mark.parametrize("utterance", ["No, not to Marta.", "Not him. To Pablo."])
+def test_reviewed_english_controls_through_session_tools(session_tool, response_schema, utterance):
+    session = session_tool("open", language="en-GB", schema=phrases.SCHEMAS["bank_retractions"])["session_id"]
+    result = session_tool("turn", session_id=session, text=utterance)["result"]
+    assert session_tool("get", session_id=session)["result"] == result
+    response_schema.validate(result)
+    assert result["fields"] == {}
+    assert result["changed"] == result["ambiguous"] == []
+    assert result["warnings"] == ["unsupported_rules_language"]
+
+
 def test_unspecified_cents_clear_a_previous_spoken_amount(client):
     turn = open_session(client, vars(phrases))
     assert turn is not None
