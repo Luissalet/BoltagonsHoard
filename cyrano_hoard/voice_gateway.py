@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import wave
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -11,10 +12,13 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
+from .contract import PersonId
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool
 from .hoard_link.tokens import check_bearer
 from .hub_client import HubClient
-from .transcription import reject_private_audio
+from .rules.speech import pause_spans
+from .speech_api import SpeechNormalizeArguments, speech_normalize
+from .transcription import add_pronunciation_hints, reject_private_audio
 from .voice import ResidentVoice
 from .voice_api import LANGUAGES
 from .voice_profiles import PROFILE_PREFIX, access_denied
@@ -26,6 +30,7 @@ JOB_STATES = (*NONTERMINAL, "done", "error", "cancelled")
 
 
 class TranscribeFileArgs(BaseModel):
+    person_id: PersonId | None = None
     path: str = Field(min_length=1, max_length=1024, description="Absolute path of a shared audio or video file.")
     language: str = Field("auto", max_length=12)
     model: str | None = Field(None, max_length=60)
@@ -45,6 +50,7 @@ class TranscribeStatusArgs(TranscribeCancelArgs):
 
 
 class VoiceTtsArgs(BaseModel):
+    person_id: PersonId | None = None
     text: str
     voice: str | None = Field(None, description="Saved voice by id or name, or the engine's voice id.")
     lang: str | None = None
@@ -71,12 +77,13 @@ class _CompatibilityRoute(APIRoute):
 
 class VoiceGateway:
     def __init__(self, hub_client: HubClient, token: str, *, resident: ResidentVoice, voice_speak: Tool,
-                 private_audio_root: Path):
+                 private_audio_root: Path, pronunciations: Callable[[str | None], dict[str, str]]):
         self.hub_client = hub_client
         self.token = token
         self.resident = resident
         self.voice_speak = voice_speak
         self.private_audio_root = private_audio_root
+        self.pronunciations = pronunciations
 
     def _call(self, app: str, tool: str, arguments: dict, timeout_s: float) -> dict:
         if not self.hub_client.available:
@@ -102,7 +109,9 @@ class VoiceGateway:
 
     def transcribe_file(self, args: TranscribeFileArgs) -> dict:
         reject_private_audio(args.path, self.private_audio_root)
-        first = self._start(args.model_dump())
+        arguments = args.model_dump(exclude={"person_id"})
+        arguments["initial_prompt"] = add_pronunciation_hints(args.initial_prompt, self.pronunciations(args.person_id))
+        first = self._start(arguments)
         if args.wait_s == 0 or first["status"] not in NONTERMINAL:
             return first
         try:
@@ -142,7 +151,15 @@ class VoiceGateway:
             result = call_tool((self.voice_speak,), None, "voice_speak", {**resident_args, "wait": True}, cap=False)
         else:
             # Select a provider before submitting. An accepted or failed local job never falls through.
-            arguments = {**args.model_dump(), "reason": "Synthesize the requested text as a WAV file"}
+            arguments = {**args.model_dump(exclude={"person_id"}), "reason": "Synthesize the requested text as a WAV file"}
+            dictionary = self.pronunciations(args.person_id)
+            if dictionary or "[[" in args.text:
+                locale = LANGUAGES.get(language.lower(), "es-ES")
+                normalized = speech_normalize(SpeechNormalizeArguments(text=args.text, language=locale), dictionary).text
+                if next(pause_spans(normalized), None) is not None:
+                    raise AppError("voice_pause_unsupported", "Explicit pauses require a resident voice.",
+                                   status=422, details={"details": {"message_es": "Las pausas requieren una voz local."}})
+                arguments["text"] = normalized
             result = self._call(TTS_PROVIDER, "voice_tts", arguments, 120)
         if result.get("state") in NONTERMINAL and result.get("job_id"):
             details = {"kind": "timeout", "job_id": result["job_id"], "status_url": result.get("status_url")}

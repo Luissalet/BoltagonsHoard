@@ -75,8 +75,8 @@ def patch_voice_speak(monkeypatch, handler):
     public = Tool("voice_speak", "Test the public resident tool", SpeakArguments, ann(), handler)
     entry_points = main.voice_entry_points
 
-    def install(voice, profiles, speech):
-        router, tools = entry_points(voice, profiles, speech)
+    def install(voice, profiles, speech, dictionaries):
+        router, tools = entry_points(voice, profiles, speech, dictionaries)
         return router, tuple(public if tool.name == public.name else tool for tool in tools)
 
     monkeypatch.setattr(main, "voice_entry_points", install)

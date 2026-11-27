@@ -15,8 +15,9 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import Field, ValidationError, field_validator, model_validator
 
 from . import APP_ID
-from .contract import WireModel
+from .contract import PersonId, WireModel
 from .hoard_link.agentkit import AppError, Tool, ann
+from .pronunciations import PronunciationDictionaries
 from .transcription import SpeechTranscription
 from .voice import VERSION, Clip, PcmBlock, ResidentVoice, VoiceError, VoiceJob
 from .voice_engine import VoiceSettings
@@ -41,6 +42,7 @@ class VoiceArguments(WireModel):
     engine: str | None = Field(default=None, min_length=1, max_length=128)
     wait: bool = Field(default=False, description="Wait up to 55 seconds for the WAV. / Esperar hasta 55 segundos por el WAV.")
     conversation_id: ConversationId | None = None
+    person_id: PersonId | None = None
     profile: ProfileGrant | None = None
 
     @model_validator(mode="after")
@@ -68,6 +70,7 @@ class VoiceArguments(WireModel):
 
 class ProfileTest(ProfileRequest):
     profile: ProfileGrant
+    person_id: PersonId | None = None
     conversation_id: ConversationId
     text: str = Field(min_length=1, max_length=2_000)
     lang: str = "es-ES"
@@ -148,25 +151,26 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
 
 
 def voice_entry_points(
-    voice: ResidentVoice, profiles: VoiceProfiles, speech: SpeechTranscription,
+    voice: ResidentVoice, profiles: VoiceProfiles, speech: SpeechTranscription, dictionaries: PronunciationDictionaries,
 ) -> tuple[APIRouter, tuple[Tool, ...]]:
     router = APIRouter(prefix="/api/voice")
 
     @router.post("/speak")
     def speak(args: VoiceArguments) -> dict:
+        dictionary = dictionaries.words(args.person_id)
         try:
             if args.profile is None:
                 if args.voice.startswith(PROFILE_PREFIX):
                     raise access_denied()
                 job = voice.submit(args.text, VoiceSettings(args.voice, args.lang, args.speed), args.engine,
-                                   conversation_id=args.conversation_id)
+                                   conversation_id=args.conversation_id, dictionary=dictionary)
             else:
                 grant = args.profile
                 with profiles.lock:
                     reference = profiles.reference(grant.profile_id, grant)
                     settings = VoiceSettings(PROFILE_PREFIX + grant.profile_id, args.lang, args.speed, reference)
                     job = voice.submit(args.text, settings, args.engine, conversation_id=args.conversation_id,
-                                       profile_app=grant.app_id)
+                                       profile_app=grant.app_id, dictionary=dictionary)
         except VoiceError as exc:
             raise as_app_error(exc) from exc
         view = voice.view(job, wait_s=WAIT_S if args.wait else 0)
@@ -249,7 +253,7 @@ def voice_entry_points(
     def test_profile(args: ProfileTest) -> dict:
         try:
             request = VoiceArguments(text=args.text, lang=args.lang, profile=args.profile,
-                                     conversation_id=args.conversation_id, wait=args.wait)
+                                     conversation_id=args.conversation_id, wait=args.wait, person_id=args.person_id)
         except ValidationError as exc:
             raise AppError("invalid_arguments", "Unsupported voice language.", status=422, details={"details": {
                 "version": PROFILE_VERSION, "message_es": "Idioma de voz no admitido.",

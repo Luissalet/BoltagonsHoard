@@ -6,12 +6,15 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable, Iterator, Mapping
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from unicodedata import normalize
 
 from ..hoard_link.idcheck import _IBAN_LENGTHS, luhn_ok
+from .pronunciation import MARKER, MAX_TOTAL_PAUSE_MS, InvalidSpeechMarkup, parse_control
 from .speech_numbers import cardinal, digits, number_parts, ordinal, say_number, signed
 
 VERSION = "cyrano.speech-normalize/v1"
@@ -673,9 +676,7 @@ def _load_pronunciations(
     return tokens, re.compile(rf"(?P<opaque>{_OPAQUE}){aliases}"), entries
 
 
-def normalize_for_speech(text: str, *, language: str = "es-ES") -> str:
-    """Expand recognized spans and preserve the original text around them."""
-    locale = _canonical_language(language)
+def _normalize_plain(text: str, locale: Language) -> str:
     path = Path(os.environ.get("CYRANO_SPEECH_PRONUNCIATIONS") or _DEFAULT_LEXICON)
     tokens, aliases, dictionary = _load_pronunciations(
         path, path.stat().st_mtime_ns, "es" if locale == "es-ES" else "en",
@@ -692,10 +693,8 @@ def normalize_for_speech(text: str, *, language: str = "es-ES") -> str:
     return spoken if spoken == text or rewrite(spoken) == spoken else text
 
 
-def prepare_for_synthesis(text: str, *, language: str = "es-ES") -> str:
-    """Expand remaining decimal digits before the small model sees the text."""
-    locale = _canonical_language(language)
-    spoken = normalize_for_speech(text, language=locale)
+def _prepare_plain(text: str, locale: Language) -> str:
+    spoken = _normalize_plain(text, locale)
 
     def spell_figures(match: re.Match[str]) -> str:
         if match.lastgroup != "figures":
@@ -706,4 +705,68 @@ def prepare_for_synthesis(text: str, *, language: str = "es-ES") -> str:
         return before + digits(match.group(), locale == "es-ES") + after
 
     expanded = _RESIDUAL_DIGITS.sub(spell_figures, spoken)
-    return normalize_for_speech(expanded, language=locale) if expanded != spoken else spoken
+    return _normalize_plain(expanded, locale) if expanded != spoken else spoken
+
+
+@lru_cache(maxsize=32)
+def _annotation_tokens(spellings: tuple[str, ...] = ()) -> re.Pattern[str]:
+    aliases = rf"|(?<![\w./\\@-])(?P<personal>(?i:{_alternatives(spellings)})){_END}" if spellings else ""
+    return re.compile(rf"(?P<opaque>{_OPAQUE})|{MARKER}{aliases}")
+
+
+def _annotated(
+    text: str, locale: Language, dictionary: Mapping[str, str] | None, normalize_part: Callable[[str, Language], str],
+) -> str:
+    if not dictionary and "[[" not in text:
+        return normalize_part(text, locale)
+    pronunciations = {word.casefold(): spoken for word, spoken in (dictionary or {}).items()}
+    if pronunciations:
+        text = normalize("NFC", text)
+    parts = []
+    start = 0
+    pause_total = 0
+    for match in _annotation_tokens(tuple(dictionary or ())).finditer(text):
+        if match.lastgroup == "opaque":
+            continue
+        if match.lastgroup == "personal":
+            value = pronunciations.get(match[0].casefold())
+            if value is None:
+                continue
+        else:
+            value = parse_control(match["control"])
+            if isinstance(value, int):
+                pause_total += value
+                if pause_total > MAX_TOTAL_PAUSE_MS:
+                    raise InvalidSpeechMarkup("The total explicit pause duration exceeds 120 seconds")
+                value = f"[[pause:{value}ms]]"
+            elif value is None:
+                value = match[0]
+        parts.extend((normalize_part(text[start:match.start()], locale), value))
+        start = match.end()
+    parts.append(normalize_part(text[start:], locale))
+    return "".join(parts)
+
+
+def pause_spans(text: str) -> Iterator[tuple[int, int, int]]:
+    """Yield (start, end, milliseconds) for the prepared pauses outside opaque literals."""
+    if "[[pause:" not in text:
+        return
+    for match in _annotation_tokens().finditer(text):
+        if match.lastgroup == "control" and match["control"].startswith("pause:"):
+            milliseconds = parse_control(match["control"])
+            assert isinstance(milliseconds, int)
+            yield match.start(), match.end(), milliseconds
+
+
+def normalize_for_speech(
+    text: str, *, language: str = "es-ES", dictionary: Mapping[str, str] | None = None,
+) -> str:
+    """Expand recognized spans and preserve pauses for the audio renderer."""
+    return _annotated(text, _canonical_language(language), dictionary, _normalize_plain)
+
+
+def prepare_for_synthesis(
+    text: str, *, language: str = "es-ES", dictionary: Mapping[str, str] | None = None,
+) -> str:
+    """Expand remaining decimal digits before the small model sees the text."""
+    return _annotated(text, _canonical_language(language), dictionary, _prepare_plain)
