@@ -1,0 +1,29 @@
+[
+  {
+    "id": "sounds",
+    "label": {
+      "es": "Sonidos y ritmo",
+      "en": "Sounds and rhythm"
+    },
+    "text": "Rita riega rosas junto al río. Jorge y Cecilia llevan chocolate, queso y piñones. El reloj de Braulio cruje detrás del armario.",
+    "spoken": "Rita riega rosas junto al río. Jorge y Cecilia llevan chocolate, queso y piñones. El reloj de Braulio cruje detrás del armario."
+  },
+  {
+    "id": "numbers",
+    "label": {
+      "es": "Cifras y pausas",
+      "en": "Numbers and pauses"
+    },
+    "text": "El 28 de abril, a las 9:35, pesé 3,5 kilos. En la caja quedaron 16 euros y 42 céntimos.",
+    "spoken": "El veintiocho de abril, a las nueve y treinta y cinco, pesé tres coma cinco kilos. En la caja quedaron dieciséis euros y cuarenta y dos céntimos."
+  },
+  {
+    "id": "intonation",
+    "label": {
+      "es": "Preguntas y exclamaciones",
+      "en": "Questions and exclamations"
+    },
+    "text": "¿Ya has visto el faro? ¡Qué bien se ve desde aquí! No, espera un momento: primero cruzamos el puente y después buscamos la llave.",
+    "spoken": "¿Ya has visto el faro? ¡Qué bien se ve desde aquí! No, espera un momento: primero cruzamos el puente y después buscamos la llave."
+  }
+]

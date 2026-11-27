@@ -18,6 +18,7 @@ from time import monotonic
 from unicodedata import normalize
 from uuid import uuid4
 
+from .hoard_link.atomic import write_json_atomic
 from .hoard_link.lease import LeaseError
 from .hub_client import NO_HUB, HubClient
 from .rules.speech import SYNTHESIS_PROFILE, prepare_for_synthesis
@@ -37,6 +38,8 @@ ERRORS = {
     "voice_internal_error": ("The voice job failed.", "La solicitud de voz ha fallado."),
     "voice_disabled": ("No voice engine is configured.", "No hay un motor de voz configurado."),
     "no_hub": ("Voice synthesis is unavailable without a Hub client.", "La síntesis de voz no está disponible sin Hub."),
+    "voice_conversation_storage": ("The conversation voice could not be saved.", "No se ha podido guardar la voz de la conversación."),
+    "voice_conversation_mismatch": ("The conversation already uses a different voice.", "La conversación ya usa otra voz."),
     "voice_unknown": ("The requested voice is unavailable.", "La voz solicitada no está disponible."),
     "voice_engine_unavailable": ("The requested voice engine is unavailable.", "El motor de voz solicitado no está disponible."),
     "voice_load_failed": ("The voice engine could not load.", "No se ha podido cargar el motor de voz."),
@@ -197,6 +200,8 @@ class VoiceJob:
     result: Clip | None = None
     error: VoiceError | None = None
     stop: Event = field(default_factory=Event, repr=False)
+    profile_app: str | None = None
+    revoked: bool = False
 
 
 class ResidentVoice:
@@ -231,10 +236,36 @@ class ResidentVoice:
         self._active: VoiceJob | None = None
         self._queue: deque[VoiceJob] = deque()
         self._jobs: dict[str, VoiceJob] = {}
+        self._conversations: dict[str, list[str] | None] = {}
+        self._conversation_path: Path | None = None
+        self._conversation_storage_failed = False
+        self._revoked_profiles: set[str] = set()
         self._error: VoiceError | None = None
         self._load_error: VoiceError | None = None
         self._load_ms: float | None = None
         self._rtf: float | None = None
+
+    def load_conversations(self, path: Path) -> None:
+        with self._condition:
+            self._conversation_path = path
+            try:
+                self._conversations = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(self._conversations, dict) or any(
+                    choice is not None and (not isinstance(choice, list) or len(choice) != 2)
+                    for choice in self._conversations.values()
+                ):
+                    raise ValueError("Expected conversation bindings")
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                self._conversations = {}
+                self._conversation_storage_failed = True
+                LOG.exception("Could not read conversation voice choices")
+
+    def _save_conversations(self, bindings: dict[str, list[str] | None]) -> None:
+        if self._conversation_path is not None:
+            write_json_atomic(self._conversation_path, bindings)
+        self._conversations = bindings
 
     @classmethod
     def from_env(cls, data_dir: Path, *, hub_client: HubClient = NO_HUB) -> ResidentVoice:
@@ -314,7 +345,10 @@ class ResidentVoice:
             raise VoiceError("invalid_voice_text", 422)
         return body
 
-    def submit(self, text: str, settings: VoiceSettings, engine_id: str | None = None) -> VoiceJob:
+    def submit(
+        self, text: str, settings: VoiceSettings, engine_id: str | None = None,
+        *, conversation_id: str | None = None, profile_app: str | None = None,
+    ) -> VoiceJob:
         with self._condition:
             if self._closing or self._closed:
                 raise VoiceError("voice_stopping")
@@ -324,20 +358,80 @@ class ResidentVoice:
                 raise VoiceError("voice_disabled")
             if engine_id and engine_id != self.engine_id:
                 raise VoiceError("voice_engine_unavailable")
-            if self.voices is not None and settings.voice not in self.voices:
+            if settings.reference is not None:
+                if settings.reference.profile_id in self._revoked_profiles:
+                    raise VoiceError("voice_unknown", 422)
+                if not conversation_id or not profile_app or self.engine_id not in (DEFAULT_ENGINE, ToneVoiceEngine.engine_id):
+                    raise VoiceError("voice_engine_unavailable", 409)
+            elif self.voices is not None and settings.voice not in self.voices:
                 raise VoiceError("voice_unknown", 422)
+            choice = [settings.voice, self.engine_id]
+            conversation = hashlib.sha256(conversation_id.encode("utf-8")).hexdigest() if conversation_id else None
+            if conversation is not None:
+                if self._conversation_storage_failed:
+                    raise VoiceError("voice_conversation_storage")
+                if self._conversations.get(conversation, choice) != choice:
+                    raise VoiceError("voice_conversation_mismatch", 409)
             if len(self._queue) >= self.queue_limit:
                 raise VoiceError("voice_queue_full", 429)
             body = self._speech_text(text, settings)
             completed = [key for key, job in self._jobs.items() if job.state in TERMINAL]
             for key in completed[:-63]:
                 del self._jobs[key]
+            if conversation is not None and conversation not in self._conversations:
+                try:
+                    self._save_conversations({**self._conversations, conversation: choice})
+                except OSError as exc:
+                    raise VoiceError("voice_conversation_storage", error=exc) from exc
             self._start_locked()
-            job = VoiceJob(body, settings)
+            job = VoiceJob(body, settings, profile_app=profile_app)
             self._jobs[job.id] = job
             self._queue.append(job)
             self._condition.notify_all()
             return job
+
+    def purge_profile(self, profile_id: str, *, wait_s: float = 8) -> bool:
+        def matches(job: VoiceJob | None) -> bool:
+            return bool(job and job.settings.reference and job.settings.reference.profile_id == profile_id)
+
+        with self._condition:
+            self._revoked_profiles.add(profile_id)
+            for job in list(self._jobs.values()):
+                if not matches(job):
+                    continue
+                job.revoked = True
+                job.stop.set()
+                if job.state == "queued":
+                    self._queue.remove(job)
+                    self._finish_locked(job, "cancelled", VoiceError("voice_cancelled", 409))
+            if not self._condition.wait_for(lambda: not matches(self._active), wait_s):
+                return False
+            closed = {key: None for key, binding in self._conversations.items()
+                      if binding is not None and binding[0] == "profile:" + profile_id}
+            if closed:
+                self._save_conversations({**self._conversations, **closed})
+            for key, job in list(self._jobs.items()):
+                if matches(job):
+                    job.settings = VoiceSettings(job.settings.voice, job.settings.lang, job.settings.speed)
+                    job.clips.clear()
+                    job.result = None
+                    job.text = ""
+                    del self._jobs[key]
+            return True
+
+    def read_profile_pcm(self, job: VoiceJob, clip: Clip, offset: int, frames: int) -> bytes:
+        with self._condition:
+            return b"" if self._is_revoked(job) else clip.pcm(offset, frames)
+
+    def read_profile_wav(self, job: VoiceJob) -> bytes:
+        with self._condition:
+            if self._is_revoked(job):
+                raise VoiceError("voice_job_missing", 404)
+            if job.error is not None:
+                raise job.error
+            if job.state != "succeeded" or job.result is None:
+                raise VoiceError("voice_audio_pending", 409)
+            return job.result.path.read_bytes()
 
     def _find_locked(self, job_id: str) -> VoiceJob:
         try:
@@ -438,11 +532,15 @@ class ResidentVoice:
             except Exception:
                 LOG.exception("Voice engine close failed")
 
-    def _render(self, text: str, settings: VoiceSettings, path: Path, *, stop: Event | None = None) -> tuple[Clip, float]:
+    def _render(
+        self, text: str, settings: VoiceSettings, path: Path, *,
+        stop: Event | None = None, cache: PhraseCache | None = None,
+    ) -> tuple[Clip, float]:
+        cache = self.cache if cache is None else cache
         stop = self._stop if stop is None else stop
         if stop.is_set():
             raise VoiceStopped()
-        hit = self.cache.lookup(path)
+        hit = cache.lookup(path)
         if hit is not None:
             return hit, 0.0
         engine = self._load()
@@ -462,7 +560,7 @@ class ResidentVoice:
         with self._condition:
             sample_rtf = elapsed * self.sample_rate * 2 / len(pcm)
             self._rtf = max(sample_rtf, (self._rtf or 0) * 0.9)
-        return self.cache.write(path, iter((pcm,))), elapsed
+        return cache.write(path, iter((pcm,))), elapsed
 
     def _publish(self, job: VoiceJob, clip: Clip, *, remaining_chars: int, max_next_chars: int) -> None:
         now = monotonic()
@@ -489,8 +587,10 @@ class ResidentVoice:
             self._condition.notify_all()
 
     def _perform(self, job: VoiceJob) -> None:
-        path = self.cache.path(job.text, job.settings)
-        hit = self.cache.lookup(path)
+        reference = job.settings.reference
+        cache = self.cache if reference is None else PhraseCache(reference.cache_dir, self.cache.namespace, self.sample_rate)
+        path = cache.path(job.text, job.settings)
+        hit = cache.lookup(path)
         if hit is not None:
             with self._condition:
                 job.cached = True
@@ -507,7 +607,7 @@ class ResidentVoice:
                 raise VoiceStopped()
             text, consumed = chunks.popleft()
             remaining = remaining[consumed:]
-            clip, elapsed = self._render(text, job.settings, self.cache.path(text, job.settings), stop=job.stop)
+            clip, elapsed = self._render(text, job.settings, cache.path(text, job.settings), stop=job.stop, cache=cache)
             with self._condition:
                 job.generation_s += elapsed
                 if elapsed:
@@ -517,7 +617,7 @@ class ResidentVoice:
                 chunks = split_text(remaining, limit)
                 max_chunk_chars = max(len(text) for text, _ in chunks)
             self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
-        result = job.clips[0] if len(job.clips) == 1 else self.cache.write(
+        result = job.clips[0] if len(job.clips) == 1 else cache.write(
             path, (clip.pcm() for clip in job.clips),
         )
         with self._condition:
@@ -627,13 +727,20 @@ class ResidentVoice:
                 "error": error.wire() if error else None,
             }
 
+    def _is_revoked(self, job: VoiceJob) -> bool:
+        reference = job.settings.reference
+        return job.revoked or (reference is not None and reference.profile_id in self._revoked_profiles)
+
     def _view_locked(self, job: VoiceJob) -> dict:
-        result = job.result if job.state == "succeeded" else None
+        revoked = self._is_revoked(job)
+        state = "cancelled" if revoked else job.state
+        error = VoiceError("voice_cancelled", 409) if revoked else job.error
+        result = job.result if state == "succeeded" else None
         return {
-            "version": VERSION, "job_id": job.id, "state": job.state,
-            "ok": job.state not in {"error", "cancelled"}, "engine_id": self.engine_id,
+            "version": VERSION, "job_id": job.id, "state": state,
+            "ok": state not in {"error", "cancelled"}, "engine_id": self.engine_id,
             "cached": job.cached, "rtf": job.rtf, "duration_s": job.buffered_s,
-            "path": str(result.path) if result else None,
+            "path": str(result.path) if result and job.profile_app is None else None,
             "bytes": result.size if result else None,
             "undo_token": job.id if job.state not in TERMINAL else None,
             "cancelling": job.state == "running" and job.stop.is_set(),
@@ -648,7 +755,7 @@ class ResidentVoice:
                 "generation": job.generation_s * 1000,
                 "total": (job.finished - job.submitted) * 1000 if job.finished is not None else None,
             },
-            "error": job.error.wire() if job.error else None,
+            "error": error.wire() if error else None,
         }
 
     def view(self, job: VoiceJob, *, wait_s: float = 0) -> dict:
@@ -663,7 +770,7 @@ class ResidentVoice:
 
     def stream_item(self, job: VoiceJob, index: int) -> tuple[str, float | Clip | dict] | None:
         with self._condition:
-            if job.state == "cancelled":
+            if self._is_revoked(job) or job.state == "cancelled":
                 return "end", self._view_locked(job)
             if job.start_buffer_s is not None and not job.stop.is_set():
                 if index == -1:

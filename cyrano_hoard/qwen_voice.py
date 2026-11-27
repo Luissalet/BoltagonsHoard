@@ -101,9 +101,12 @@ class QwenVoiceEngine:
             raise VoiceStopped()
         assert self._model is not None
         language = "Spanish" if settings.lang.lower().split("-")[0] == "es" else "English"
+        reference = settings.reference
+        wav = str(reference.wav if reference else self.config.reference_wav)
+        transcript = reference.transcript if reference else self.config.reference_text
         blocks = self._model.generate_voice_clone_streaming(
-            text=text, language=language, ref_audio=str(self.config.reference_wav),
-            ref_text=self.config.reference_text, xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE,
+            text=text, language=language, ref_audio=wav, ref_text=transcript,
+            xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE,
         )
         pcm = bytearray()
         try:
@@ -114,7 +117,12 @@ class QwenVoiceEngine:
                     raise RuntimeError(f"Expected {self.sample_rate} Hz audio from Qwen3-TTS")
                 pcm.extend(pcm16le(samples))
         finally:
-            blocks.close()
+            try:
+                blocks.close()
+            finally:
+                if reference is not None:
+                    # Keep the reusable default prompt. Personal prompts live only for this inference.
+                    self._model._voice_prompt_cache.pop((wav, transcript, False, True), None)
         return resample_pcm16(bytes(pcm), settings.speed)
 
     def close(self) -> None:

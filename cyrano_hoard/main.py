@@ -16,6 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import ValidationError
 
 from . import APP_ID, DEFAULT_PORT, SERVICE, VERSION, __version__, display_name, manifest_path
 from . import probar
@@ -37,7 +38,8 @@ from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
-from .voice_api import voice_entry_points
+from .voice_api import PROFILE_TOOLS, voice_entry_points
+from .voice_profiles import PROFILE_VERSION, ProfileError, VoiceProfiles
 
 PACKAGE = Path(__file__).resolve().parent
 STATIC = PACKAGE / "static"
@@ -124,6 +126,7 @@ def create_app(
     understand_turn = partial(_understand, rewrite_model=model)
     name = display_name()
     voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(folder, hub_client=hub_client)
+    voice.load_conversations(folder / "voice-conversations.json")
     drain_voice = os.getenv("CYRANO_TTS_DRAIN_ON_CLOSE") == "1"
 
     @asynccontextmanager
@@ -150,7 +153,8 @@ def create_app(
     if origins:
         app.add_middleware(
             CORSMiddleware, allow_origins=origins,
-            allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"],
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
+            allow_headers=["Content-Type", "X-Voice-App", "X-Voice-Key"],
         )
 
     @app.exception_handler(AppError)
@@ -163,6 +167,11 @@ def create_app(
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         issues = [{"location": issue["loc"], "message": issue["msg"]} for issue in exc.errors()]
+        if request.url.path.startswith("/api/voice/profiles"):
+            return JSONResponse({"detail": {
+                "code": "invalid_arguments", "message": "Invalid voice profile request.", "issues": issues,
+                "details": {"message_es": "Solicitud de perfil de voz no válida.", "version": PROFILE_VERSION},
+            }}, status_code=422)
         if request.url.path.startswith("/api/voice/"):
             return JSONResponse({"detail": {
                 "code": "invalid_arguments", "message": "Invalid voice request.", "issues": issues,
@@ -239,7 +248,8 @@ def create_app(
             result = understand_turn(args.text, options, perf_counter(), None, args.is_final)
         return store.turn(args.session_id, revision, result)
 
-    voice_router, voice_tools = voice_entry_points(voice)
+    profiles = VoiceProfiles(folder / "voice-profiles", APP_ID)
+    voice_router, voice_tools = voice_entry_points(voice, profiles, speech)
     app.include_router(voice_router)
     tools = (
         probar.PHRASE_BANK_TOOL,
@@ -277,13 +287,24 @@ def create_app(
             "engine": "family", "model": None, "gpu": None, "warm": False, "state": "disabled",
         },
     }))
+    def agent_call(tool: str, args: dict) -> dict:
+        try:
+            return call_tool(tools, None, tool, args)
+        except ValidationError as exc:
+            if tool not in PROFILE_TOOLS:
+                raise
+            issues = [{"location": issue["loc"], "message": issue["msg"]} for issue in exc.errors()]
+            raise ProfileError("invalid_arguments", "Invalid voice profile request.",
+                               "Solicitud de perfil de voz no válida.", issues=issues) from exc
+
     app.include_router(make_agent_router(
         tools_fn=lambda: tool_catalog(tools), token_fn=lambda: token, app_name=name,
-        call_fn=lambda tool, args: call_tool(tools, None, tool, args),
+        call_fn=agent_call,
         instructions=(
             "Use the versioned dictation result. In free mode, use context.draft and context.edit_mode to propose edits. "
             "Session changes return undo_token. The caller owns dialogue and actions. "
-            "Use voice_status to follow voice jobs and voice_cancel to cancel queued or active speech."
+            "Use voice_status to follow voice jobs and voice_cancel to cancel queued or active speech. "
+            "Voice profiles require synthetic references, recorded consent and a per-app grant."
         ),
     ))
 

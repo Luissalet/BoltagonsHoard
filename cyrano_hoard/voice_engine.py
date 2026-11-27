@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from dataclasses import dataclass
 from math import pi, sin
+from pathlib import Path
 from sys import byteorder
 from threading import Event
 from typing import Protocol
@@ -14,10 +15,19 @@ from .hub_client import HubClient
 
 
 @dataclass(frozen=True)
+class VoiceReference:
+    profile_id: str
+    wav: Path
+    transcript: str
+    cache_dir: Path
+
+
+@dataclass(frozen=True)
 class VoiceSettings:
     voice: str
     lang: str
     speed: float
+    reference: VoiceReference | None = None
 
 
 class VoiceStopped(Exception):
