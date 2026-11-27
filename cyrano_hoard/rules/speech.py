@@ -9,9 +9,10 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from datetime import date
 from functools import lru_cache
+from itertools import accumulate
 from pathlib import Path
 from typing import Literal
-from unicodedata import normalize
+from unicodedata import category, normalize
 
 from ..hoard_link.idcheck import _IBAN_LENGTHS, luhn_ok
 from .pronunciation import MARKER, MAX_TOTAL_PAUSE_MS, InvalidSpeechMarkup, parse_control
@@ -710,8 +711,19 @@ def _prepare_plain(text: str, locale: Language) -> str:
 
 @lru_cache(maxsize=32)
 def _annotation_tokens(spellings: tuple[str, ...] = ()) -> re.Pattern[str]:
-    aliases = rf"|(?<![\w./\\@-])(?P<personal>(?i:{_alternatives(spellings)})){_END}" if spellings else ""
+    aliases = (
+        rf"|(?<![\w./\\@-])(?<!\w['’])(?P<personal>(?i:{_alternatives(spellings)})){_END}(?!['’]\w)"
+        if spellings else ""
+    )
     return re.compile(rf"(?P<opaque>{_OPAQUE})|{MARKER}{aliases}")
+
+
+def _original_boundaries(text: str, view: str) -> list[int | None]:
+    """Map NFC token offsets back to the original at equivalent NFD boundaries."""
+    raw_offsets = accumulate((len(normalize("NFD", char)) for char in text), initial=0)
+    original = {length: index for index, length in enumerate(raw_offsets)}
+    view_offsets = accumulate((len(normalize("NFD", char)) for char in view), initial=0)
+    return [original.get(length) for length in view_offsets]
 
 
 def apply_pronunciations(
@@ -721,15 +733,26 @@ def apply_pronunciations(
     if not dictionary and "[[" not in text:
         return normalize_part(text)
     pronunciations = {word.casefold(): spoken for word, spoken in (dictionary or {}).items()}
-    if pronunciations:
-        text = normalize("NFC", text)
+    view = normalize("NFC", text) if pronunciations else text
+    boundaries = _original_boundaries(text, view) if view != text else None
     parts = []
     start = 0
     pause_total = 0
-    for match in _annotation_tokens(tuple(dictionary or ())).finditer(text):
-        if match.lastgroup == "opaque":
+    for match in _annotation_tokens(tuple(dictionary or ())).finditer(view):
+        kind = match.lastgroup
+        if kind == "opaque":
             continue
-        if match.lastgroup == "personal":
+        left, right = match.span()
+        if kind == "personal" and (
+            (left > 0 and category(view[left - 1]).startswith("M"))
+            or (right < len(view) and category(view[right]).startswith("M"))
+        ):
+            continue
+        if boundaries is not None:
+            left, right = boundaries[left], boundaries[right]
+            if left is None or right is None:
+                continue
+        if kind == "personal":
             value = pronunciations.get(match[0].casefold())
             if value is None:
                 continue
@@ -741,9 +764,9 @@ def apply_pronunciations(
                     raise InvalidSpeechMarkup("The total explicit pause duration exceeds 120 seconds")
                 value = f"[[pause:{value}ms]]"
             elif value is None:
-                value = match[0]
-        parts.extend((normalize_part(text[start:match.start()]), value))
-        start = match.end()
+                value = text[left:right]
+        parts.extend((normalize_part(text[start:left]), value))
+        start = right
     parts.append(normalize_part(text[start:]))
     return "".join(parts)
 

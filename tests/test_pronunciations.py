@@ -71,6 +71,43 @@ def test_longest_literal_and_inline_override_leave_numbers_and_urls_to_their_rul
     assert normalize_for_speech("Beyonce\u0301, Beyoncé", dictionary={"Beyoncé": "be yon sé"}) == "be yon sé, be yon sé"
 
 
+
+@pytest.mark.parametrize("apostrophe", ["'", "’"])
+def test_person_entry_does_not_replace_part_of_an_apostrophized_name(tmp_path, apostrophe):
+    name = f"O{apostrophe}Neil"
+    with opened(tmp_path) as client:
+        args = {"person_id": "person", "expected_revision": None, "entries": [
+            {"written": "Neil", "spoken": "nil"},
+        ]}
+        assert agent(client, tmp_path, "pronunciation_replace", args).status_code == 200
+        response = agent(client, tmp_path, "speech_normalize", {
+            "language": "en", "person_id": "person", "text": f"Neil, {name}, Neil{apostrophe}s, 'Neil'.",
+        })
+        assert response.json()["text"] == f"nil, {name}, Neil{apostrophe}s, 'nil'."
+
+        # The same spelling can be pronounced when the whole name is in the dictionary.
+        assert normalize_for_speech(name, language="en", dictionary={name: "oh neel"}) == "oh neel"
+
+
+def test_person_entry_matches_decomposed_names_but_preserves_literal_url(tmp_path):
+    decomposed = "Cafe\u0301"
+    url = f"https://example.test/{decomposed}/Neil"
+    sent = f"Neil {url} {decomposed} [[pause:350ms]] {decomposed}"
+    with opened(tmp_path) as client:
+        args = {"person_id": "person", "expected_revision": None, "entries": [
+            {"written": "Neil", "spoken": "nil"}, {"written": "Café", "spoken": "ka fay"},
+        ]}
+        assert agent(client, tmp_path, "pronunciation_replace", args).status_code == 200
+        response = agent(client, tmp_path, "speech_normalize", {
+            "language": "en", "person_id": "person", "text": sent,
+        })
+        assert response.status_code == 200
+        assert response.json()["text"] == f"nil {url} ka fay [[pause:350ms]] ka fay"
+        assert prepare_for_synthesis(sent, language="en", dictionary={"Neil": "nil", "Café": "ka fay"}) == (
+            f"nil {url} ka fay [[pause:350ms]] ka fay"
+        )
+
+
 @pytest.mark.parametrize("text", ["[[pause:0ms]]", "[[pause:5001ms]]", "[[pause:2s]]",
                                   "[[cena|42]]", "[[pause:5000ms]] " * 25])
 def test_invalid_markup_returns_a_bilingual_422(tmp_path, text):
