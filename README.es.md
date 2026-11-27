@@ -10,17 +10,17 @@ Boltagon es un servicio local de voz para aplicaciones. Transcribe audio, interp
 
 ## Qué hace
 
-- **Transcripción.** Reconoce voz a partir de una subida o de un archivo de audio local. La aplicación puede indicar el idioma y aportar vocabulario. El reconocedor residente prueba modelos Whisper locales y puede recurrir a la transcripción de la familia a través del Hub. La respuesta indica qué vía ha procesado el audio.
+- **Transcripción.** Reconoce voz a partir de una subida o de un archivo de audio local. La aplicación puede indicar el idioma y aportar vocabulario. El reconocedor residente usa modelos locales y puede recurrir a la transcripción de la familia a través del Hub. La respuesta indica qué vía ha procesado el audio.
 - **Dictado.** Limpia el texto dictado e interpreta correcciones y órdenes de edición en castellano de España. Si la aplicación aporta un esquema, Boltagon devuelve los valores validados con citas del enunciado original e indica qué campos faltan o son ambiguos. Una herramienta aparte propone cuándo dar por terminado un turno a partir de una transcripción parcial.
 - **Sesiones de dictado.** Acumulan campos a lo largo de varios turnos y admiten resultados provisionales, correcciones escritas, cancelación y deshacer el último cambio.
-- **Síntesis de voz.** Encola locuciones, transmite audio PCM a medida que se genera y devuelve el WAV completo. Reutiliza frases de la caché y permite pausar o liberar el proceso de voz mientras sigue disponible el dictado. Usa Qwen3-TTS 0.6B por defecto y admite VoxCPM2 como alternativa.
-- **Preparación de texto y perfiles de voz.** Normaliza texto para locutar en castellano de España y en inglés, incluidos importes, fechas, horas y unidades. Admite pronunciaciones explícitas, pausas con duración y diccionarios por persona. En **Probar** puedes probar el dictado y la voz, comprobar el nivel, el ruido y la transcripción de una grabación, y preparar perfiles locales de Qwen con muestras sintéticas que cuentan con consentimiento.
+- **Síntesis de voz.** Encola locuciones, transmite audio PCM a medida que se genera y devuelve el WAV completo. Reutiliza frases de la caché y permite pausar o liberar el proceso de voz mientras sigue disponible el dictado. Se puede elegir el motor de síntesis en la configuración.
+- **Preparación de texto y perfiles de voz.** Normaliza texto para locutar en castellano de España y en inglés, incluidos importes, fechas, horas y unidades. Admite pronunciaciones explícitas, pausas con duración y diccionarios por persona. En **Probar** puedes probar el dictado y la voz, comprobar el nivel, el ruido y la transcripción de una grabación, y preparar perfiles locales de voz con muestras sintéticas que cuentan con consentimiento.
 
 ## Límites
 
 - La aplicación que llama al servicio gestiona el diálogo, la confirmación y cualquier acción que use los campos propuestos.
 - Las reglas de dictado están pensadas para castellano de España. La síntesis residente admite castellano de España e inglés. La pasarela `voice_tts` puede derivar peticiones que queden fuera de las capacidades del motor residente a un proveedor de la familia a través del Hub.
-- El reconocimiento residente y la síntesis por GPU requieren pesos locales, un entorno compatible y una reserva de GPU del Hub. Los perfiles de Qwen necesitan un permiso por aplicación y un identificador de conversación.
+- El reconocimiento residente y la síntesis por GPU requieren pesos locales, un entorno compatible y una reserva de GPU del Hub. Los perfiles personalizados necesitan un motor de síntesis compatible, un permiso por aplicación y un identificador de conversación.
 
 ## Arrancar
 
@@ -34,7 +34,7 @@ python -m venv .venv
 .venv\Scripts\python -m cyrano_hoard --no-browser
 ```
 
-Los datos se guardan en `data/`. Usa `CYRANO_DATA_DIR` y `CYRANO_PORT` para elegir otra carpeta y otro puerto. Instala `".[speech]"` en lugar de `.` para usar el reconocedor residente y prepara sus modelos en `<data>/models/whisper`. La [guía para agentes](FAUSTUS.md) describe la configuración del reconocedor. La [guía de voz](docs/VOICE.md) detalla el entorno de síntesis, los pesos y la voz de referencia. Configura `CYRANO_TTS_ENGINE=off` para usar el dictado sin síntesis.
+Los datos se guardan en `data/`. Usa `CYRANO_DATA_DIR` y `CYRANO_PORT` para elegir otra carpeta y otro puerto. Instala `".[speech]"` en lugar de `.` para usar el reconocedor residente. La [guía para agentes](FAUSTUS.md) describe su configuración y dónde guardar los modelos. La [guía de voz](docs/VOICE.md) detalla el entorno de síntesis, los pesos y la voz de referencia. Configura `CYRANO_TTS_ENGINE=off` para usar el dictado sin síntesis.
 
 ## Conexión con Faustus y Hoard Hub
 
