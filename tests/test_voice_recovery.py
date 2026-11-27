@@ -288,6 +288,9 @@ def test_vox_warmup_is_opt_in_and_does_not_enter_cache(tmp_path, monkeypatch, en
             assert hub_client is hub
             super().__init__(load=load, synthesize=synthesize)
 
+        def stream_pcm(self, text, settings, stop):
+            yield self.synthesize(text, settings, stop)
+
         def process_status(self):
             return {"state": "ready", "pid": None}
     monkeypatch.setenv("CYRANO_TTS_ENGINE", "voxcpm2")
