@@ -28,7 +28,7 @@ from .voice_profiles import (
 JobID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 ConversationId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,128}$")]
 WAIT_S = 55.0
-PROFILE_TOOLS = frozenset(f"voice_profile_{action}" for action in ("create", "list", "delete", "test"))
+PROFILE_TOOLS = frozenset(f"voice_profile_{action}" for action in ("create", "list", "delete", "test", "check_take"))
 LANGUAGES = {"es": "es-ES", "es-es": "es-ES", "en": "en", "en-us": "en-US", "en-gb": "en-GB"}
 
 
@@ -290,6 +290,8 @@ def voice_entry_points(
 
     router.include_router(profile_router)
     return router, (
+        Tool("voice_profile_check_take", "Check and optionally preview a take / Comprobar y previsualizar una toma.",
+             GuidedTake, ann(read_only=True), lambda _, args: check_take(args), timeout_s=65, capped=False),
         Tool("voice_profile_create", "Save synthetic clips and consent / Guardar muestras sintéticas y consentimiento.",
              ProfileCreate, ann(draft_safe=True), lambda _, args: create_profile(args), timeout_s=65, capped=False),
         Tool("voice_profile_list", "List profiles matching grants / Listar perfiles con permiso.",

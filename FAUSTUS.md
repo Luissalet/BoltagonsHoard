@@ -11,6 +11,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `voice_speak` | Queue text for speech or wait for the finished WAV |
 | `voice_status` | Read resident voice health or the status of a job |
 | `voice_cancel` | Cancel queued or running speech with its undo token |
+| `voice_profile_check_take` | Check and preview a take, with optional channel or solo intervals and noise reduction |
 | `voice_profile_create` | Save synthetic references, consent and per-app grants |
 | `voice_profile_list` | List profiles visible to supplied grants |
 | `voice_profile_test` | Render a sample in one granted voice for the conversation |

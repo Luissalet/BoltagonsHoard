@@ -30,7 +30,7 @@ la página te permite continuar con una frase escrita.
 
 ## English
 
-**Guided recording** displays a three-part Spanish script. Load one synthetic WAV per reading and use **Check take** to check the audio and local transcript. Once all three takes pass, record who grants consent, its purpose and any additional authorised apps. Saved profiles can be tested or deleted in the same section.
+**Guided recording** displays a three-part Spanish script. Load one synthetic WAV per reading and open **Clean and isolate the voice** for an isolated channel, solo intervals or steady noise reduction. Use **Check take** to play and assess the prepared audio and verify its local transcript. Once all three takes pass, record who grants consent, its purpose and any additional authorised apps. Saved profiles can be tested or deleted in the same section.
 
 Open **Try it** from the Hoard home page or visit `/probar` on its local server. Select
 **Text** to enter a phrase or **Audio** to upload a recording up to 12 MiB. Either source

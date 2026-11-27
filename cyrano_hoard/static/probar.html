@@ -139,6 +139,26 @@
             </span>
           </label>
           <audio id="profile-reference-audio" controls preload="metadata" hidden></audio>
+          <details class="profile-field">
+            <summary data-voice-copy="cleanupHeading">Limpiar y separar la voz</summary>
+            <label class="profile-field">
+              <span data-voice-copy="channel">Canal de la voz</span>
+              <select id="profile-channel" aria-describedby="profile-speaker-help" disabled>
+                <option value="" data-voice-copy="mono">Toma mono</option>
+                <option value="1" data-voice-copy="left">Izquierdo</option>
+                <option value="2" data-voice-copy="right">Derecho</option>
+              </select>
+            </label>
+            <label class="profile-field">
+              <span data-voice-copy="intervals">Tramos exclusivos de la voz</span>
+              <textarea id="profile-intervals" rows="2" maxlength="700" placeholder="0.20–1.75" aria-describedby="profile-speaker-help" disabled></textarea>
+            </label>
+            <p id="profile-speaker-help" class="meta" data-voice-copy="speakerHelp">Si hay varias voces, elige un canal aislado o escribe los tramos donde solo habla la persona. Un tramo por línea, en segundos.</p>
+            <label class="profile-consent">
+              <input id="profile-denoise" type="checkbox" disabled>
+              <span data-voice-copy="denoise">Reducir el ruido constante</span>
+            </label>
+          </details>
           <div class="profile-meters">
             <label for="profile-level"><span data-voice-copy="level">Nivel de voz</span>
               <meter id="profile-level" min="-100" max="0" low="-40" high="-3" optimum="-18" value="-100"></meter>
@@ -154,6 +174,7 @@
             <button id="profile-discard" type="button" data-voice-copy="discard" disabled>Descartar toma</button>
           </div>
           <p id="profile-take-status" class="meta profile-status" role="status"></p>
+          <p id="profile-cleanup-summary" class="meta" hidden></p>
           <p id="profile-recognized" class="meta" lang="es-ES" hidden></p>
         </div>
         <form id="profile-form">

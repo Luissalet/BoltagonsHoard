@@ -290,7 +290,7 @@ def validate_take(
     expected, expected_amounts = _reading(take.clip.transcript, take.language)
     if not expected:
         raise ProfileError("profile_empty_transcript", "Enter the words spoken in the clip.",
-                           "Indica las palabras que se oyen en el clip.")
+                           "Indica las palabras que se oyen en el clip.", **report)
     options = take.clip.cleanup
     selected_speaker = options is not None and (options.channel is not None or bool(options.keep))
     reply = {"version": PROFILE_VERSION, **report}
@@ -372,7 +372,7 @@ class VoiceProfiles:
             combined.extend(_resample(prepared.samples, prepared.rate))
             if len(combined) > REFERENCE_RATE * MAX_REFERENCE_SECONDS:
                 raise ProfileError("profile_reference_too_long", "Reference audio is limited to 60 seconds.",
-                                   "El audio de referencia admite hasta 60 segundos.")
+                                   "El audio de referencia admite hasta 60 segundos.", clip=index, **prepared.report())
             clips.append({"start_frame": start, "end_frame": len(combined), "transcript": clip.transcript,
                           **prepared.report()})
         profile_id = uuid4().hex
