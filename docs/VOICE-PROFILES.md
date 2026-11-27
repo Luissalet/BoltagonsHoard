@@ -4,13 +4,17 @@
 
 En **Probar → Grabación guiada**, carga un WAV sintético por lectura. Puedes reproducir la toma junto a los medidores de voz y ruido. **Comprobar toma** rechaza la saturación, el silencio, el ruido sostenido y un texto que no coincida. La transcripción usa el motor local en castellano, sin el texto del guion como pista. Tras aceptar las tres lecturas, indica quién consiente, el uso autorizado y qué aplicaciones podrán acceder. El reloj del servidor registra cuándo se concedió el consentimiento.
 
-El perfil combina hasta seis clips de una misma voz con sus transcripciones. Qwen3-TTS 0,6B recibe el WAV combinado y el texto de referencia. La aplicación guarda los ficheros bajo `data/voice-profiles/<profile_id>/`. **Borrar perfil y audio** revoca el permiso, cancela la síntesis de ese perfil y elimina su referencia, consentimiento y caché WAV. Si aparece un aviso de borrado pendiente, repite la operación con el mismo token. El borrado no alcanza copias de audio que alguien ya haya descargado.
+El perfil combina hasta seis clips de una misma voz con sus transcripciones. Qwen3-TTS 0,6B recibe el WAV combinado y el texto de referencia. La aplicación guarda los ficheros bajo `data/voice-profiles/<profile_id>/`. **Borrar perfil y audio** revoca el permiso, cancela la síntesis de ese perfil y elimina su referencia, consentimiento y caché WAV. Si el borrado queda pendiente o falla, usa el mismo token, incluso tras reiniciar. La concesión queda revocada mientras se completa la limpieza. Si el perfil y todos sus ficheros ya han desaparecido, la repetición confirma el borrado. El borrado no alcanza copias de audio que alguien ya haya descargado.
+
+El almacén de perfiles es privado, incluidas las referencias y los WAV de caché. La transcripción y el dictado genéricos rechazan sus rutas con `profile_private_audio`. El audio generado se obtiene mediante la API de trabajos de voz con el permiso correspondiente.
 
 ## English
 
 In **Try it → Guided recording**, load a synthetic WAV for each reading. Play it back alongside the voice and noise meters. **Check take** rejects clipping, silence, sustained background noise and a transcript mismatch. The local recogniser transcribes Spanish without the reading script as a hint. After accepting the three recordings, enter who grants consent, the permitted purpose and any apps that may use the voice. The server records the consent timestamp.
 
-Qwen3-TTS 0.6B conditions on a single joined reference and its transcript, made from up to six clips of the same voice. The app stores the profile beneath `data/voice-profiles/<profile_id>/`. **Delete profile and audio** revokes access, cancels that profile's synthesis and erases its reference, consent record and cached WAVs. If deletion is pending, retry with the same token. Copies already downloaded by a caller are outside the profile store.
+Qwen3-TTS 0.6B conditions on a single joined reference and its transcript, made from up to six clips of the same voice. The app stores the profile beneath `data/voice-profiles/<profile_id>/`. **Delete profile and audio** revokes access, cancels that profile's synthesis and erases its reference, consent record and cached WAVs. If deletion is pending or fails, retry with the same token, even after restarting. Grants stay revoked while cleanup finishes. If the profile and its files are already gone, a repeat succeeds. Copies already downloaded by a caller are outside the profile store.
+
+The profile store is private, including references and cached WAVs. Generic file transcription and dictation refuse these paths with `profile_private_audio`. Retrieve generated audio from the voice job API with the grant.
 
 ## HTTP y MCP / HTTP and MCP
 

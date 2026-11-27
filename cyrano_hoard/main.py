@@ -120,7 +120,9 @@ def create_app(
     if transcriber is None and hub_client.available:
         transcriber = hub_client.transcribe
         cancel_common = hub_client.cancel_transcription
-    speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common)
+    profiles = VoiceProfiles(folder / "voice-profiles", APP_ID)
+    speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common,
+                                 private_audio_root=profiles.folder)
     store = sessions if sessions is not None else SessionStore()
     model = rewrite_model if rewrite_model is not None else HubRewriteModel(token)
     understand_turn = partial(_understand, rewrite_model=model)
@@ -248,7 +250,6 @@ def create_app(
             result = understand_turn(args.text, options, perf_counter(), None, args.is_final)
         return store.turn(args.session_id, revision, result)
 
-    profiles = VoiceProfiles(folder / "voice-profiles", APP_ID)
     voice_router, voice_tools = voice_entry_points(voice, profiles, speech)
     app.include_router(voice_router)
     tools = (

@@ -12,7 +12,7 @@ from typing import Any
 
 from .contract import Audio, SpeechOptions, SpeechResult
 from .hoard_link.agentkit import AppError
-from .hoard_link.paths import unsafe_file
+from .hoard_link.paths import is_inside, unsafe_file
 from .resident_stt import ResidentSpeech, ResidentUnavailable
 
 MAX_AUDIO_BYTES = 12 * 1024 * 1024
@@ -53,10 +53,15 @@ def _decode_upload(audio: Audio) -> tuple[bytes, str]:
     return content, suffix
 
 
-def _readable_file(path: str) -> Path:
+def _readable_file(path: str, private_audio_root: Path | None) -> Path:
     file = Path(path)
     if not file.is_absolute() or file.suffix.lower() not in MIME_SUFFIX.values():
         raise _invalid_audio("Provide an absolute path to a supported audio file.")
+    if private_audio_root is not None and is_inside(file, private_audio_root):
+        raise AppError(
+            "profile_private_audio", "Local transcription cannot read private voice profile files.", status=403,
+            details={"details": {"message_es": "La transcripción local no puede leer ficheros privados de perfiles de voz."}},
+        )
     if unsafe_file(file, lang="en"):
         raise _invalid_audio("The audio file must be a readable file outside protected directories.")
     try:
@@ -92,18 +97,19 @@ def require_text(result: SpeechResult) -> str:
 class SpeechTranscription:
     def __init__(
         self, resident: ResidentSpeech | None, common: Transcriber | None,
-        *, cancel_common: Callable[[str], Any] | None = None,
+        *, cancel_common: Callable[[str], Any] | None = None, private_audio_root: Path | None = None,
     ):
         self.resident = resident
         self.common = common
         self.cancel_common = cancel_common
+        self.private_audio_root = private_audio_root
 
     def upload(self, audio: Audio, options: SpeechOptions, **settings) -> SpeechResult:
         content, suffix = _decode_upload(audio)
         return self._recognize(content, suffix, options, **settings)
 
     def file(self, path: str, options: SpeechOptions, **settings) -> SpeechResult:
-        file = _readable_file(path)
+        file = _readable_file(path, self.private_audio_root)
         return self._recognize(file, file.suffix, options, **settings)
 
     def _common(self, path, arguments):

@@ -25,6 +25,7 @@ from pydantic import Field, StringConstraints
 
 from .contract import Audio, SpeechOptions, WireModel
 from .hoard_link.agentkit import AppError
+from .hoard_link.atomic import write_text_atomic
 from .rules.quantities import AMOUNT, CURRENCY_UNIT, cents_value, fold
 from .rules.speech import prepare_for_synthesis
 from .transcription import SpeechTranscription, _decode_upload
@@ -263,9 +264,14 @@ class VoiceProfiles:
         except FileNotFoundError:
             return None
 
+    def _deletion_record(self, profile_id: str) -> Path:
+        return self.folder / f".deleting-{profile_id}"
+
     def _authorized(self, profile_id: str, grant: ProfileAccess) -> dict | None:
+        if self._deletion_record(profile_id).exists() or (self.path(profile_id) / "revoked").exists():
+            return None
         profile = self._read(profile_id)
-        if not profile or (self.path(profile_id) / "revoked").exists():
+        if not profile:
             return None
         hashed = profile["key_hashes"].get(grant.app_id, "")
         return profile if hmac.compare_digest(hashed, _hash(grant.key)) else None
@@ -338,25 +344,33 @@ class VoiceProfiles:
         return VoiceReference(profile_id, folder / "reference.wav", profile["reference_transcript"], folder / "cache")
 
     def delete(self, args: ProfileDelete, purge) -> dict:
+        deleted = {"version": PROFILE_VERSION, "profile_id": args.profile_id, "deleted": True}
         with self.lock:
-            profile = self._read(args.profile_id)
-            if not profile or not hmac.compare_digest(profile["undo_hash"], _hash(args.undo_token)):
-                raise access_denied()
             folder = self.path(args.profile_id)
+            record = self._deletion_record(args.profile_id)
             try:
-                (folder / "revoked").touch()
+                pending = record.exists()
+                if pending:
+                    undo_hash = record.read_text(encoding="ascii")
+                else:
+                    if not folder.exists():
+                        return deleted
+                    profile = self._read(args.profile_id)
+                    undo_hash = profile["undo_hash"] if profile else ""
+                if not hmac.compare_digest(undo_hash, _hash(args.undo_token)):
+                    raise access_denied()
+                if not pending:
+                    # Keep the deletion credential outside the tree being removed.
+                    # Its presence revokes grants before the worker and files are touched.
+                    write_text_atomic(record, undo_hash, encoding="ascii")
                 if not purge(args.profile_id):
                     raise ProfileError("profile_delete_pending", "The voice worker is stopping. Retry deletion.",
                                        "El motor de voz está parando. Vuelve a intentar el borrado.", 409)
-                cache = folder / "cache"
-                if cache.exists():
-                    shutil.rmtree(cache)
-                (folder / "reference.wav").unlink(missing_ok=True)
-                (folder / "profile.json").unlink()
-                (folder / "revoked").unlink()
-                folder.rmdir()
+                if folder.exists():
+                    shutil.rmtree(folder)
+                record.unlink()
             except OSError as exc:
                 raise ProfileError("profile_delete_failed", "Deletion failed. Retry to remove the remaining files.",
                                    "No se ha completado el borrado. Reinténtalo para quitar los ficheros restantes.",
                                    503) from exc
-        return {"version": PROFILE_VERSION, "profile_id": args.profile_id, "deleted": True}
+        return deleted

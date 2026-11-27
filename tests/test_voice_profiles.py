@@ -4,11 +4,14 @@ import io
 import json
 import math
 import random
+import shutil
 import wave
 from array import array
+from pathlib import Path
 from threading import Event
 from urllib.parse import urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 from mcp.shared.memory import create_connected_server_and_client_session
 
@@ -164,6 +167,84 @@ def test_profile_persists_has_per_app_grants_and_erases_wav_and_cache(tmp_path):
         assert client.get(job["audio_url"], headers=headers_for(allowed)).status_code == 404
         assert client.post(API + "/test", json={**body, "profile": allowed}).status_code == 403
         assert client.post("/api/voice/speak", json=body).status_code == 409
+
+
+def test_local_file_transcription_cannot_read_profile_reference_or_cache(tmp_path):
+    stt = TranscriptionDouble()
+    app, _, _ = make_app(tmp_path, stt=stt)
+    with TestClient(app, base_url=ORIGIN) as client:
+        record = create(client, clips=[clip()])
+        grant = record["grants"][0]
+        profile = tmp_path / "voice-profiles" / grant["profile_id"]
+        test = client.post(API + "/test", json={"profile": grant, "conversation_id": CONVERSATION,
+                                               "text": "Prueba de audio sintético.", "wait": True})
+        assert test.status_code == 200, test.text
+        cached, = (profile / "cache").glob("*.wav")
+        reference = profile / "reference.wav"
+        ordinary = tmp_path / "ordinary.wav"
+        ordinary.write_bytes(reference.read_bytes())
+        bearer = {"Authorization": "Bearer " + (tmp_path / "mcp-token").read_text().strip()}
+
+        def call(name, arguments):
+            return client.post("/api/agent/call", headers=bearer, json={"name": name, "arguments": arguments})
+
+        assert client.post("/api/speech/transcribe", json={"path": str(reference)}).status_code == 401
+        assert client.post("/api/speech/transcribe", headers=bearer, json={"path": str(ordinary)}).status_code == 200
+        session = client.post("/api/dictation/sessions", json={}).json()["session_id"]
+        previous_calls = stt.calls
+        for path in (reference, cached, profile / "cache" / ".." / "reference.wav"):
+            args = {"path": str(path)}
+            failures = [
+                client.post("/api/speech/transcribe", headers=bearer, json=args),
+                call("speech_transcribe", args),
+                call("dictation_audio", args),
+                call("dictation_session_turn", {"session_id": session, "revision": 0, **args}),
+            ]
+            for denied in failures:
+                assert denied.status_code == 403 and "profile_private_audio" in denied.text, denied.text
+        assert stt.calls == previous_calls
+
+
+@pytest.mark.parametrize("directory_removed", [False, True])
+def test_delete_recovers_after_late_failure_and_restart(tmp_path, monkeypatch, directory_removed):
+    app, _, _ = make_app(tmp_path)
+    with TestClient(app, base_url=ORIGIN) as client:
+        record = create(client, clips=[clip()])
+        grant = record["grants"][0]
+        folder = tmp_path / "voice-profiles" / grant["profile_id"]
+        test = {"profile": grant, "conversation_id": CONVERSATION, "text": "Prueba", "wait": True}
+        assert client.post(API + "/test", json=test).status_code == 200
+        assert list((folder / "cache").glob("*.wav"))
+        original_rmtree = shutil.rmtree
+
+        def fail_late(path, *args, **kwargs):
+            if Path(path) != folder:
+                return original_rmtree(path, *args, **kwargs)
+            for child in folder.iterdir():
+                if child.is_dir():
+                    original_rmtree(child)
+                else:
+                    child.unlink()
+            if directory_removed:
+                folder.rmdir()
+            raise PermissionError("Synthetic late deletion failure")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(shutil, "rmtree", fail_late)
+            failure = delete(client, record)
+        assert failure.status_code == 503
+        assert failure.json()["detail"]["code"] == "profile_delete_failed"
+        assert not (folder / "profile.json").exists()
+        assert folder.exists() is not directory_removed
+        assert client.post(API + "/list", json={"grants": [grant]}).json()["profiles"] == []
+        assert client.post(API + "/test", json=test).status_code == 403
+
+    app, _, _ = make_app(tmp_path)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert delete(client, {**record, "undo_token": grant["key"]}).status_code == 403
+        assert delete(client, record).status_code == 200
+        assert delete(client, record).status_code == 200
+        assert not list(folder.parent.iterdir())
 
 
 def test_restart_keeps_voice_fixed_and_deletion_closes_conversation(tmp_path):
