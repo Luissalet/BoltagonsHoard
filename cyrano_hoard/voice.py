@@ -29,6 +29,8 @@ from .rules.speech import SYNTHESIS_PROFILE, pause_spans, prepare_for_synthesis
 from .voice_engine import (ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceLeaseUnavailable, VoiceSettings,
                            VoiceStopped, VoiceWorkerUnavailable)
 from .voice_process import ProcessVoiceEngine, configured_timeout
+from .voice_provenance import (MARK_FRAMES, WATERMARK, add_wav_metadata, detect_pcm, detect_wav, has_cached_metadata,
+                               mark_pcm, provenance)
 
 VERSION = "cyrano.voice/v0"
 DEFAULT_ENGINE = "qwen3-tts"
@@ -63,6 +65,8 @@ ERRORS = {
     "voice_not_pending": ("The voice job has already finished.", "La solicitud de voz ya ha terminado."),
     "voice_cancelled": ("The voice job was cancelled.", "La solicitud de voz se ha cancelado."),
     "voice_audio_pending": ("The WAV is still being generated.", "Todavía se está generando el WAV."),
+    "voice_provenance_failed": ("Generated audio could not be verified.", "No se ha podido verificar el audio generado."),
+    "voice_profile_required": ("A granted voice profile is required for marked audio.", "El audio marcado requiere un perfil de voz autorizado."),
 }
 
 
@@ -170,16 +174,17 @@ class PcmBlock:
 
 
 class PhraseCache:
-    def __init__(self, folder: Path, namespace: str, sample_rate: int):
+    def __init__(self, folder: Path, namespace: str, sample_rate: int, *, generated: bool = False):
         self.folder = folder
         self.namespace = namespace
         self.sample_rate = sample_rate
+        self.generated = generated
 
     def path(self, text: str, settings: VoiceSettings) -> Path:
-        key = json.dumps(
-            [VERSION, self.namespace, self.sample_rate, text, settings.voice, settings.lang, settings.speed],
-            ensure_ascii=False, separators=(",", ":"),
-        ).encode("utf-8")
+        fields = [VERSION, self.namespace, self.sample_rate, text, settings.voice, settings.lang, settings.speed]
+        if self.generated:
+            fields.append(WATERMARK)
+        key = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return self.folder / (hashlib.sha256(key).hexdigest() + ".wav")
 
     def lookup(self, path: Path) -> Clip | None:
@@ -188,6 +193,10 @@ class PhraseCache:
                 frames = audio.getnframes()
                 if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, self.sample_rate):
                     if frames:
+                        if self.generated and not (
+                            has_cached_metadata(path) and detect_pcm(audio.readframes(min(frames, self.sample_rate)))
+                        ):
+                            return None
                         audio.setpos(frames - 1)
                         if len(audio.readframes(1)) == 2:
                             return Clip(path, frames, path.stat().st_size)
@@ -206,10 +215,13 @@ class PhraseCache:
                 for pcm in pieces:
                     audio.writeframesraw(pcm)
                     frames += len(pcm) // 2
+            if self.generated:
+                add_wav_metadata(scratch)
+            size = scratch.stat().st_size
             os.replace(scratch, path)
         finally:
             scratch.unlink(missing_ok=True)
-        return Clip(path, frames, frames * 2 + 44)
+        return Clip(path, frames, size)
 
 
 @dataclass
@@ -484,7 +496,14 @@ class ResidentVoice:
                 raise job.error
             if job.state != "succeeded" or job.result is None:
                 raise VoiceError("voice_audio_pending", 409)
-            return job.result.path.read_bytes()
+            try:
+                wav = job.result.path.read_bytes()
+                receipt = detect_wav(wav)
+            except (OSError, ValueError) as exc:
+                raise VoiceError("voice_provenance_failed") from exc
+            if not receipt["detected"] or not receipt["metadata"]:
+                raise VoiceError("voice_provenance_failed")
+            return wav
 
     def _find_locked(self, job_id: str) -> VoiceJob:
         try:
@@ -669,9 +688,11 @@ class ResidentVoice:
         engine = self._load(stop)
         if stop.is_set():
             raise VoiceStopped()
+        publisher = publish if isinstance(engine, ProcessVoiceEngine) else None
+
         def pieces() -> Iterator[bytes]:
             try:
-                if publish is None or not isinstance(engine, ProcessVoiceEngine):
+                if publisher is None:
                     yield synthesize_pcm(engine, text, settings, stop)
                 else:
                     produced = False
@@ -679,7 +700,6 @@ class ResidentVoice:
                     try:
                         for pcm in child_blocks:
                             produced = True
-                            publish(PcmBlock(pcm))
                             yield pcm
                     finally:
                         child_blocks.close()
@@ -703,10 +723,25 @@ class ResidentVoice:
                 LOG.exception("Voice synthesis failed")
                 raise VoiceError("voice_synthesis_failed") from exc
 
+        def generated_blocks(raw: Iterator[bytes]) -> Iterator[bytes]:
+            frames = 0
+            for pcm in raw:
+                if cache.generated:
+                    pcm = mark_pcm(pcm, frames)
+                if publisher is not None:
+                    publisher(PcmBlock(pcm))
+                frames += len(pcm) // 2
+                yield pcm
+            if cache.generated and 0 < frames < MARK_FRAMES:
+                pcm = mark_pcm(bytes((MARK_FRAMES - frames) * 2), frames)
+                if publisher is not None:
+                    publisher(PcmBlock(pcm))
+                yield pcm
+
         start = monotonic()
         blocks = pieces()
         try:
-            clip = cache.write(path, blocks)
+            clip = cache.write(path, generated_blocks(blocks))
         finally:
             blocks.close()
         elapsed = monotonic() - start
@@ -749,7 +784,9 @@ class ResidentVoice:
 
     def _perform(self, job: VoiceJob) -> None:
         reference = job.settings.reference
-        cache = self.cache if reference is None else PhraseCache(reference.cache_dir, self.cache.namespace, self.sample_rate)
+        cache = self.cache if reference is None else PhraseCache(
+            reference.cache_dir, self.cache.namespace, self.sample_rate, generated=True,
+        )
         path = cache.path(job.text, job.settings)
         hit = cache.lookup(path)
         if hit is not None:
@@ -764,6 +801,7 @@ class ResidentVoice:
         chunks = split_text(remaining, limit)
         max_chunk_chars = max((len(text) for text, _ in chunks if isinstance(text, str)), default=0)
         clip = None
+        pause_frames = 0
         while chunks:
             if job.stop.is_set():
                 raise VoiceStopped()
@@ -771,11 +809,16 @@ class ResidentVoice:
             remaining = remaining[consumed:]
             if isinstance(text, int):
                 frames = max(1, round(self.sample_rate * text / 1000))
-                self._publish(job, PcmBlock(bytes(frames * 2)), remaining_chars=len(remaining),
+                silence = bytes(frames * 2)
+                if cache.generated:
+                    silence = mark_pcm(silence, pause_frames)
+                    pause_frames += frames
+                self._publish(job, PcmBlock(silence), remaining_chars=len(remaining),
                               max_next_chars=max_chunk_chars)
                 clip = None
                 continue
             first = len(job.clips)
+            pause_frames = 0
             clip, elapsed = self._render(text, job.settings, cache.path(text, job.settings),
                                          stop=job.stop, cache=cache, publish=partial(self._publish, job))
             with self._condition:
@@ -790,6 +833,9 @@ class ResidentVoice:
                 self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
             else:
                 self._seal_blocks(job, first, clip)
+        if cache.generated and 0 < pause_frames < MARK_FRAMES and sum(part.frames for part in job.clips) == pause_frames:
+            # Preserve a complete code for a request containing only very short pauses.
+            self._publish(job, PcmBlock(mark_pcm(bytes((MARK_FRAMES - pause_frames) * 2), pause_frames)))
         result = clip if clip is not None and clip.path == path else cache.write(path, (part.pcm() for part in job.clips))
         with self._condition:
             job.result = result
@@ -945,6 +991,7 @@ class ResidentVoice:
             "version": VERSION, "job_id": job.id, "state": state,
             "ok": state not in {"error", "cancelled"}, "engine_id": self.engine_id,
             "cached": job.cached, "rtf": job.rtf, "duration_s": job.buffered_s,
+            **({"provenance": provenance()} if job.profile_app is not None else {}),
             "path": str(result.path) if result and job.profile_app is None else None,
             "bytes": result.size if result else None,
             "undo_token": job.id if job.state not in TERMINAL else None,

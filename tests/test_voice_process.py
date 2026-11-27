@@ -19,6 +19,7 @@ from cyrano_hoard.hoard_link.proc import pid_alive
 from cyrano_hoard.voice import ResidentVoice
 from cyrano_hoard.voice_engine import VoiceSettings
 from cyrano_hoard.voice_process import ProcessVoiceEngine
+from cyrano_hoard.voice_provenance import detect_wav, provenance
 
 ORIGIN = "http://127.0.0.1:64891"
 ES = VoiceSettings("default", "es-ES", 1.0)
@@ -293,9 +294,13 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
         assert job["state"] == "succeeded" and job["path"] is None
         assert job["timings_ms"]["first_audio"] is not None
         assert client.get(job["audio_url"]).status_code == 403
-        assert client.get(job["audio_url"], headers=headers_for(grant)).content.startswith(b"RIFF")
+        wav = client.get(job["audio_url"], headers=headers_for(grant)).content
+        assert detect_wav(wav)["detected"]
+        assert detect_wav(wav)["metadata"] == job["provenance"] == provenance()
         stream = client.get(job["stream_url"], headers=headers_for(grant))
-        assert any(json.loads(row)["type"] == "audio" for row in stream.text.splitlines())
+        events = [json.loads(row) for row in stream.text.splitlines()]
+        assert events[0]["provenance"] == provenance()
+        assert any(row["type"] == "audio" for row in events)
         assert list((profile_dir / "cache").glob("*.wav"))
         assert client.post("/api/voice/profiles/test", json=sample).json()["job"]["cached"]
 
