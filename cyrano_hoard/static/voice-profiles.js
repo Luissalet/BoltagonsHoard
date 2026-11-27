@@ -1,7 +1,7 @@
 const api = "/api/voice/profiles";
 const version = "cyrano.voice-profile/v1";
 const storageKey = "boltagon.voice-profiles.v1";
-const maxBytes = 25 * 48_000 * 2 + 65_536;
+const maxBytes = 25 * 48_000 * 2 * 2 + 65_536;
 const copy = {
   es: {
     heading: "Grabación guiada",
@@ -13,7 +13,7 @@ const copy = {
     consent: "Confirmo que las muestras son sintéticas y autorizo el uso indicado.", save: "Guardar perfil",
     saved: "Perfiles guardados", loading: "Cargando el guion…", failed: "No se ha podido completar la operación.",
     reading: "Lee las cifras así", checking: "Comprobando la toma…", accepted: "Toma aceptada.",
-    invalid: "Elige un WAV PCM mono de hasta 25 segundos.", selected: (filename) => "Toma seleccionada · " + filename,
+    invalid: "Elige un WAV PCM de hasta 25 segundos.", selected: (filename) => "Toma seleccionada · " + filename,
     count: (done, total) => done + " de " + total + " lecturas aceptadas",
     saving: "Guardando perfil…", created: "Perfil guardado.", empty: "No hay perfiles guardados en este navegador.",
     badApps: "Escribe hasta 20 identificadores con letras minúsculas, cifras y guiones.",
@@ -24,6 +24,13 @@ const copy = {
     credentials: "Credenciales del perfil", credentialHint: "Entrega a cada aplicación solo su permiso. Guarda el token de borrado.",
     trial: "Esta es una prueba del perfil de voz. ¿Se entiende bien?",
     heard: "Transcripción",
+    cleanupHeading: "Limpiar y separar la voz", channel: "Canal de la voz",
+    mono: "Toma mono", left: "Izquierdo", right: "Derecho", intervals: "Tramos exclusivos de la voz",
+    speakerHelp: "Si hay varias voces, elige un canal aislado o escribe los tramos donde solo habla la persona. Un tramo por línea, en segundos.",
+    denoise: "Reducir el ruido constante", prepared: "Escuchar la toma preparada",
+    badIntervals: "Escribe el inicio y el fin de cada tramo en segundos, por ejemplo 0,20–1,75.",
+    noiseChange: (before, after) => "Ruido antes y después: " + before + " → " + after + " dBFS",
+    noNoisePause: "No se aplicó la reducción. Hace falta una pausa que permita medir el ruido.",
   },
   en: {
     heading: "Guided recording",
@@ -35,7 +42,7 @@ const copy = {
     consent: "I confirm these samples are synthetic and authorise the stated use.", save: "Save profile",
     saved: "Saved profiles", loading: "Loading reading script…", failed: "The operation could not be completed.",
     reading: "Read the numbers as follows", checking: "Checking take…", accepted: "Take accepted.",
-    invalid: "Choose a mono PCM WAV up to 25 seconds long.", selected: (filename) => "Selected take · " + filename,
+    invalid: "Choose a PCM WAV up to 25 seconds long.", selected: (filename) => "Selected take · " + filename,
     count: (done, total) => done + " of " + total + " readings accepted",
     saving: "Saving profile…", created: "Profile saved.", empty: "There are no profiles saved in this browser.",
     badApps: "Enter up to 20 IDs using lowercase letters, digits and hyphens.",
@@ -46,6 +53,13 @@ const copy = {
     credentials: "Profile credentials", credentialHint: "Give each app only its own grant. Keep the deletion token.",
     trial: "This is a voice profile test. Can you understand the words?",
     heard: "Transcript",
+    cleanupHeading: "Clean and isolate the voice", channel: "Voice channel",
+    mono: "Mono recording", left: "Left", right: "Right", intervals: "Speaker-only intervals",
+    speakerHelp: "For multiple voices, choose an isolated channel or enter the intervals where only the intended speaker is heard. Enter one interval per line, in seconds.",
+    denoise: "Reduce steady background noise", prepared: "Play the prepared take",
+    badIntervals: "Enter each interval’s start and end in seconds, for example 0.20–1.75.",
+    noiseChange: (before, after) => "Background before and after: " + before + " → " + after + " dBFS",
+    noNoisePause: "Noise reduction was skipped. A quiet pause is needed to measure the background.",
   },
 };
 
@@ -149,13 +163,46 @@ export function mountVoiceProfiles(initialLocale) {
     audio.hidden = true;
   }
 
+  function showReference(blob, prepared = false) {
+    clearAudio(referenceAudio);
+    referenceAudio.removeAttribute("aria-label");
+    if (!blob) return;
+    referenceAudio.src = URL.createObjectURL(blob);
+    referenceAudio.hidden = false;
+    if (prepared) referenceAudio.setAttribute("aria-label", t().prepared);
+  }
+
+  function cleanupOptions() {
+    const denoise = el("denoise").checked;
+    const channel = Number(el("channel").value) || null;
+    const keep = [];
+    const input = el("intervals").value.trim();
+    if (input) {
+      for (const row of input.split(/\r?\n/)) {
+        if (!row.trim()) continue;
+        const pair = /^\s*(\d{1,2}(?:[.,]\d{1,3})?)\s*[-–]\s*(\d{1,2}(?:[.,]\d{1,3})?)\s*$/.exec(row);
+        if (!pair) throw { message: copy.en.badIntervals, details: { message_es: copy.es.badIntervals } };
+        const [start_ms, end_ms] = pair.slice(1).map((value) => Math.round(Number(value.replace(",", ".")) * 1000));
+        keep.push({ start_ms, end_ms });
+      }
+    }
+    return denoise || channel || keep.length ? { denoise, channel, keep } : null;
+  }
+
+  function resetCleanup() {
+    el("denoise").checked = false;
+    el("channel").value = "";
+    el("intervals").value = "";
+  }
+
   function selectPass(next) {
     if (busy) return;
     index = next;
     candidate = null;
     fileInput.value = "";
-    clearAudio(referenceAudio);
+    resetCleanup();
     const previous = takes.get(pass().id);
+    showReference(previous?.audio ?? previous?.file, Boolean(previous?.audio));
     takeMessage = previous ? ["accepted"] : null;
     recognized = previous?.result.transcript ?? "";
     quality = previous?.result.quality ?? null;
@@ -188,6 +235,17 @@ export function mountVoiceProfiles(initialLocale) {
     el("discard").disabled = busy || (!candidate && !takes.has(pass()?.id));
     el("save").disabled = busy || !passes.length || takes.size !== passes.length;
     el("count").textContent = passes.length ? t().count(takes.size, passes.length) : "";
+    for (const name of ["channel", "intervals", "denoise"]) el(name).disabled = !candidate || busy;
+    const prepared = takes.get(pass()?.id);
+    if (prepared?.audio) referenceAudio.setAttribute("aria-label", t().prepared);
+    const cleanup = prepared?.result.cleanup;
+    const noiseSummary = el("cleanup-summary");
+    noiseSummary.hidden = !cleanup?.denoise_requested;
+    if (cleanup?.denoise_requested) {
+      const before = cleanup.before.noise_dbfs.toLocaleString(locale);
+      const after = prepared.result.quality.noise_dbfs.toLocaleString(locale);
+      noiseSummary.textContent = cleanup.denoise_applied ? t().noiseChange(before, after) : t().noNoisePause;
+    }
     el("recognized").hidden = !recognized;
     if (recognized) el("recognized").textContent = t().heard + " · " + recognized;
     message(el("take-status"), takeMessage);
@@ -195,7 +253,7 @@ export function mountVoiceProfiles(initialLocale) {
   }
 
   function animate() {
-    if (referenceAudio.paused || !candidate?.preview) return;
+    if (referenceAudio.paused || !candidate?.preview || candidate.prepared) return;
     const { samples, rate, frameLength, noise } = candidate.preview;
     const start = Math.floor(referenceAudio.currentTime * rate);
     meters(rmsDb(samples, start, frameLength), noise);
@@ -215,6 +273,7 @@ export function mountVoiceProfiles(initialLocale) {
   fileInput.addEventListener("change", async () => {
     clearAudio(referenceAudio);
     const file = fileInput.files[0];
+    resetCleanup();
     candidate = null;
     if (file) takes.delete(pass().id);
     recognized = "";
@@ -228,8 +287,7 @@ export function mountVoiceProfiles(initialLocale) {
     const job = { file };
     candidate = job;
     takeMessage = ["selected", false, file.name];
-    referenceAudio.src = URL.createObjectURL(file);
-    referenceAudio.hidden = false;
+    showReference(file);
     renderTake();
     try {
       const buffer = await new OfflineAudioContext(1, 1, 24_000).decodeAudioData(await file.arrayBuffer());
@@ -253,6 +311,20 @@ export function mountVoiceProfiles(initialLocale) {
     }
   });
 
+  for (const name of ["channel", "intervals", "denoise"]) {
+    el(name).addEventListener("input", () => {
+      if (!candidate || busy || takeMessage?.[0] === "selected") return;
+      takes.delete(pass().id);
+      recognized = "";
+      quality = null;
+      candidate.prepared = false;
+      showReference(candidate.file);
+      meters(candidate.preview?.level, candidate.preview?.noise);
+      takeMessage = ["selected", false, candidate.file.name];
+      renderTake();
+    });
+  }
+
   el("check").addEventListener("click", async () => {
     if (!candidate || busy) return;
     busy = true;
@@ -263,8 +335,16 @@ export function mountVoiceProfiles(initialLocale) {
         audio: { mime_type: "audio/wav", data_base64: bytesToBase64(new Uint8Array(await candidate.file.arrayBuffer())) },
         transcript: pass().spoken,
       };
-      const result = await post("/takes/check", { clip, language: "es-ES" });
-      takes.set(pass().id, { clip, result });
+      const cleanup = cleanupOptions();
+      if (cleanup) clip.cleanup = cleanup;
+      const { preview_audio, ...result } = await post("/takes/check", { clip, language: "es-ES", preview: Boolean(cleanup) });
+      const audio = preview_audio ? new Blob(
+        [Uint8Array.from(atob(preview_audio.data_base64), (character) => character.charCodeAt(0))],
+        { type: preview_audio.mime_type },
+      ) : null;
+      takes.set(pass().id, { clip, result, audio, file: candidate.file });
+      candidate.prepared = Boolean(audio);
+      if (audio) showReference(audio, true);
       takeMessage = ["accepted"];
       recognized = result.transcript;
       quality = result.quality;

@@ -12,6 +12,8 @@ import re
 import shutil
 import wave
 from array import array
+from base64 import b64encode
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from secrets import token_urlsafe
@@ -30,12 +32,14 @@ from .rules.quantities import AMOUNT, CURRENCY_UNIT, cents_value, fold
 from .rules.speech import prepare_for_synthesis
 from .transcription import SpeechTranscription, _decode_upload
 from .voice_engine import VoiceReference
+from .voice_samples import InvalidSelection, fade_intervals, reduce_background, select_samples
 
 PROFILE_VERSION = "cyrano.voice-profile/v1"
 GUIDED_SCRIPT_VERSION = "cyrano.voice-reading/v1"
 PROFILE_ENGINE = "qwen3-tts"
 REFERENCE_RATE = 24_000
 MAX_CLIP_SECONDS = 25
+CLIPPING_LIMIT = 0.001
 MAX_REFERENCE_SECONDS = 60
 PROFILE_PREFIX = "profile:"
 ProfileId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -68,9 +72,21 @@ class Consent(WireModel):
     source: Literal["synthetic"]
 
 
+class SpeakerInterval(WireModel):
+    start_ms: Annotated[int, Field(ge=0, lt=25_000)]
+    end_ms: Annotated[int, Field(gt=0, le=25_000)]
+
+
+class SampleCleanup(WireModel):
+    denoise: bool = False
+    channel: Annotated[int, Field(ge=1, le=2)] | None = None
+    keep: list[SpeakerInterval] = Field(default_factory=list, max_length=32)
+
+
 class ReferenceClip(WireModel):
     audio: Audio = Field(repr=False)
     transcript: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    cleanup: SampleCleanup | None = None
 
 
 class ProfileCreate(ProfileRequest):
@@ -94,6 +110,7 @@ class ProfileDelete(ProfileRequest):
 class GuidedTake(ProfileRequest):
     clip: ReferenceClip
     language: Language = "es-ES"
+    preview: bool = False
 
 
 class ProfileError(AppError):
@@ -118,10 +135,10 @@ def _pcm(values: array) -> bytes:
     return values.tobytes()
 
 
-def _wave_bytes(values: array) -> bytes:
+def _wave_bytes(values: array, rate: int = REFERENCE_RATE) -> bytes:
     output = io.BytesIO()
     with wave.open(output, "wb") as wav:
-        wav.setparams((1, 2, REFERENCE_RATE, 0, "NONE", ""))
+        wav.setparams((1, 2, rate, 0, "NONE", ""))
         wav.writeframes(_pcm(values))
     return output.getvalue()
 
@@ -142,32 +159,78 @@ def _quality(samples: array, rate: int) -> dict:
     clipping = sum(abs(sample) >= 32760 for sample in samples) / len(samples)
     return {
         "duration_s": round(len(samples) / rate, 3), "level_dbfs": level, "noise_dbfs": noise,
-        "clipped_fraction": round(clipping, 6),
+        "clipped_fraction": round(clipping, 6), "level_above_floor_db": round(level - noise, 1),
+        "peak_dbfs": db(max(abs(sample) for sample in samples) / 32768),
         "active_s": round(sum(value >= 0.012 for value in levels) * step / rate, 3),
     }
 
 
-def _read_reference(clip: ReferenceClip) -> tuple[array, int, dict]:
+@dataclass
+class PreparedReference:
+    samples: array
+    rate: int
+    quality: dict
+    cleanup: dict | None = None
+
+    def report(self) -> dict:
+        return {"quality": self.quality, **({"cleanup": self.cleanup} if self.cleanup is not None else {})}
+
+    def upload(self) -> Audio:
+        return Audio(mime_type="audio/wav", data_base64=b64encode(_wave_bytes(self.samples, self.rate)).decode("ascii"))
+
+
+def _read_reference(clip: ReferenceClip) -> PreparedReference:
     try:
         data, suffix = _decode_upload(clip.audio)
         if suffix != ".wav":
             raise ValueError("Expected WAV")
         with wave.open(io.BytesIO(data), "rb") as wav:
-            rate, frames = wav.getframerate(), wav.getnframes()
-            if (wav.getnchannels(), wav.getsampwidth()) != (1, 2) or not 16_000 <= rate <= 48_000:
-                raise ValueError("Expected mono PCM16 at 16–48 kHz")
+            channels, rate, frames = wav.getnchannels(), wav.getframerate(), wav.getnframes()
+            if channels not in (1, 2) or wav.getsampwidth() != 2 or not 16_000 <= rate <= 48_000:
+                raise ValueError("Expected mono or stereo PCM16 at 16–48 kHz")
             if not 0 < frames <= rate * MAX_CLIP_SECONDS:
                 raise ValueError("Audio duration outside supported range")
             pcm = wav.readframes(frames)
-            if len(pcm) != frames * 2:
+            if len(pcm) != frames * channels * 2:
                 raise ValueError("Truncated WAV")
     except (AppError, OSError, EOFError, ValueError, wave.Error) as exc:
-        raise ProfileError("profile_invalid_audio", "Use a mono 16-bit PCM WAV, 16–48 kHz, up to 25 seconds.",
-                           "Usa un WAV PCM mono de 16 bits, de 16 a 48 kHz y de hasta 25 segundos.") from exc
+        raise ProfileError("profile_invalid_audio", "Use a 16-bit PCM WAV at 16–48 kHz, up to 25 seconds.",
+                           "Usa un WAV PCM de 16 bits, de 16 a 48 kHz y de hasta 25 segundos.") from exc
     samples = array("h", pcm)
     if byteorder != "little":
         samples.byteswap()
-    return samples, rate, _quality(samples, rate)
+
+    options = clip.cleanup
+    channel = options.channel if options is not None else None
+    keep = [(span.start_ms, span.end_ms) for span in options.keep] if options is not None else []
+    try:
+        selected, interval_ends = select_samples(samples, rate, channels, channel, keep)
+    except InvalidSelection as exc:
+        if str(exc) == "channel":
+            raise ProfileError("profile_channel_required",
+                               "Choose the channel containing only the intended voice.",
+                               "Elige el canal que contiene solo la voz deseada.") from exc
+        raise ProfileError("profile_invalid_speaker_intervals",
+                           "Use ordered, non-overlapping intervals inside the WAV.",
+                           "Usa tramos ordenados, dentro de la toma y sin solapamientos.") from exc
+
+    quality = _quality(selected, rate)
+    if options is None:
+        return PreparedReference(selected, rate, quality)
+    cleaned, applied = selected, False
+    result_quality = quality
+    if quality["clipped_fraction"] < CLIPPING_LIMIT:
+        fade_intervals(selected, rate, interval_ends)
+        if options.denoise and quality["active_s"] >= 0.55:
+            cleaned, applied = reduce_background(selected, rate)
+        if interval_ends or applied:
+            result_quality = _quality(cleaned, rate)
+    cleanup = {
+        "source_duration_s": round(frames / rate, 3), "source_channels": channels,
+        "channel": channel, "kept_frames": len(selected), "excluded_frames": frames - len(selected),
+        "denoise_requested": options.denoise, "denoise_applied": applied, "before": quality,
+    }
+    return PreparedReference(cleaned, rate, result_quality, cleanup)
 
 
 def _resample(samples: array, rate: int) -> array:
@@ -211,12 +274,13 @@ def word_errors(expected: list[str], actual: list[str]) -> int:
 
 
 def validate_take(
-    speech: SpeechTranscription, take: GuidedTake, *, guided: bool = True, quality: dict | None = None,
+    speech: SpeechTranscription, take: GuidedTake, *, guided: bool = True, prepared: PreparedReference | None = None,
 ) -> dict:
-    if quality is None:
-        _, _, quality = _read_reference(take.clip)
+    prepared = prepared if prepared is not None else _read_reference(take.clip)
+    quality = prepared.quality
+    report = prepared.report()
     checks = [
-        (quality["clipped_fraction"] >= 0.001, "profile_clipping",
+        (quality["clipped_fraction"] >= CLIPPING_LIMIT, "profile_clipping",
          "The take clips. Lower the level and try again.", "La toma satura. Baja el nivel y vuelve a intentarlo."),
         (quality["active_s"] < 0.55 or quality["level_dbfs"] < -40, "profile_silence",
          "Speech is too quiet or absent.", "No se detecta voz o el nivel es demasiado bajo."),
@@ -227,26 +291,36 @@ def validate_take(
     ]
     for rejected, code, en, es in checks:
         if rejected:
-            raise ProfileError(code, en, es, quality=quality)
+            raise ProfileError(code, en, es, **report)
 
     expected, expected_amounts = _reading(take.clip.transcript, take.language)
     if not expected:
         raise ProfileError("profile_empty_transcript", "Enter the words spoken in the clip.",
-                           "Indica las palabras que se oyen en el clip.")
-    if not guided:
-        return {"version": PROFILE_VERSION, "quality": quality}
+                           "Indica las palabras que se oyen en el clip.", **report)
+    options = take.clip.cleanup
+    selected_speaker = options is not None and (options.channel is not None or bool(options.keep))
+    reply = {"version": PROFILE_VERSION, **report}
+    if guided or selected_speaker:
+        audio = take.clip.audio if options is None else prepared.upload()
+        reply.update(_check_reading(speech, take, audio, expected, expected_amounts, report))
+    if take.preview:
+        reply["preview_audio"] = prepared.upload().model_dump()
+    return reply
+
+
+def _check_reading(speech: SpeechTranscription, take: GuidedTake, audio: Audio,
+                   expected: list[str], expected_amounts: list[int], report: dict) -> dict:
     try:
-        result = speech.upload(take.clip.audio, SpeechOptions(language=take.language), fallback=False)
+        result = speech.upload(audio, SpeechOptions(language=take.language), fallback=False)
     except AppError as exc:
         raise ProfileError("profile_transcription_unavailable", "Local transcription is unavailable.",
-                           "La transcripción local no está disponible.", 503, quality=quality) from exc
+                           "La transcripción local no está disponible.", 503, **report) from exc
     actual, actual_amounts = _reading(result.text, take.language)
     errors = word_errors(expected, actual)
     if not actual or expected_amounts != actual_amounts or errors:
         raise ProfileError("profile_transcript_mismatch", "The take does not match the reading text.",
-                           "La toma no coincide con el texto de lectura.", quality=quality,
-                           transcript=result.text, word_errors=errors)
-    return {"version": PROFILE_VERSION, "quality": quality, "transcript": result.text, "word_errors": errors}
+                           "La toma no coincide con el texto de lectura.", transcript=result.text, word_errors=errors, **report)
+    return {"transcript": result.text, "word_errors": errors}
 
 
 class VoiceProfiles:
@@ -281,7 +355,9 @@ class VoiceProfiles:
         return {
             "profile_id": profile["profile_id"], "name": profile["name"], "language": profile["language"],
             "clip_count": profile["clip_count"], "duration_s": profile["duration_s"], "engine": PROFILE_ENGINE,
-            **({"consent": profile["consent"], "allowed_apps": sorted(profile["key_hashes"])}
+            **({"consent": profile["consent"], "allowed_apps": sorted(profile["key_hashes"]),
+                "takes": [{key: clip[key] for key in ("quality", "cleanup") if key in clip}
+                          for clip in profile.get("clips", ()) if "quality" in clip]}
                if app_id == profile["owner_app"] else {}),
         }
 
@@ -290,19 +366,21 @@ class VoiceProfiles:
         clips = []
         for index, clip in enumerate(args.clips, 1):
             try:
-                samples, rate, quality = _read_reference(clip)
-                validate_take(speech, GuidedTake(clip=clip, language=args.language), guided=args.guided, quality=quality)
+                prepared = _read_reference(clip)
+                take = GuidedTake(clip=clip, language=args.language)
+                validate_take(speech, take, guided=args.guided, prepared=prepared)
             except ProfileError as exc:
                 exc.details["details"]["clip"] = index
                 raise
             if combined:
                 combined.extend(array("h", [0]) * (REFERENCE_RATE // 4))
             start = len(combined)
-            combined.extend(_resample(samples, rate))
+            combined.extend(_resample(prepared.samples, prepared.rate))
             if len(combined) > REFERENCE_RATE * MAX_REFERENCE_SECONDS:
                 raise ProfileError("profile_reference_too_long", "Reference audio is limited to 60 seconds.",
-                                   "El audio de referencia admite hasta 60 segundos.")
-            clips.append({"start_frame": start, "end_frame": len(combined), "transcript": clip.transcript})
+                                   "El audio de referencia admite hasta 60 segundos.", clip=index, **prepared.report())
+            clips.append({"start_frame": start, "end_frame": len(combined), "transcript": clip.transcript,
+                          **prepared.report()})
         profile_id = uuid4().hex
         keys = {app: token_urlsafe(32) for app in dict.fromkeys((self.app_id, *args.allowed_apps))}
         undo_token = token_urlsafe(32)
