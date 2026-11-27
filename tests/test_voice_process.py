@@ -1,7 +1,9 @@
 import asyncio
+import ctypes
 import json
 import os
 import sys
+from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
@@ -10,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from cyrano_hoard import voice as voice_service
 from cyrano_hoard.contract import VERSION as DICTATION_VERSION
 from cyrano_hoard.main import create_app
 from cyrano_hoard.hoard_link.proc import pid_alive
@@ -97,6 +100,88 @@ raise SystemExit(voice_worker.main(sys.argv[1], int(sys.argv[2])))
 """
 
 
+ISOLATION_WORKER = """
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, REPO_ROOT)
+
+if os.environ.get("CYRANO_TEST_VOICE_DOUBLE") == "1":
+    def generate(**_):
+        yield [0.1] * 3840, 24000, {}
+    cuda = SimpleNamespace(device_count=lambda: 1, set_device=lambda _: None, is_initialized=lambda: False)
+    sys.modules["torch"] = SimpleNamespace(cuda=cuda, bfloat16=object())
+    runtime = SimpleNamespace(from_pretrained=lambda *a, **k: SimpleNamespace(generate_voice_clone_streaming=generate))
+    sys.modules["faster_qwen3_tts"] = SimpleNamespace(FasterQwen3TTS=runtime)
+
+from cyrano_hoard import voice_worker
+
+original_memory = voice_worker.resident_memory
+
+def record_modules(engine):
+    report = Path(os.environ["CYRANO_TEST_VOICE_MODULES"])
+    report.write_text(json.dumps({"pid": os.getpid(),
+                                  "modules": sorted(name for name, module in sys.modules.copy().items()
+                                                    if module is not None)}), encoding="utf-8")
+    return original_memory(engine)
+
+voice_worker.resident_memory = record_modules
+raise SystemExit(voice_worker.main(sys.argv[1], int(sys.argv[2])))
+"""
+
+
+def dll_paths_for_pid(pid: int) -> list[str]:
+    """Enumerate the native modules of the selected 64-bit Windows process."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    psapi.EnumProcessModulesEx.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.HMODULE),
+                                          wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.DWORD)
+    psapi.GetModuleFileNameExW.argtypes = (wintypes.HANDLE, wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD)
+    psapi.GetModuleFileNameExW.restype = wintypes.DWORD
+    handle = kernel.OpenProcess(0x0410, False, pid)  # Query information and read memory.
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        modules = (wintypes.HMODULE * 256)()
+        needed = wintypes.DWORD()
+        while True:
+            if not psapi.EnumProcessModulesEx(handle, modules, ctypes.sizeof(modules), ctypes.byref(needed), 3):
+                raise ctypes.WinError(ctypes.get_last_error())
+            count = needed.value // ctypes.sizeof(wintypes.HMODULE)
+            if count <= len(modules):
+                break
+            modules = (wintypes.HMODULE * count)()
+        paths = []
+        buffer = ctypes.create_unicode_buffer(32768)
+        for module in modules[:count]:
+            length = psapi.GetModuleFileNameExW(handle, module, buffer, len(buffer))
+            if not length or length >= len(buffer):
+                raise ctypes.WinError(ctypes.get_last_error())
+            paths.append(buffer.value)
+        return paths
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def assert_process_isolation(service: dict, child: dict) -> None:
+    assert service["pid"] != child["pid"]
+    for report, forbidden in ((service, {"torch"}), (child, {"ctranslate2", "faster_whisper"})):
+        unexpected = sorted(name for name in report["modules"] if name.split(".", 1)[0] in forbidden)
+        assert not unexpected, (report["pid"], unexpected)
+        if os.name == "nt":
+            dlls = report["dlls"]
+            assert dlls, f"No native modules enumerated for PID {report['pid']}"
+            for name in ("cudnn64_9.dll", "libiomp5md.dll"):
+                copies = [path for path in dlls if Path(path).name.casefold() == name]
+                assert len(copies) <= 1, (report["pid"], name, copies)
+
+
 @dataclass(frozen=True)
 class FakeConfig:
     vram_mb: int = 1
@@ -143,7 +228,52 @@ def voice_factory(tmp_path, monkeypatch):
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
     return SimpleNamespace(build=build, grants=grants, releases=releases, instances=instances,
-                           requests=requests, resume=log.with_suffix(".resume"))
+                           requests=requests, resume=log.with_suffix(".resume"),
+                           hub_client=SimpleNamespace(available=True, url="http://127.0.0.1:9", reserve=reserve))
+
+
+def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_factory, tmp_path, monkeypatch):
+    model = tmp_path / "model"
+    tokenizer = model / "speech_tokenizer"
+    tokenizer.mkdir(parents=True)
+    (model / "model.safetensors").touch()
+    (tokenizer / "model.safetensors").touch()
+    wav = tmp_path / "reference.wav"
+    wav.touch()
+    report = tmp_path / "voice-modules.json"
+    script = tmp_path / "isolation-worker.py"
+    repo = Path(__file__).resolve().parents[1]
+    script.write_text(f"REPO_ROOT = {str(repo)!r}\n" + ISOLATION_WORKER, encoding="utf-8")
+    for name, value in {
+        "CYRANO_TEST_VOICE_DOUBLE": "1", "CYRANO_TEST_VOICE_MODULES": str(report),
+        "CYRANO_TTS_ENGINE": "qwen3-tts", "CYRANO_TTS_PREWARM": "0", "CYRANO_TTS_PRELOAD": "0",
+        "CYRANO_TTS_PYTHON": sys.executable, "CYRANO_TTS_QWEN_MODEL_DIR": str(model),
+        "CYRANO_TTS_QWEN_REFERENCE_WAV": str(wav), "CYRANO_TTS_QWEN_REFERENCE_TEXT": "Fixture.",
+        "CYRANO_TTS_QWEN_GPU": "2", "CYRANO_TTS_QWEN_VRAM_MB": "1", "CYRANO_STT_ENABLED": "0",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("CYRANO_TTS_EXPECTED_GPU_UUID", raising=False)
+
+    class ReportingChild(ProcessVoiceEngine):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, worker=script, **kwargs)
+
+    monkeypatch.setattr(voice_service, "ProcessVoiceEngine", ReportingChild)
+    app = create_app(64891, data_dir=tmp_path / "app", hub_client=voice_factory.hub_client,
+                     transcriber=lambda *args, **kwargs: None)
+    with TestClient(app, base_url=ORIGIN) as client:
+        reply = client.post("/api/voice/speak", json={"text": "Process check.", "lang": "en", "wait": True})
+        assert reply.status_code == 200 and reply.json()["state"] == "succeeded", reply.text
+        child = json.loads(report.read_text(encoding="utf-8"))
+        status = client.get("/api/voice/status").json()
+        assert child["pid"] == status["child"]["pid"]
+        assert "torch" in child["modules"], "The fixture must reach the Qwen loader"
+        service = {"pid": os.getpid(), "modules": [name for name, module in sys.modules.copy().items()
+                                                   if module is not None]}
+        if os.name == "nt":
+            for process in (service, child):
+                process["dlls"] = dll_paths_for_pid(process["pid"])
+        assert_process_isolation(service, child)
 
 
 def test_pipe_keeps_one_resident_child_and_preserves_normalization_and_stream(voice_factory, tmp_path):
