@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Event
 
 from .hub_client import NO_HUB, HubClient
-from .voice_engine import (VoiceHubUnavailable, VoiceSettings, VoiceStopped, check_voice_gpu_uuid, pcm16le,
+from .voice_engine import (VoiceHubUnavailable, VoiceInvalidAudio, VoiceSettings, VoiceStopped, check_voice_gpu_uuid, pcm16le,
                            reserve_voice_gpu, resample_pcm16)
 
 WARM_TEXT = "Vale, lo apunto."
@@ -120,6 +120,8 @@ class QwenVoiceEngine:
         if stop.is_set():
             raise VoiceStopped()
         assert self._model is not None
+        if settings.seed is not None:
+            self._torch.manual_seed(settings.seed)
         language = "Spanish" if settings.lang.lower().split("-")[0] == "es" else "English"
         reference = settings.reference
         wav = str(reference.wav if reference else self.config.reference_wav)
@@ -133,7 +135,7 @@ class QwenVoiceEngine:
                 if stop.is_set():
                     raise VoiceStopped()
                 if rate != self.sample_rate:
-                    raise RuntimeError(f"Expected {self.sample_rate} Hz audio from Qwen3-TTS")
+                    raise VoiceInvalidAudio(f"Expected {self.sample_rate} Hz audio from Qwen3-TTS")
                 if pcm := pcm16le(samples):
                     yield pcm
         finally:

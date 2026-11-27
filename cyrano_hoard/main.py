@@ -50,6 +50,7 @@ from .voice import VERSION as VOICE_VERSION, ResidentVoice
 from .voice_api import PROFILE_TOOLS, voice_entry_points
 from .voice_gateway import FILE_PROVIDER, TTS_PROVIDER, VoiceGateway
 from .voice_profiles import PROFILE_VERSION, ProfileError, VoiceProfiles
+from .voice_quality import transcribe_take
 
 PACKAGE = Path(__file__).resolve().parent
 STATIC = PACKAGE / "static"
@@ -185,7 +186,9 @@ def create_app(
     model = rewrite_model if rewrite_model is not None else HubRewriteModel(token, hub_address)
     understand_turn = partial(_understand, rewrite_model=model)
     name = display_name()
-    voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(folder, hub_client=hub_client)
+    voice = resident_voice if resident_voice is not None else ResidentVoice.from_env(
+        folder, hub_client=hub_client, cache_transcriber=partial(transcribe_take, speech),
+    )
     voice.load_conversations(folder / "voice-conversations.json")
     drain_voice = os.getenv("CYRANO_TTS_DRAIN_ON_CLOSE") == "1"
 

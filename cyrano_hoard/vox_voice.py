@@ -125,6 +125,10 @@ class VoxVoiceEngine:
             audio.close()
 
     def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes:
+        if stop.is_set():
+            raise VoiceStopped()
+        if settings.seed is not None:
+            self._torch.manual_seed(settings.seed)
         return resample_pcm16(b"".join(self.pcm_chunks(text, stop)), settings.speed)
 
     def close(self) -> None:
