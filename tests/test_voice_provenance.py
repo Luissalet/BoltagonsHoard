@@ -1,51 +1,121 @@
 import base64
 import io
 import json
+import shutil
+import subprocess
 import wave
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 from cyrano_hoard.voice import PhraseCache
 from cyrano_hoard.voice_engine import VoiceSettings
 from cyrano_hoard.voice_provenance import (
-    MARK_FRAMES, VERSION, WATERMARK, add_wav_metadata, detect_pcm, detect_wav, mark_pcm, provenance,
+    VERSION, WATERMARK, add_wav_metadata, detect_pcm, detect_wav, mark_pcm, period_frames, provenance,
 )
 from test_voice_profiles import ORIGIN, create, headers_for, make_app
 
 
-def wav_bytes(pcm):
+def wav_bytes(pcm, rate=8_000):
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav:
-        wav.setparams((1, 2, 8_000, 0, "NONE", ""))
+        wav.setparams((1, 2, rate, 0, "NONE", ""))
         wav.writeframes(pcm)
     return buffer.getvalue()
 
 
 def test_pcm_mark_spans_packets_and_survives_lossless_rewrap():
-    pcm = (b"\x00\x00\xff\x7f\x00\x80\xff\xff" * MARK_FRAMES)
+    rate = 8_000
+    frames = period_frames(rate)
+    pcm = b"\x00\x00\xff\x7f\x00\x80\xff\xff" * frames
     split = 17 * 2
-    marked = mark_pcm(pcm[:split]) + mark_pcm(pcm[split:], 17)
-    assert marked == mark_pcm(pcm)
-    assert len(marked) == len(pcm) and marked[1::2] == pcm[1::2]
-    assert all((left ^ right) <= 1 for left, right in zip(pcm[::2], marked[::2]))
-    assert not detect_pcm(pcm)
+    marked = mark_pcm(pcm[:split], sample_rate=rate) + mark_pcm(pcm[split:], 17, sample_rate=rate)
+    assert marked == mark_pcm(pcm, sample_rate=rate)
+    assert len(marked) == len(pcm)
+    delta = np.frombuffer(marked, dtype="<i2").astype(int) - np.frombuffer(pcm, dtype="<i2")
+    assert max(abs(delta)) < 700
+    assert not detect_pcm(pcm, sample_rate=rate)
     assert detect_wav(wav_bytes(marked[26:-18])) == {"version": VERSION, "detected": True, "metadata": None}
-    assert not detect_pcm(marked[:(MARK_FRAMES - 1) * 2])
+    assert not detect_pcm(marked[:(frames - 1) * 2], sample_rate=rate)
 
 
 def test_metadata_alone_does_not_confirm_waveform(tmp_path):
     path = tmp_path / "declared.wav"
-    path.write_bytes(wav_bytes(bytes(MARK_FRAMES * 4)))
+    path.write_bytes(wav_bytes(bytes(period_frames(8_000) * 4)))
     add_wav_metadata(path)
     assert detect_wav(path.read_bytes()) == {"version": VERSION, "detected": False, "metadata": provenance()}
     with pytest.raises(ValueError, match="Incomplete"):
         detect_wav(path.read_bytes()[:-1])
 
 
+RATE = 24_000
+
+
+@pytest.fixture(params=["tone", "harmonics", "noisy_tone"])
+def transport_audio(request):
+    t = np.arange(RATE * 3) / RATE
+    envelope = 0.28 + 0.72 * np.sin(2 * np.pi * 3 * t) ** 2
+
+    def tone(frequency):
+        return np.sin(2 * np.pi * frequency * t) * envelope
+
+    noise = np.random.default_rng(4143).normal(0, 400, len(t))
+    signals = {
+        "tone": 10500 * tone(203),
+        "harmonics": 8500 * tone(157) + 3200 * tone(314) + 1100 * tone(628),
+        "noisy_tone": 5400 * tone(260) + noise,
+    }
+    plain = np.rint(signals[request.param]).astype("<i2")
+    marked = np.frombuffer(mark_pcm(plain.tobytes(), sample_rate=RATE), dtype="<i2")
+    return plain, marked
+
+
+def assert_transport_detection(samples, expected):
+    assert detect_wav(wav_bytes(samples.tobytes(), RATE)) == {
+        "version": VERSION, "detected": expected, "metadata": None,
+    }
+
+
+def test_watermark_after_crop_and_gain_without_metadata(transport_audio):
+    for samples, expected in zip(transport_audio, (False, True)):
+        assert_transport_detection(samples, expected)
+        assert_transport_detection(samples[3288:-6504], expected)  # Crop 137 ms and 271 ms.
+        for gain in (0.5, 0.9, 1.25, 2.0):
+            scaled = np.rint(samples.astype(float) * gain)
+            assert np.max(np.abs(scaled)) < 32767
+            assert_transport_detection(scaled.astype("<i2"), expected)
+
+
+@pytest.mark.parametrize(("suffix", "options"), [
+    ("flac", ("-c:a", "flac")),
+    ("mp3", ("-c:a", "libmp3lame", "-b:a", "96k")),
+    ("m4a", ("-c:a", "aac", "-b:a", "96k")),
+])
+def test_watermark_after_codec_round_trip(transport_audio, suffix, options, tmp_path):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg is required for the codec round-trip")
+
+    def transcode(*args, source=None):
+        return subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *args],
+            input=source, capture_output=True, check=True, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
+        ).stdout
+
+    for samples, expected in zip(transport_audio, (False, True)):
+        encoded = tmp_path / f"{expected}.{suffix}"
+        transcode("-f", "wav", "-i", "pipe:0", "-map_metadata", "-1", "-threads", "1", *options, str(encoded),
+                  source=wav_bytes(samples.tobytes(), RATE))
+        pcm = transcode("-i", str(encoded), "-map_metadata", "-1", "-ac", "1", "-ar", str(RATE),
+                        "-f", "s16le", "pipe:1")
+        assert_transport_detection(np.frombuffer(pcm, dtype="<i2"), expected)
+
+
 def test_hyde_profile_marks_new_and_cached_wav_and_stream(tmp_path):
     app, resident, engine = make_app(tmp_path)
-    bare = wav_bytes(bytes(MARK_FRAMES * 4))
+    bare = wav_bytes(bytes(period_frames(8_000) * 4))
     with TestClient(app, base_url=ORIGIN) as client:
         profile = create(client, allowed_apps=["hyde"])
         grant = next(row for row in profile["grants"] if row["app_id"] == "hyde")

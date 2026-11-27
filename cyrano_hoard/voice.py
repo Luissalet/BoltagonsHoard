@@ -29,8 +29,8 @@ from .rules.speech import SYNTHESIS_PROFILE, pause_spans, prepare_for_synthesis
 from .voice_engine import (ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceInvalidAudio,
                            VoiceLeaseUnavailable, VoiceSettings, VoiceStopped, VoiceWorkerUnavailable)
 from .voice_process import ProcessVoiceEngine, configured_timeout
-from .voice_provenance import (MARK_FRAMES, WATERMARK, add_wav_metadata, detect_pcm, detect_wav, has_cached_metadata,
-                               mark_pcm, provenance)
+from .voice_provenance import (WATERMARK, add_wav_metadata, detect_pcm, detect_wav, has_cached_metadata,
+                               mark_pcm, period_frames, provenance)
 from .voice_quality import (MAX_SILENCE_S, MAX_TAKE_S, REVISION as QUALITY_REVISION, TakeRejected,
                             check_and_level, check_join, transcript_matches)
 
@@ -204,7 +204,9 @@ class PhraseCache:
                 if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, self.sample_rate):
                     if frames:
                         if self.generated and not (
-                            has_cached_metadata(path) and detect_pcm(audio.readframes(min(frames, self.sample_rate)))
+                            has_cached_metadata(path) and detect_pcm(
+                                audio.readframes(min(frames, self.sample_rate)), sample_rate=self.sample_rate,
+                            )
                         ):
                             return None
                         audio.setpos(frames - 1)
@@ -795,7 +797,7 @@ class ResidentVoice:
             if stop.is_set():
                 raise VoiceStopped()
             if cache.generated:
-                pcm = mark_pcm(pcm.ljust(MARK_FRAMES * 2, b"\0"))
+                pcm = mark_pcm(pcm.ljust(period_frames(self.sample_rate) * 2, b"\0"), sample_rate=self.sample_rate)
             clip = cache.write(path, iter((pcm,)))
             return self._rendered(clip, start)
         engine = self._load(stop)
@@ -835,13 +837,14 @@ class ResidentVoice:
             frames = 0
             for pcm in raw:
                 if cache.generated:
-                    pcm = mark_pcm(pcm, frames)
+                    pcm = mark_pcm(pcm, frames, sample_rate=self.sample_rate)
                 if publisher is not None:
                     publisher(PcmBlock(pcm))
                 frames += len(pcm) // 2
                 yield pcm
-            if cache.generated and 0 < frames < MARK_FRAMES:
-                pcm = mark_pcm(bytes((MARK_FRAMES - frames) * 2), frames)
+            marker_frames = period_frames(self.sample_rate)
+            if cache.generated and 0 < frames < marker_frames:
+                pcm = mark_pcm(bytes((marker_frames - frames) * 2), frames, sample_rate=self.sample_rate)
                 if publisher is not None:
                     publisher(PcmBlock(pcm))
                 yield pcm
@@ -913,6 +916,8 @@ class ResidentVoice:
         max_chunk_chars = max((len(text) for text, _ in chunks if isinstance(text, str)), default=0)
         clip = None
         pause_frames = 0
+        mark_pauses = cache.generated and not max_chunk_chars
+        marker_frames = period_frames(self.sample_rate)
         left_tail = b""
         join_frames = round(self.sample_rate * MAX_SILENCE_S) + 1
         while chunks:
@@ -921,18 +926,17 @@ class ResidentVoice:
             text, consumed = chunks.popleft()
             remaining = remaining[consumed:]
             if isinstance(text, int):
-                # Authored silence is output audio. Join checks use only the neighboring synthesized samples.
+                # Join checks use only the neighboring synthesized samples.
                 frames = max(1, round(self.sample_rate * text / 1000))
                 silence = bytes(frames * 2)
-                if cache.generated:
-                    silence = mark_pcm(silence, pause_frames)
+                if mark_pauses:
+                    silence = mark_pcm(silence, pause_frames, sample_rate=self.sample_rate)
                     pause_frames += frames
                 self._publish(job, PcmBlock(silence), remaining_chars=len(remaining),
                               max_next_chars=max_chunk_chars)
                 clip = None
                 continue
             first = len(job.clips)
-            pause_frames = 0
             clip, elapsed = self._render(text, job.settings, cache.path(text, job.settings),
                                          stop=job.stop, cache=cache, publish=partial(self._publish, job),
                                          job=job, left_tail=left_tail)
@@ -951,9 +955,10 @@ class ResidentVoice:
             if self._check_takes and chunks:
                 tail = clip.pcm(max(0, clip.frames - join_frames))
                 left_tail = (left_tail + tail)[-2 * join_frames:]
-        if cache.generated and 0 < pause_frames < MARK_FRAMES and sum(part.frames for part in job.clips) == pause_frames:
-            # Preserve a complete code for a request containing only very short pauses.
-            self._publish(job, PcmBlock(mark_pcm(bytes((MARK_FRAMES - pause_frames) * 2), pause_frames)))
+        if mark_pauses and pause_frames < marker_frames:
+            # A pause-only job still needs a complete detectable period.
+            remaining_mark = bytes((marker_frames - pause_frames) * 2)
+            self._publish(job, PcmBlock(mark_pcm(remaining_mark, pause_frames, sample_rate=self.sample_rate)))
         if job.output_folder is not None:
             cache = self._job_cache(job, cache)
             path = cache.path(job.text, job.settings)

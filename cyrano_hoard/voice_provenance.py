@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from struct import pack, unpack_from
@@ -9,19 +10,25 @@ from struct import pack, unpack_from
 import numpy as np
 
 VERSION = "cyrano.voice-provenance/v1"
-WATERMARK = "pcm-lsb/v1"
+WATERMARK = "pcm-spectrum/v2"
 
 
 def provenance() -> dict:
     return {"version": VERSION, "generated": True, "source": "voice_profile", "watermark": WATERMARK}
 
 
-# The code contains no speaker, profile, caller or utterance data.
-_CODE = bytes((value >> shift) & 1 for value in sha256(VERSION.encode()).digest()[:12]
-              for shift in range(7, -1, -1))
-MARK_FRAMES = len(_CODE)
-_PERIOD = np.frombuffer(_CODE, dtype=np.uint8)
-_LOW_BIT = bytes(value & 1 for value in range(256))
+# A 40 ms code spreads the fixed signature across the speech band.
+# Frequencies and phases carry no speaker, profile, caller or utterance data.
+_PERIODS_PER_SECOND = 25
+_BINS = np.array(sorted(sorted(
+    range(42, 142), key=lambda bin_: sha256(f"provenance carrier {bin_}".encode()).digest(),
+)[:64]))
+_PHASES = np.exp(2j * np.pi * np.array([
+    int.from_bytes(sha256(f"provenance phase {bin_}".encode()).digest()[:4], "big") / 2**32
+    for bin_ in _BINS
+]))
+_MATCH = 0.58
+_FOLD_PERIODS = 8
 _COMMENT = f"Generated audio / Audio generado; {VERSION}; {WATERMARK}".encode("ascii") + b"\0"
 
 
@@ -33,19 +40,54 @@ _INFO = b"INFO" + _chunk(b"ICMT", _COMMENT)
 _FOOTER = _chunk(b"LIST", _INFO)
 
 
-def mark_pcm(pcm: bytes, offset_frames: int = 0) -> bytes:
-    """Carry one phase across consecutive mono PCM16 chunks without buffering audio."""
-    samples = np.frombuffer(pcm, dtype=np.uint8).copy()
-    low = samples[::2]
-    phase = offset_frames % MARK_FRAMES
-    low &= 254
-    low |= np.resize(_PERIOD, len(low) + phase)[phase:]
-    return samples.tobytes()
+def period_frames(sample_rate: int) -> int:
+    return sample_rate // _PERIODS_PER_SECOND
 
 
-def detect_pcm(pcm: bytes) -> bool:
-    # Search all phases so a lossless crop need not start at a marker boundary.
-    return _CODE in pcm[::2].translate(_LOW_BIT)
+def _supported_rate(sample_rate: int) -> bool:
+    return 8_000 <= sample_rate <= 192_000 and sample_rate % _PERIODS_PER_SECOND == 0
+
+
+@lru_cache(maxsize=8)
+def _pattern(sample_rate: int) -> np.ndarray:
+    frames = period_frames(sample_rate)
+    spectrum = np.zeros(frames // 2 + 1, dtype=np.complex128)
+    spectrum[_BINS] = _PHASES
+    pattern = np.fft.irfft(spectrum, n=frames)
+    return pattern / np.sqrt(np.mean(pattern**2))
+
+
+def mark_pcm(pcm: bytes, offset_frames: int = 0, *, sample_rate: int = 24_000) -> bytes:
+    """Add the phase-continuous code before publishing or persisting a PCM block."""
+    if not _supported_rate(sample_rate):
+        raise ValueError("Unsupported watermark sample rate")
+    samples = np.frombuffer(pcm, dtype="<i2").astype(float)
+    pattern = _pattern(sample_rate)
+    phase = offset_frames % len(pattern)
+    code = np.resize(pattern, len(samples) + phase)[phase:]
+    strength = np.clip(50 + abs(samples) * 0.018, 50, 180)
+    marked = np.rint(samples + code * strength)
+    return np.clip(marked, -32768, 32767).astype("<i2").tobytes()
+
+
+def detect_pcm(pcm: bytes, *, sample_rate: int = 24_000) -> bool:
+    if not _supported_rate(sample_rate):
+        return False
+    frames = period_frames(sample_rate)
+    samples = np.frombuffer(pcm, dtype="<i2")
+    usable = len(samples) // frames * frames
+    spectrum = np.zeros(frames // 2 + 1, dtype=np.complex128)
+    # Fold repetitions to suppress speech and scan circular delays to recover crop alignment.
+    # Normalising each cross-spectrum phase makes the comparison insensitive to gain.
+    span = _FOLD_PERIODS * frames
+    for start in range(0, usable, span):
+        folded = samples[start:min(start + span, usable)].reshape(-1, frames).mean(axis=0)
+        cross = np.fft.rfft(folded)[_BINS] * _PHASES.conj()
+        spectrum[_BINS] = cross / np.maximum(abs(cross), 1)
+        peak = np.fft.irfft(spectrum, n=frames).max() * frames / (2 * len(_BINS))
+        if peak >= _MATCH:
+            return True
+    return False
 
 
 def add_wav_metadata(path: Path) -> None:
@@ -99,7 +141,7 @@ def detect_wav(wav: bytes) -> dict:
             if not supported or len(chunk) % 2:
                 raise ValueError("Expected mono PCM16 WAV")
             has_audio = has_audio or bool(chunk)
-            detected = detected or detect_pcm(chunk.tobytes())
+            detected = detected or detect_pcm(chunk, sample_rate=rate)
         elif name == b"LIST" and chunk[:4] == b"INFO":
             metadata = metadata or any(tag == b"ICMT" and value == _COMMENT for tag, value in _chunks(chunk[4:]))
     if not has_audio:
