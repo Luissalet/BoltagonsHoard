@@ -27,7 +27,8 @@ from .rules.speech import SYNTHESIS_PROFILE, prepare_for_synthesis
 from .voice_engine import (ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceInvalidAudio,
                            VoiceLeaseUnavailable, VoiceSettings, VoiceStopped, VoiceWorkerUnavailable)
 from .voice_process import ProcessVoiceEngine, configured_timeout
-from .voice_quality import MAX_TAKE_S, REVISION as QUALITY_REVISION, TakeRejected, check_and_level, transcript_matches
+from .voice_quality import (MAX_SILENCE_S, MAX_TAKE_S, REVISION as QUALITY_REVISION, TakeRejected,
+                            check_and_level, check_join, transcript_matches)
 
 VERSION = "cyrano.voice/v0"
 DEFAULT_ENGINE = "qwen3-tts"
@@ -54,7 +55,7 @@ ERRORS = {
     "voice_config_invalid": ("The voice engine configuration is invalid.", "La configuración del motor de voz no es válida."),
     "voice_lease_unavailable": ("The GPU reservation is unavailable. Retry synthesis.", "La reserva de GPU no está disponible. Vuelve a intentar la síntesis."),
     "voice_synthesis_failed": ("The voice engine could not produce audio.", "El motor de voz no ha podido generar audio."),
-    "voice_quality_failed": ("Neither synthesis take passed the audio checks.", "Ninguna de las dos tomas ha superado las comprobaciones de audio."),
+    "voice_quality_failed": ("The audio failed the quality checks.", "El audio no ha superado las comprobaciones de calidad."),
     "voice_normalization_failed": ("The text could not be prepared for speech.", "No se ha podido preparar el texto para la voz."),
     "voice_cache_failed": ("The voice cache could not store audio.", "La caché de voz no ha podido guardar el audio."),
     "voice_queue_full": ("The voice queue is full.", "La cola de voz está llena."),
@@ -855,6 +856,14 @@ class ResidentVoice:
                 chunks = split_text(remaining, limit)
                 max_chunk_chars = max(len(text) for text, _ in chunks)
             if len(job.clips) == first:
+                if self._check_takes and first:
+                    previous = job.clips[-1]
+                    window = round(self.sample_rate * MAX_SILENCE_S) + 1
+                    try:
+                        check_join(previous.pcm(max(0, previous.frames - window)),
+                                   clip.pcm(0, min(clip.frames, window)), self.sample_rate)
+                    except TakeRejected as exc:
+                        raise VoiceError("voice_quality_failed", cause=str(exc)) from exc
                 self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
             else:
                 self._seal_blocks(job, first, clip)

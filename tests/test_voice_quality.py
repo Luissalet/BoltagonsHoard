@@ -38,6 +38,13 @@ def test_leveling_matches_gain_and_limits_peaks_without_changing_duration():
     assert max(limited) == PEAK_LIMIT
 
 
+def test_leveling_preserves_pauses_inside_a_phrase():
+    speech = tone(1000, seconds=0.4)
+    pause = bytes(2 * RATE)
+    leveled = check_and_level(speech, RATE)
+    assert check_and_level(speech + pause + speech, RATE) == leveled + pause + leveled
+
+
 class Engine:
     def __init__(self, outputs):
         self.outputs = iter(outputs)
@@ -59,6 +66,30 @@ def resident_for(tmp_path, engine, transcribe):
 
     return ResidentVoice(tmp_path, factory=lambda: engine, engine_id="quality-double",
                          check_takes=True, cache_transcriber=transcribe)
+
+
+def test_bad_join_from_phrase_cache_is_withheld(tmp_path):
+    from cyrano_hoard.voice_engine import VoiceSettings
+
+    engine = Engine([])
+    voice = resident_for(tmp_path, engine, lambda *_: None)
+    settings = VoiceSettings("default", "en", 1.0)
+    first, second = "The boxes are ready.", "Close the door."
+    text = f"{first} {second}"
+    silence = bytes(round(0.8 * RATE) * 2)
+    left, right = tone(1000) + silence, silence + tone(1000)
+    voice.cache.write(voice.cache.path(first, settings), iter((left,)))
+    voice.cache.write(voice.cache.path(second, settings), iter((right,)))
+    try:
+        job = voice.submit(text, settings)
+        result = voice.view(job, wait_s=5)
+        assert result["error"]["code"] == "voice_quality_failed"
+        assert result["error"]["cause"]["code"] == "long_silence"
+        assert [clip.pcm() for clip in job.clips] == [left]
+        assert job.result is None and not voice.cache.path(text, settings).exists()
+        assert not engine.seeds
+    finally:
+        voice.close()
 
 
 def test_second_take_is_the_only_audio_published_and_cache_reuses_it(tmp_path):
@@ -195,7 +226,8 @@ def test_inference_packets_remain_private_until_the_whole_take_passes(tmp_path, 
         voice.close()
 
 
-def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkeypatch):
+@pytest.mark.parametrize("case", ["retry", "phrase_join", "cached_phrase_join"])
+def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkeypatch, case):
     import asyncio
     import base64
     import io
@@ -213,8 +245,21 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
     port = 59543
     origin = f"http://127.0.0.1:{port}"
     data = tmp_path / "profile"
-    engine = Engine([bytes(RATE), tone(1000)])
-    voice = resident_for(data / "cache", engine, lambda *_: "The boxes are ready.")
+    first, second = "The boxes are ready.", "Close the door."
+    if case == "retry":
+        text = first
+        takes = [bytes(RATE), tone(1000)]
+        transcripts = iter((first,))
+        expected = check_and_level(tone(1000), RATE)
+    else:
+        text = f"{first} {second}"
+        silence = bytes(round(0.8 * RATE) * 2)
+        left, right = tone(1000, seconds=0.4), tone(1250, seconds=0.4)
+        takes = [left + silence, silence + right]
+        transcripts = iter((first, second))
+        expected = check_and_level(left, RATE) + bytes(RATE * 2) + check_and_level(right, RATE)
+    engine = Engine(takes)
+    voice = resident_for(data / "cache", engine, lambda *_: next(transcripts))
     app = create_app(port, data_dir=data, resident_voice=voice)
     bridge = _DisplayNameBridge(app="cyrano", service="cyrano-hoard", package="cyrano_hoard", default_port=port,
                                base_url=origin, token_file=data / "mcp-token", autostart=False)
@@ -236,10 +281,16 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
 
         async def exercise():
             async with create_connected_server_and_client_session(bridge.build_server()) as agent:
+                if case == "cached_phrase_join":
+                    reply = await agent.call_tool("voice_speak", {
+                        "text": first, "lang": "en", "wait": True, "conversation_id": "mpc-check",
+                    })
+                    assert not reply.isError, reply
+                    assert reply.structuredContent["state"] == "succeeded"
                 controls = []
                 for expected_cache in (False, True):
                     reply = await agent.call_tool("voice_speak", {
-                        "text": "The boxes are ready.", "lang": "en", "wait": True, "conversation_id": "mpc-check",
+                        "text": text, "lang": "en", "wait": True, "conversation_id": "mpc-check",
                     })
                     assert not reply.isError, reply
                     job = reply.structuredContent
@@ -249,10 +300,11 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
                     events = [json.loads(line) for line in stream.iter_lines()]
                     pcm = b"".join(base64.b64decode(event["data_base64"])
                                    for event in events if event["type"] == "audio")
+                    assert len(pcm) == len(expected)
                     with wave.open(io.BytesIO(browserless.get(job["audio_url"]).content), "rb") as wav:
                         assert pcm == wav.readframes(wav.getnframes())
                     controls.append(pcm)
-                assert controls == [check_and_level(tone(1000), RATE)] * 2
+                assert controls == [expected, expected]
 
         asyncio.run(exercise())
     assert len(engine.seeds) == 2
