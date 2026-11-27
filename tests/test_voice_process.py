@@ -87,7 +87,7 @@ class Engine:
 
     def stream_pcm(self, text, settings, stop):
         gate = Path(os.environ["CYRANO_FIXTURE_LOG"]).with_suffix(".resume")
-        if text in {"Excess output.", "Recovered output.", "Near limit."}:
+        if text in {"Excess output.", "Recovered output.", "Near limit.", "Silent tail."}:
             self.attempts += 1
             if self.attempts == 2:
                 deadline = time.monotonic() + 8
@@ -97,12 +97,13 @@ class Engine:
                     if stop.wait(0.01):
                         raise VoiceStopped()
                 if text != "Excess output.":
-                    yield b"\\xd0\\x07" * (800 if text == "Recovered output." else 44000)
+                    yield b"\\xd0\\x07" * (44000 if text == "Near limit." else 800)
                     return
             amplitude = b"\\xe8\\x03" if self.attempts == 1 else b"\\xd0\\x07"
             try:
                 for count in range(1, 165):
-                    yield amplitude * self.sample_rate
+                    sample = b"\\x00\\x00" if text == "Silent tail." and count > 1 else amplitude
+                    yield sample * self.sample_rate
                     if count == 1 and gate.with_suffix(".hold").exists():
                         deadline = time.monotonic() + 8
                         while not gate.exists():
@@ -465,14 +466,15 @@ def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factor
             assert repeated.json()["cached"] is True
 
 
-@pytest.mark.parametrize(("text", "speed", "retry_frames", "retry_cached"), [
-    ("Excess output.", 1.0, 48000, False),
-    ("Excess output.", 0.8, 60000, False),
-    ("Recovered output.", 1.0, 800, True),
-    ("Near limit.", 1.0, 44000, False),
+@pytest.mark.parametrize(("text", "speed", "cut_frames", "retry_frames", "retry_cached"), [
+    ("Excess output.", 1.0, 48000, 48000, False),
+    ("Excess output.", 0.8, 48000, 60000, False),
+    ("Recovered output.", 1.0, 48000, 800, True),
+    ("Near limit.", 1.0, 48000, 44000, False),
+    ("Silent tail.", 1.0, 25600, 800, True),
 ])
 def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
-    voice_factory, tmp_path, monkeypatch, text, speed, retry_frames, retry_cached,
+    voice_factory, tmp_path, monkeypatch, text, speed, cut_frames, retry_frames, retry_cached,
 ):
     resident = voice_factory.build(engine_id="qwen3-tts", timeout=10)
     submission = Future()
@@ -513,7 +515,7 @@ def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
             assert end["state"] == "succeeded" and not end["cached"]
             assert end["truncated"] is True and end["reason"] == "duration_guard"
             assert resident.view(resident.get(job["job_id"]))["state"] == "running"
-            assert sum(row["frames"] for row in rows if row["type"] == "audio") == round(6 * 8000 / speed)
+            assert sum(row["frames"] for row in rows if row["type"] == "audio") == round(cut_frames / speed)
         finally:
             voice_factory.resume.touch()
             voice_factory.resume.with_suffix(".retry-release").touch()
@@ -526,7 +528,9 @@ def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
             "wav_truncated": truncated, "wav_duration_s": wav_frames / 8000,
         }
         assert final.get("truncated", False) is truncated
-        assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == (["7", "7"] if truncated else ["7"])
+        initial_pull = str(cut_frames // 8000 + 1)
+        pulls = [initial_pull, "7"] if truncated else [initial_pull]
+        assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == pulls
         assert client.get(job["audio_url"]).raise_for_status().content.startswith(b"RIFF")
         with wave.open(final["path"]) as audio:
             assert audio.getnframes() == wav_frames
@@ -544,7 +548,11 @@ def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
     assert len(voice_factory.releases) == 1
 
 
-def test_live_cut_keeps_the_prefix_and_next_job_does_not_wait_for_retry(voice_factory, tmp_path):
+@pytest.mark.parametrize(("text", "cut_frames"), [
+    ("Excess output.", 48000),
+    ("Silent tail.", 25600),
+])
+def test_live_cut_keeps_the_prefix_and_next_job_does_not_wait_for_retry(voice_factory, tmp_path, text, cut_frames):
     voice = voice_factory.build(engine_id="qwen3-tts", timeout=10, prewarm=True)
     app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
     with TestClient(app, base_url=ORIGIN) as client:
@@ -554,7 +562,7 @@ def test_live_cut_keeps_the_prefix_and_next_job_does_not_wait_for_retry(voice_fa
         def speak(text):
             return client.post("/api/voice/speak", json={"text": text, "wait": False, "lang": "en"}).raise_for_status().json()
 
-        clipped = speak("Excess output. [[pause:300ms]] Near limit.")
+        clipped = speak(text + " [[pause:300ms]] Near limit.")
         pcm = []
         events = []
         next_job, submitted = None, None
@@ -589,13 +597,17 @@ def test_live_cut_keeps_the_prefix_and_next_job_does_not_wait_for_retry(voice_fa
         assert final["truncated"] is True and not final["cached"]
         assert final["duration_guard"] == {
             "code": "voice_duration_limited", "retries": 0, "stream_truncated": True,
-            "wav_truncated": True, "wav_duration_s": 6.0,
+            "wav_truncated": True, "wav_duration_s": cut_frames / 8000,
         }
         assert client.get(clipped["audio_url"]).raise_for_status().content.startswith(b"RIFF")
+        if text == "Silent tail.":
+            prefix = b"\xe8\x03" * 8000 + bytes(2 * (cut_frames - 8000))
+        else:
+            prefix = b"\xe8\x03" * cut_frames
         with wave.open(final["path"]) as audio:
-            assert audio.getnframes() == 48000
-            assert audio.readframes(48000) == b"".join(pcm) == b"\xe8\x03" * 48000
-        assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == ["7"]
+            assert audio.getnframes() == cut_frames
+            assert audio.readframes(cut_frames) == b"".join(pcm) == prefix
+        assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == [str(cut_frames // 8000 + 1)]
         assert len(list((tmp_path / "cache").glob("*.wav"))) == 1
         assert voice.health()["child"]["pid"] == pid
 
