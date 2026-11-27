@@ -97,6 +97,45 @@ def test_one_resident_model_drives_http_dictation_and_agent_audio(tmp_path, monk
     assert [args["vad_filter"] for _, args in decodes] == [True, True, False]
 
 
+@pytest.mark.parametrize(("utterance", "text"), [
+    ("dos mil veinte", "2020"),
+    ("mil novecientos noventa y ocho", "1998"),
+    ("dos mil veinticuatro", "2024"),
+    ("dos mil cuarenta y uno", "2041"),
+    ("trescientos cincuenta", "350"),
+    ("veinticinco", "25"),
+    ("dos mil veinte y cerramos el lunes", "2020 y cerramos el lunes"),
+])
+def test_resident_uses_short_pause_vad_before_decoding_numbers(tmp_path, monkeypatch, utterance, text):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    lease = LeaseDouble()
+    received = []
+
+    def decode(_audio, **options):
+        received.append(options)
+        return (SimpleNamespace(text=text),), SimpleNamespace(language="es", duration=2.8)
+
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_args: SimpleNamespace(transcribe=decode),
+        hub_client=hub_double(lambda **_options: lease),
+    )
+    with TestClient(main.create_app(59452, data_dir=tmp_path, resident_stt=resident), base_url=ORIGIN) as client:
+        response = client.post("/api/speech/transcribe", json={
+            "audio": AUDIO, "language": "es-ES", "fallback": False,
+        })
+        assert response.status_code == 200, (utterance, response.text)
+        assert response.json()["text"] == text
+        assert response.json()["duration_s"] == 2.8
+        assert received[0]["language"] == "es"
+        assert received[0]["vad_parameters"] == {"min_silence_duration_ms": 500}
+        response = client.post("/api/speech/transcribe", json={
+            "audio": AUDIO, "language": "es-ES", "fallback": False, "vad": False,
+        })
+        assert response.json()["text"] == text
+        assert received[1]["vad_filter"] is False
+        assert received[1]["vad_parameters"] is None
+
+
 def test_load_failure_releases_gpu_and_uses_family_with_same_hints(tmp_path, monkeypatch):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     lease, attempts, copied = LeaseDouble(), [], []

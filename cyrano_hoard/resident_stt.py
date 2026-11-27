@@ -189,7 +189,9 @@ class ResidentSpeech:
         try:
             segments, info = self._model.transcribe(
                 io.BytesIO(audio), language=None if language == "auto" else language, beam_size=5,
-                vad_filter=vad, word_timestamps=False, condition_on_previous_text=False,
+                # Use the same minimum silence as the family recognizer for short utterances.
+                vad_filter=vad, vad_parameters={"min_silence_duration_ms": 500} if vad else None,
+                word_timestamps=False, condition_on_previous_text=False,
                 initial_prompt=prompt or None, hotwords=hotwords or None,
             )
             parts = []
