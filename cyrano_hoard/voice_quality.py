@@ -4,7 +4,7 @@ from array import array
 from math import sqrt
 from sys import byteorder
 
-REVISION = "checked-pcm-2"
+REVISION = "checked-pcm-3"
 FRAME_S = 0.02
 MAX_TAKE_S = 60
 MAX_SILENCE_S = 1.2
@@ -15,6 +15,7 @@ PEAK_LIMIT = int(32768 * 10 ** (-1 / 20))
 MAX_GAIN = 10 ** (18 / 20)
 JUMP_RATIO = 10 ** (18 / 20)
 STEADY_RATIO = 10 ** (6 / 20)
+SUSTAINED_FRAMES = 10
 
 
 class TakeRejected(ValueError):
@@ -40,19 +41,28 @@ def _quiet_edge(samples: array, step: int, *, from_end: bool = False) -> int:
     return quiet
 
 
+def _edge_levels(samples: array, step: int, *, from_end: bool = False) -> list[float]:
+    # Test only 400 ms comparisons that use samples on both sides of the join.
+    frames = min(len(samples) // step, 2 * SUSTAINED_FRAMES - 1) * step
+    begin = len(samples) - frames if from_end else 0
+    return [sqrt(sum(value * value for value in samples[index:index + step]) / step)
+            for index in range(begin, begin + frames, step)]
+
+
 def check_join(left_tail: bytes, right_head: bytes, sample_rate: int) -> None:
-    """Reject a continuous pause created by adjoining two accepted phrases."""
+    """Reject long pauses and sustained volume jumps across a phrase join."""
     step = max(1, round(sample_rate * FRAME_S))
-    pause = _quiet_edge(_pcm_samples(left_tail), step, from_end=True)
-    pause += _quiet_edge(_pcm_samples(right_head), step)
+    left, right = _pcm_samples(left_tail), _pcm_samples(right_head)
+    pause = _quiet_edge(left, step, from_end=True) + _quiet_edge(right, step)
     if pause > round(sample_rate * MAX_SILENCE_S):
         raise TakeRejected("long_silence")
+    _reject_level_jump(_edge_levels(left, step, from_end=True) + _edge_levels(right, step))
 
 
 def _reject_level_jump(levels: list[float]) -> None:
     # Require sustained, relatively steady speech on both sides of a step.
     # An isolated consonant or a change following a pause is not a jump.
-    sustained = 10
+    sustained = SUSTAINED_FRAMES
     for index in range(sustained, len(levels) - sustained + 1):
         left = levels[index - sustained:index]
         right = levels[index:index + sustained]

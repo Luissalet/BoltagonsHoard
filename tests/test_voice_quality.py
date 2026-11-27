@@ -13,6 +13,12 @@ def tone(amplitude, seconds=0.35):
                        for n in range(round(seconds * RATE)))).tobytes()
 
 
+def peak_limited_tone():
+    samples = array("h", tone(400, seconds=0.5))
+    samples[0] = 30_000
+    return samples.tobytes()
+
+
 @pytest.mark.parametrize(("pcm", "reason"), [
     (b"", "empty_audio"),
     (b"\0", "invalid_audio"),
@@ -68,7 +74,8 @@ def resident_for(tmp_path, engine, transcribe):
                          check_takes=True, cache_transcriber=transcribe)
 
 
-def test_bad_join_from_phrase_cache_is_withheld(tmp_path):
+@pytest.mark.parametrize("reason", ["long_silence", "level_jump"])
+def test_bad_join_from_phrase_cache_is_withheld(tmp_path, reason):
     from cyrano_hoard.voice_engine import VoiceSettings
 
     engine = Engine([])
@@ -76,18 +83,44 @@ def test_bad_join_from_phrase_cache_is_withheld(tmp_path):
     settings = VoiceSettings("default", "en", 1.0)
     first, second = "The boxes are ready.", "Close the door."
     text = f"{first} {second}"
-    silence = bytes(round(0.8 * RATE) * 2)
-    left, right = tone(1000) + silence, silence + tone(1000)
+    if reason == "long_silence":
+        silence = bytes(round(0.8 * RATE) * 2)
+        left, right = tone(1000) + silence, silence + tone(1000)
+    else:
+        left = check_and_level(peak_limited_tone(), RATE)
+        right = check_and_level(tone(6000, seconds=0.5), RATE)
     voice.cache.write(voice.cache.path(first, settings), iter((left,)))
     voice.cache.write(voice.cache.path(second, settings), iter((right,)))
     try:
         job = voice.submit(text, settings)
         result = voice.view(job, wait_s=5)
         assert result["error"]["code"] == "voice_quality_failed"
-        assert result["error"]["cause"]["code"] == "long_silence"
+        assert result["error"]["cause"]["code"] == reason
         assert [clip.pcm() for clip in job.clips] == [left]
         assert job.result is None and not voice.cache.path(text, settings).exists()
         assert not engine.seeds
+    finally:
+        voice.close()
+
+
+def test_two_bad_level_joins_leave_no_second_phrase_or_combined_wav(tmp_path):
+    from cyrano_hoard.voice_engine import VoiceSettings
+
+    first, second = "The boxes are ready.", "Close the door."
+    quiet = peak_limited_tone()
+    loud = tone(6000, seconds=0.5)
+    engine = Engine([quiet, loud, loud])
+    transcripts = iter((first, second, second))
+    voice = resident_for(tmp_path, engine, lambda *_: next(transcripts))
+    try:
+        job = voice.submit(f"{first} {second}", VoiceSettings("default", "en", 1.0, seed=23))
+        result = voice.view(job, wait_s=5)
+        assert result["error"]["code"] == "voice_quality_failed"
+        assert result["error"]["cause"]["code"] == "level_jump"
+        assert engine.seeds == [23, 23, 22]
+        assert next(transcripts) == second
+        assert [clip.pcm() for clip in job.clips] == [check_and_level(quiet, RATE)]
+        assert job.result is None and list(tmp_path.glob("*.wav")) == [job.clips[0].path]
     finally:
         voice.close()
 
@@ -226,7 +259,7 @@ def test_inference_packets_remain_private_until_the_whole_take_passes(tmp_path, 
         voice.close()
 
 
-@pytest.mark.parametrize("case", ["retry", "phrase_join", "cached_phrase_join"])
+@pytest.mark.parametrize("case", ["retry", "phrase_join", "cached_phrase_join", "level_join"])
 def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkeypatch, case):
     import asyncio
     import base64
@@ -251,6 +284,14 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
         takes = [bytes(RATE), tone(1000)]
         transcripts = iter((first,))
         expected = check_and_level(tone(1000), RATE)
+    elif case == "level_join":
+        text = f"{first} {second}"
+        quiet = peak_limited_tone()
+        loud = tone(6000, seconds=0.5)
+        retry = bytes(RATE // 2) + loud
+        takes = [quiet, loud, retry]
+        transcripts = iter((first, second))
+        expected = check_and_level(quiet, RATE) + check_and_level(retry, RATE)
     else:
         text = f"{first} {second}"
         silence = bytes(round(0.8 * RATE) * 2)
@@ -307,4 +348,9 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
                 assert controls == [expected, expected]
 
         asyncio.run(exercise())
-    assert len(engine.seeds) == 2
+    if case == "level_join":
+        first_seed, rejected_seed, retry_seed = engine.seeds
+        assert first_seed == rejected_seed
+        assert retry_seed == rejected_seed ^ 1
+    else:
+        assert len(engine.seeds) == 2

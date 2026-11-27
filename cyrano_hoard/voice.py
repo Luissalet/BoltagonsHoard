@@ -659,7 +659,8 @@ class ResidentVoice:
             self._condition.notify_all()
         return True
 
-    def _checked_take(self, text: str, settings: VoiceSettings, stop: Event) -> tuple[bytes, bool]:
+    def _checked_take(self, text: str, settings: VoiceSettings, stop: Event, *,
+                      left_tail: bytes, join_frames: int) -> tuple[bytes, bool]:
         reason = "invalid_audio"
         for attempt in range(2):
             selected = settings if attempt == 0 else replace(settings, seed=(settings.seed or 0) ^ 1)
@@ -682,6 +683,8 @@ class ResidentVoice:
                 pcm = check_and_level(raw, self.sample_rate)
                 if stop.is_set():
                     raise VoiceStopped()
+                if left_tail:
+                    check_join(left_tail, pcm[:2 * join_frames], self.sample_rate)
                 heard = self._cache_transcriber(pcm, self.sample_rate, selected.lang) if self._cache_transcriber else None
                 if stop.is_set():
                     raise VoiceStopped()
@@ -722,17 +725,23 @@ class ResidentVoice:
 
     def _render(self, text: str, settings: VoiceSettings, path: Path, *, stop: Event | None = None,
                 publish: Callable[[PcmBlock], None] | None = None, cache: PhraseCache | None = None,
-                job: VoiceJob | None = None) -> tuple[Clip, float]:
+                job: VoiceJob | None = None, left_tail: bytes = b"") -> tuple[Clip, float]:
         cache = self.cache if cache is None else cache
         stop = self._stop if stop is None else stop
         if stop.is_set():
             raise VoiceStopped()
+        join_frames = round(self.sample_rate * MAX_SILENCE_S) + 1
         hit = cache.lookup(path)
         if hit is not None:
+            if left_tail:
+                try:
+                    check_join(left_tail, hit.pcm(0, min(hit.frames, join_frames)), self.sample_rate)
+                except TakeRejected as exc:
+                    raise VoiceError("voice_quality_failed", cause=str(exc)) from exc
             return hit, 0.0
         if self._check_takes:
             start = monotonic()
-            pcm, verified = self._checked_take(text, settings, stop)
+            pcm, verified = self._checked_take(text, settings, stop, left_tail=left_tail, join_frames=join_frames)
             if not verified:
                 if job is None:
                     raise CacheVerificationUnavailable()
@@ -839,6 +848,8 @@ class ResidentVoice:
         remaining = job.text
         chunks = split_text(remaining, limit)
         max_chunk_chars = max(len(text) for text, _ in chunks)
+        left_tail = b""
+        join_frames = round(self.sample_rate * MAX_SILENCE_S) + 1
         while chunks:
             if job.stop.is_set():
                 raise VoiceStopped()
@@ -846,7 +857,8 @@ class ResidentVoice:
             remaining = remaining[consumed:]
             first = len(job.clips)
             clip, elapsed = self._render(text, job.settings, cache.path(text, job.settings),
-                                         stop=job.stop, cache=cache, publish=partial(self._publish, job), job=job)
+                                         stop=job.stop, cache=cache, publish=partial(self._publish, job),
+                                         job=job, left_tail=left_tail)
             with self._condition:
                 job.generation_s += elapsed
                 if elapsed:
@@ -856,17 +868,12 @@ class ResidentVoice:
                 chunks = split_text(remaining, limit)
                 max_chunk_chars = max(len(text) for text, _ in chunks)
             if len(job.clips) == first:
-                if self._check_takes and first:
-                    previous = job.clips[-1]
-                    window = round(self.sample_rate * MAX_SILENCE_S) + 1
-                    try:
-                        check_join(previous.pcm(max(0, previous.frames - window)),
-                                   clip.pcm(0, min(clip.frames, window)), self.sample_rate)
-                    except TakeRejected as exc:
-                        raise VoiceError("voice_quality_failed", cause=str(exc)) from exc
                 self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
             else:
                 self._seal_blocks(job, first, clip)
+            if self._check_takes and chunks:
+                tail = clip.pcm(max(0, clip.frames - join_frames))
+                left_tail = (left_tail + tail)[-2 * join_frames:]
         if job.output_folder is not None:
             cache = self._job_cache(job, cache)
             path = cache.path(job.text, job.settings)
