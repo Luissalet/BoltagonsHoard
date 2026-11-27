@@ -58,9 +58,11 @@ _SPOKEN_FORMAT = re.compile(r"\b(?:punto y aparte|punto y seguido|nueva linea|pu
 _FORMAT = {"punto y aparte": ".\n\n", "punto y seguido": ". ", "nueva linea": "\n", "punto final": "."}
 _CANCEL = re.compile(r"^(?:no[, ]+)?(?:cancel(?:a|ar|alo|ala)(?:\s+(?:esto|todo|la\s+transferencia|la\s+operacion))?|olvidalo|dejalo)[.!?]?$")
 _NEGATIVE_REQUEST = re.compile(
-    r"\b(?:no\s+(?:quiero\s+)?|nunca\s+)"
-    r"(?:hacer(?:\s+una)?\s+transferencia|transfier\w*|transfer\w*|envi(?:ar|es|eis)|hagas|mandes)\b"
+    r"\b(?:no\s+(?:quiero\s+)?|nunca\s+)(?:(?:me|te|se|nos|os|le|les|lo|la|los|las)\s+){0,2}"
+    r"(?:hacer(?:\s+una)?\s+transferencia|transfier\w*|transfer\w*|envi(?:ar|es|eis)"
+    r"|hagas(?:\s+(?:(?:la|una)\s+)?transferencia)?|mandes)\b"
 )
+_REPEATED_NO = re.compile(r"^(?:no[\s,;:.…]+)+(?=no\b)")
 _CONCEPT = re.compile(r"\bconcepto\b")
 _REPAIR_ONLY = re.compile(rf"(?:{_AMOUNT_MARKERS}|{_AMOUNT_RETRACTION})")
 _STRUCTURED_REPAIR_START = re.compile(
@@ -166,8 +168,13 @@ def negated_request(text: str) -> bool:
 
 
 def negated_directive(text: str) -> bool:
-    """Match a command clause immediately before a field cue."""
-    return bool(_NEGATIVE_REQUEST.fullmatch(fold(text)))
+    """Match a negated command before its recipient, optionally with an amount."""
+    phrase = _REPEATED_NO.sub("", fold(mask_quotes(text, fill="|")))
+    command = _NEGATIVE_REQUEST.match(phrase)
+    if command is None:
+        return False
+    remainder = phrase[command.end():].strip(" ,;:")
+    return not remainder or cents_value(remainder) is not None
 
 
 def strip_repair_prefix(text: str) -> str:

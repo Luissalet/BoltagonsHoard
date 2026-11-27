@@ -372,6 +372,28 @@ def _recipient_fields(
     return narrowed or named or [field.name for field in fields]
 
 
+def _excluded_recipients(
+    fields: list[Field], target: str, context: dict, vocabulary: list[str],
+) -> list[str]:
+    """A directed prohibition only clears a recipient it excludes in the draft."""
+    draft = context.get("draft")
+    if not isinstance(draft, dict):
+        return []
+    pronoun = _NEGATIVE_PRONOUN.fullmatch(fold(target))
+    excluded = []
+    for field in fields:
+        if field.role != "destination" or field.name not in draft:
+            continue
+        if pronoun:
+            excluded.append(field.name)
+            continue
+        matches, _ = extract(field, [(field.name, target)], expected=True, implicit=False, auto=False,
+                             reference=None, context=context, vocabulary=vocabulary, fuzzy=False)
+        if any(match.value == draft[field.name] for match in matches):
+            excluded.append(field.name)
+    return excluded
+
+
 def _unlabelled_rejection(
     specs: list[Field], target: str, context: dict, vocabulary: list[str], *, explicit_amount: bool,
 ) -> list[Field]:
@@ -438,6 +460,9 @@ def remove_rejected_clauses(
             prefix = _trim(prior_value[:prior.start("cue")]) if prior else ""
             if prefix and not _BARE_REJECTION.fullmatch(fold(prefix)):
                 retained.append(("", prefix))
+        if directed:
+            rejected.update(_excluded_recipients(matching, vetoed, context, vocabulary))
+            continue
         names = (_recipient_fields(matching, vetoed, requested, context, vocabulary)
                  if role == "destination" or all(field.role == "destination" for field in matching)
                  else [field.name for field in matching])

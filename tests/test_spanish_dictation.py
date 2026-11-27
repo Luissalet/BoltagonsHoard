@@ -209,16 +209,24 @@ def test_explicit_rejection_can_replace_a_typed_recipient(client):
 
 
 @pytest.fixture
-def session_tool(client, app_data):
+def agent_tool(client, app_data):
     token = (app_data / "mcp-token").read_text(encoding="utf-8-sig").strip()
 
     def call(name, **arguments):
         response = client.post(
             "/api/agent/call", headers={"Authorization": f"Bearer {token}"},
-            json={"name": "dictation_session_" + name, "arguments": arguments},
+            json={"name": name, "arguments": arguments},
         )
         response.raise_for_status()
         return response.json()
+
+    return call
+
+
+@pytest.fixture
+def session_tool(agent_tool):
+    def call(action, **arguments):
+        return agent_tool("dictation_session_" + action, **arguments)
 
     return call
 
@@ -294,6 +302,48 @@ def test_reviewed_english_controls_through_session_tools(session_tool, response_
     assert result["fields"] == {}
     assert result["changed"] == result["ambiguous"] == []
     assert result["warnings"] == ["unsupported_rules_language"]
+
+
+@pytest.mark.parametrize("utterance,excluded", [
+    ("No le transfieras a Marta.", "marta"),
+    ("No se lo mandes a Pablo.", "pablo"),
+    ("No la envíes a Marta.", "marta"),
+    ("No, no le hagas la transferencia a Marta.", "marta"),
+    ("No le envíes 25 euros a Marta.", "marta"),
+])
+@pytest.mark.parametrize("draft", ["different", "excluded", "typed"])
+def test_negative_directives_with_clitics(agent_tool, session_tool, response_schema, utterance, excluded, draft):
+    names = {"marta": "Marta", "pablo": "Pablo"}
+    options = {
+        "schema": phrases.SCHEMAS["bank_retractions"], "language": "es-ES",
+        "context": {"contacts": [*phrases.CONTACTS, {"id": "pablo", "name": "Pablo Soler"}]},
+    }
+    stateless = agent_tool("dictation_understand", text=utterance, **options)
+    response_schema.validate(stateless)
+    assert stateless["fields"] == {}
+    assert stateless["changed"] == stateless["ambiguous"] == []
+    assert stateless["warnings"] == ["confirmation_required"]
+
+    session = session_tool("open", **options)["session_id"]
+    prior = next(name for name in names if name != excluded) if draft == "different" else excluded
+    before = session_tool("turn", session_id=session, text=f"19 euros a {names[prior]}")["result"]
+    assert before["fields"][_CONTACT]["value"] == prior
+    assert before["fields"][_CONTACT]["confidence"] == 1.0
+    if draft == "typed":
+        before = session_tool("fix", session_id=session, fields={_CONTACT: prior})["result"]
+        assert before["fields"][_CONTACT]["quote"] is None
+
+    after = session_tool("turn", session_id=session, text=utterance)["result"]
+    assert session_tool("get", session_id=session)["result"] == after
+    response_schema.validate(after)
+    assert after["warnings"] == ["confirmation_required"]
+    if draft == "different":
+        assert after["fields"] == before["fields"]
+        assert after["changed"] == after["ambiguous"] == []
+    else:
+        assert after["fields"] == {_AMOUNT: before["fields"][_AMOUNT]}
+        assert after["changed"] == [_CONTACT]
+        assert after["ambiguous"] == [{"field": _CONTACT, "candidates": []}]
 
 
 def test_unspecified_cents_clear_a_previous_spoken_amount(client):
