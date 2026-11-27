@@ -48,7 +48,54 @@ The optional `schema` is a JSON Schema 2020-12 object. Cyrano validates individu
 
 Each field contains its normalized `value` and a literal `quote` from the raw input. Manual values have a null quote. `confidence` is 0–1 when the engine can supply an estimate. Ambiguous choices arrive as `{"field":"destination_contact_id","candidates":["maria1","maria2"]}`. `changed` lists fields whose values were added, cleared, or replaced. `is_final` defaults to true. Explicit provisional input returns false. The optional `warnings` array carries machine-readable diagnostics for the latest turn, for example `invalid_iban` or `ambiguous_amount`.
 
-`edits` reserve half-open Unicode code point offsets into `context.draft`. A replacement is `{"op":"replace","start":0,"end":3,"text":"..."}`. Spoken editing and rewriting are later capabilities. Stage timings are milliseconds. Text skips transcription and gives that stage a null time.
+Stage timings are milliseconds. Text skips transcription and gives that stage a null time.
+
+## Draft edit commands
+
+Free dictation (omit `schema`) can propose an edit to the text snapshot in `context.draft`. Choose the mode per utterance with `context.edit_mode`.
+
+| Mode | Behaviour |
+|---|---|
+| `auto` (default) | With a string draft, try the Spanish command grammar on the whole utterance. Ordinary dictation keeps its cleaned text. |
+| `dictation` | Treat the utterance as dictation, including phrases that sound like commands. |
+| `command` | Interpret the whole utterance as an edit. When the rules cannot interpret it, return an empty `text_clean` with a warning. |
+
+Last-sentence deletion is disabled by default in both `auto` and `command`. A recognized deletion or a replay of that deletion returns `edit_sentence_delete_disabled` (sentence deletion disabled), empty `text_clean` and no patches. Set `CYRANO_DELETE_SENTENCE=1` in the service environment to enable it. With the global option enabled, `CYRANO_AUTO_DELETE_SENTENCE=0` still reserves deletion and replay for `command`. Those utterances stay in dictation in `auto` while that option is `0`. The AUTO option defaults to `1`.
+
+For example, `{"version":"cyrano.dictation/v0","text":"Cambia martes por jueves","context":{"draft":"🧭 El martes.","edit_mode":"command"}}` returns `text_clean: ""` and `edits: [{"op":"replace","start":5,"end":11,"text":"jueves"}]`. `raw_transcript` carries the original utterance. The patch offsets are half-open Unicode code points into the exact supplied draft. Apply patches only on a final result and against that same snapshot, in descending offset order. In JavaScript, use `Array.from(draft)` to translate code point offsets to slices.
+
+Supported Spanish orders include:
+
+| Utterance | Effect |
+|---|---|
+| «Borra la última frase» | Delete the last sentence, including its separator and trailing whitespace. If the start of the last sentence is uncertain, return `edit_target_ambiguous` with no patch. |
+| «Cambia X por Y» | Replace the single literal occurrence of X with Y. Match X without case distinctions and keep accents and word boundaries. Preserve the supplied spelling of Y. |
+| «Pon en mayúsculas X» or «Pon X en mayúsculas» | Uppercase the unique literal X, «la última frase», or «todo el borrador». «Ponlo en mayúsculas» applies to the whole draft. |
+| «Deshaz» | Restore the draft before the last change applied by the caller. |
+| «Repite lo anterior» | Replay the previous deterministic edit on the current draft, or append the same literal text if the previous change was dictation appended at the end. |
+
+When deletion is enabled, it shares its sentence selector with uppercasing. A period, exclamation mark or question mark can separate sentences when followed by whitespace or the end of the draft. Punctuation inside balanced parentheses, brackets and quotes stays with its enclosing text. A closing quote can also end a sentence. Unclosed or mismatched delimiters make the selection uncertain. A standalone quote or aside containing several possible sentences stays intact. Periods inside numbers, versions, initials and abbreviations stay with those forms. The final period of an abbreviation may also end a sentence. If the following text does not clearly continue the sentence, as in `Firma J.R. Recibido el justificante.`, the order returns `edit_target_ambiguous` with no patch. An otherwise unclassified period before a lowercase letter or digit is also uncertain. The forms `...` and `…` follow the same rule. Glued punctuation and unpunctuated paragraph breaks, including newlines, U+2028 and U+2029, are uncertain. An unequivocal boundary after earlier ambiguous text still permits editing the final sentence.
+
+Deletion adds a check on the proposed suffix. It abstains if that suffix contains a possible reply after a title, as in `Consulté al Ing. Excelente.`, an internal U+0085 line break or an internal U+3002 ideographic full stop. The patch must preserve a nonempty, strictly shorter prefix of the original draft unless an independent check confirms a single clear sentence. When an isolated name after a title is the only evidence for deleting the whole draft, the check requires additional surname evidence. Other cases return `edit_target_ambiguous`.
+
+In auto mode, a literal edit needs a complete command and exactly one word-boundary match for its target in the draft. An absent or repeated literal stays in dictation, including when an apparent command is quoted. Quote the whole replacement to mark it as literal. An unquoted replacement must be a compact number, weekday, common color or personal pronoun, and the target must either be quoted or belong to the same group. Labels such as «la palabra», «la frase» and «el texto» can introduce a target. A label alone can also be part of ordinary dictation, as in «Cambia la palabra clave por turno». Text after a compact replacement keeps the whole utterance in dictation. A replacement entirely inside quotes can contain the same text literally.
+
+In command mode the caller requests interpretation explicitly and can supply arbitrary unquoted replacements within the literal grammar. Missing or repeated targets produce diagnostics. Clause punctuation outside quoted operands blocks a replacement even when there is no space after it. Decimal punctuation and numeric slashes between digits are part of an operand. Quote other slashes to include them as literal text.
+
+Use quotes such as `«»`, `“”` or `""` to delimit literal operands containing `por`, conjunctions, trailing punctuation or significant whitespace. A literal target must match exactly once at a boundary that preserves combining sequences and composed emoji. The rules read the utterance and draft in NFC before classification and matching. `raw_transcript` preserves the input, and edit offsets still address the exact original draft. Quoting preserves the operand text in NFC, including its case and punctuation. Questions, negations, reported speech and mixed commands fall through to dictation in auto mode when they fall outside the grammar. Existing style requests such as «Ponlo más formal» retain their style fallback.
+
+For undo and repeat, include `context.edit_history: {"before":"Antes.","after":"Antes. Después."}` with the last change the caller actually applied. `after` must match the current draft exactly. For replay of an edit, also supply `command` with the original utterance. The rules verify that the command produced `after` from `before` before applying it to the current draft. An omitted command permits appending the previous suffix when `after` starts with `before`. The caller owns its history stack, including in incremental sessions. Move to the preceding entry after applying an undo. After a replay, record the underlying edit command or the appended dictation so the next repeat can use it.
+
+Recognised deterministic orders have an empty `text_clean`. If a proposed change cannot be computed, `edits` stays empty and `warnings` gives the reason.
+
+| Diagnostic | Meaning |
+|---|---|
+| `edit_draft_missing`, `edit_mode_invalid`, `edit_unrecognized` | Supply a string draft, a supported mode or a supported command. |
+| `edit_target_missing`, `edit_target_ambiguous`, `edit_no_change` | The target is absent, appears more than once, has an uncertain sentence boundary, or already equals the replacement. |
+| `edit_history_missing`, `edit_history_invalid`, `edit_history_stale` | Supply a valid history entry for the exact current draft. |
+| `edit_sentence_delete_disabled` | Sentence deletion is disabled for the service. The draft stays intact. |
+
+Speech and text use the same rules. The existing HTTP endpoint, Python and JavaScript clients, and MCP tools `dictation_understand` and `dictation_audio` accept the same context. The caller can offer a control to switch between dictation and commands. A JSON field schema selects structured dictation and disables deterministic draft edits.
 
 ## Speech transcription
 

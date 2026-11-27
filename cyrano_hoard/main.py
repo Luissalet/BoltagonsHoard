@@ -52,7 +52,8 @@ def _rules(text: str, options: DictationOptions) -> RulesResult:
         return RulesResult(text=text.strip())
     return RulesResult.model_validate(rules.understand(
         text, language=options.language, vocabulary=options.vocabulary,
-        schema=options.field_schema, context=options.context,
+        schema=options.field_schema if "field_schema" in options.model_fields_set else None,
+        context=options.context,
     ))
 
 
@@ -280,7 +281,8 @@ def create_app(
         tools_fn=lambda: tool_catalog(tools), token_fn=lambda: token, app_name=name,
         call_fn=lambda tool, args: call_tool(tools, None, tool, args),
         instructions=(
-            "Use the versioned dictation result. Session changes return undo_token. The caller owns dialogue and actions. "
+            "Use the versioned dictation result. In free mode, use context.draft and context.edit_mode to propose edits. "
+            "Session changes return undo_token. The caller owns dialogue and actions. "
             "Use voice_status to follow voice jobs and voice_cancel to cancel queued or active speech."
         ),
     ))
