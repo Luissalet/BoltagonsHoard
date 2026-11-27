@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from cyrano_hoard.main import create_app
-from cyrano_hoard.resident_stt import ResidentUnavailable
+from cyrano_hoard.resident_stt import LiveSpeechPhases, ResidentUnavailable
 from cyrano_hoard.speech_stream import VERSION
 
 URL = "ws://127.0.0.1:18738/api/speech/stream"
@@ -79,11 +79,17 @@ def test_partials_two_utterances_and_session_final(service):
         first = ws.receive_json()
         assert (first["type"], first["scope"], first["text"]) == ("final", "utterance", partial["text"])
         assert len(service.resident.calls) == 1
+        assert first["stream_timing"]["reused_partial"] is True
+        assert first["stream_timing"]["boundary_to_dispatch_ms"] == 0
 
         ws.send_bytes(PCM[:3200])
         ws.send_json({"type": "end_input"})
         second = ws.receive_json()
         assert (second["type"], second["utterance"], second["text"]) == ("final", 2, "text 1600")
+        timing = second["stream_timing"]
+        assert timing["reused_partial"] is False and timing["partial_drain_ms"] is None
+        assert timing["boundary_to_final_ms"] >= timing["boundary_to_dispatch_ms"] >= timing["slot_wait_ms"] >= 0
+        assert timing["worker_wait_ms"] >= 0 and timing["audio_prepare_ms"] >= 0
         assert ws.receive_json() == {
             "type": "final", "scope": "session", "utterances": 2, "text": "text 16000 text 1600",
         }
@@ -228,14 +234,38 @@ def test_live_encoder_limits_only_right_padding(monkeypatch):
     model = LiveWhisperModel.__new__(LiveWhisperModel)
     model.feature_extractor = SimpleNamespace(sampling_rate=16_000, hop_length=160)
     mel = np.arange(128 * 3000, dtype=np.float32).reshape(128, 3000)
-    with model.live_window(127_999):
+    phases = LiveSpeechPhases()
+    with model.live_window(127_999, phases=phases):
         assert np.array_equal(model.encode(mel), mel[:, :1200])
+        assert phases.encoder_ms is not None and phases.encoder_ms >= 0
         with model.live_window(16_001):
             assert np.array_equal(model.encode(mel), mel[:, :800])
         assert model.encode(mel).shape[-1] == 1200
     with model.live_window(128_001):
         assert model.encode(mel) is mel
     assert model.encode(mel) is mel
+
+
+def test_live_decoder_checks_cancellation_before_generating(monkeypatch):
+    whisper = pytest.importorskip("faster_whisper")
+    from cyrano_hoard.live_whisper import LiveWhisperModel
+
+    calls = []
+    monkeypatch.setattr(whisper.WhisperModel, "generate_with_fallback", lambda *_: calls.append("decode") or "result")
+    model = LiveWhisperModel.__new__(LiveWhisperModel)
+    model.feature_extractor = SimpleNamespace(sampling_rate=16_000, hop_length=160)
+    phases = LiveSpeechPhases()
+
+    with model.live_window(16_000, phases=phases):
+        assert model.generate_with_fallback(None, None, None, None) == "result"
+    assert phases.decoder_ms is not None and phases.decoder_ms >= 0
+
+    def superseded():
+        raise ResidentUnavailable("resident_superseded")
+
+    with model.live_window(16_000, check=superseded), pytest.raises(ResidentUnavailable, match="resident_superseded"):
+        model.generate_with_fallback(None, None, None, None)
+    assert calls == ["decode"]
 
 
 def test_end_input_supersedes_partial_when_more_audio_arrived(service):
@@ -260,6 +290,43 @@ def test_end_input_supersedes_partial_when_more_audio_arrived(service):
         ws.send_json({"type": "end_input"})
         final = ws.receive_json()
         assert (final["type"], final["scope"], final["text"]) == ("final", "utterance", "text 19200")
+        assert final["stream_timing"]["partial_drain_ms"] >= 0
         assert ws.receive_json()["text"] == final["text"]
     assert len(service.resident.calls) == 1
+    assert not service.family_calls
+
+
+def test_final_interrupts_another_connections_partial(service):
+    from threading import Event
+
+    entered = Event()
+    canceled = Event()
+    recognize = service.resident.recognize
+
+    def interrupted(*args, stop=None, **kwargs):
+        if stop is not None:
+            entered.set()
+            assert stop.wait(3)
+            canceled.set()
+            raise ResidentUnavailable("resident_superseded")
+        assert canceled.is_set()
+        return recognize(*args, **kwargs)
+
+    service.resident.recognize = interrupted
+    with service.client.websocket_connect(URL) as first:
+        start(first)
+        first.send_bytes(PCM)
+        assert entered.wait(3)
+        with service.client.websocket_connect(URL) as second:
+            start(second)
+            second.send_bytes(PCM[:3200])
+            second.send_json({"type": "end_input"})
+            assert second.receive_json()["text"] == "text 1600"
+            assert second.receive_json()["scope"] == "session"
+
+        first.send_json({"type": "end_input"})
+        assert first.receive_json()["text"] == "text 16000"
+        assert first.receive_json()["scope"] == "session"
+
+    assert len(service.resident.calls) == 2
     assert not service.family_calls

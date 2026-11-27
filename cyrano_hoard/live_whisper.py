@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from time import monotonic
 
 from faster_whisper import WhisperModel
 
@@ -9,11 +10,13 @@ from faster_whisper import WhisperModel
 class LiveWhisperModel(WhisperModel):
     _live_frames: int | None = None
     _live_check = None
+    _live_phases = None
 
     @contextmanager
-    def live_window(self, samples: int, *, check=None):
-        previous = self._live_frames, self._live_check
+    def live_window(self, samples: int, *, check=None, phases=None):
+        previous = self._live_frames, self._live_check, self._live_phases
         self._live_check = check
+        self._live_phases = phases
         feature = self.feature_extractor
         if 0 < samples <= 8 * feature.sampling_rate:
             audio_frames = (samples + feature.hop_length - 1) // feature.hop_length
@@ -25,7 +28,7 @@ class LiveWhisperModel(WhisperModel):
         try:
             yield
         finally:
-            self._live_frames, self._live_check = previous
+            self._live_frames, self._live_check, self._live_phases = previous
 
     def encode(self, features):
         # Faster Whisper pads the input to its full 30-second window. The native
@@ -35,7 +38,23 @@ class LiveWhisperModel(WhisperModel):
             features = features[..., :self._live_frames]
         if self._live_check is not None:
             self._live_check()
+        phases = self._live_phases
+        started = monotonic() if phases is not None else None
         output = super().encode(features)
+        if phases is not None:
+            phases.encoder_ms = (phases.encoder_ms or 0.0) + (monotonic() - started) * 1000
         if self._live_check is not None:
             self._live_check()
         return output
+
+    def generate_with_fallback(self, encoder_output, prompt, tokenizer, options):
+        if self._live_check is not None:
+            self._live_check()
+        phases = self._live_phases
+        started = monotonic() if phases is not None else None
+        result = super().generate_with_fallback(encoder_output, prompt, tokenizer, options)
+        if phases is not None:
+            phases.decoder_ms = (phases.decoder_ms or 0.0) + (monotonic() - started) * 1000
+        if self._live_check is not None:
+            self._live_check()
+        return result

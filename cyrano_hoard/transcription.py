@@ -163,7 +163,7 @@ class SpeechTranscription:
 
     def _recognize(
         self, source, suffix, options, *, start, initial_prompt="", vad=True,
-        fallback=True, timeout_s=TIMEOUT_S, streaming=False, stop=None,
+        fallback=True, timeout_s=TIMEOUT_S, streaming=False, stop=None, live_phases=None,
     ):
         language = options.language.partition("-")[0].partition("_")[0].lower()
         words = self.pronunciations(options.person_id) if options.person_id and self.pronunciations else {}
@@ -182,7 +182,7 @@ class SpeechTranscription:
                     content = source
             except OSError as exc:
                 raise _invalid_audio("The audio file cannot be read.") from exc
-            attempt = ResidentAttempt()
+            attempt = ResidentAttempt(live_phases=live_phases)
             resident_start = perf_counter()
             trace.input_ms = (resident_start - start) * 1000
             try:

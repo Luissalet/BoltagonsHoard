@@ -30,11 +30,19 @@ class ResidentUnavailable(Exception):
 
 
 @dataclass
+class LiveSpeechPhases:
+    prepare_ms: float | None = None
+    encoder_ms: float | None = None
+    decoder_ms: float | None = None
+
+
+@dataclass
 class ResidentAttempt:
     queued_at: float | None = None
     started_at: float | None = None
     model: str | None = None
     fallback_reason: str | None = None
+    live_phases: LiveSpeechPhases | None = None
 
     @property
     def queue_ms(self) -> float | None:
@@ -54,7 +62,7 @@ def load_model(model: str, models_dir: Path, gpu: int):
 
     return LiveWhisperModel(
         model, device="cuda", device_index=gpu, compute_type="float16",
-        download_root=str(models_dir), local_files_only=True, num_workers=1,
+        download_root=str(models_dir), local_files_only=True, cpu_threads=1, num_workers=1,
     )
 
 
@@ -194,13 +202,18 @@ class ResidentSpeech:
         self._active_name = name
         self._state = "warming"
 
-    def _decode(self, audio, language, prompt, hotwords, vad, deadline, *, beam_size=5, streaming=False, stop=None):
+    def _decode(
+        self, audio, language, prompt, hotwords, vad, deadline, *,
+        beam_size=5, streaming=False, stop=None, live_phases=None,
+    ):
         def check():
             if stop is not None and stop.is_set():
                 raise ResidentUnavailable("resident_superseded")
             _check_deadline(deadline)
 
         check()
+        prepared_at = monotonic() if live_phases is not None else None
+        encoder_before = (live_phases.encoder_ms or 0.0) if live_phases is not None else 0.0
         prompt = (prompt or "").strip()
         hotwords = (hotwords or "").strip()
         # Hotwords also reach later windows, so use them when the first-window hints match.
@@ -219,7 +232,7 @@ class ResidentSpeech:
                     with wave.open(source, "rb") as wav:
                         pcm = wav.readframes(wav.getnframes())
                     source = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
-                    window = live_window(len(source), check=check)
+                    window = live_window(len(source), check=check, phases=live_phases)
             with window:
                 segments, info = self._model.transcribe(
                     source, language=None if language == "auto" else language, beam_size=beam_size,
@@ -227,6 +240,11 @@ class ResidentSpeech:
                     word_timestamps=False, condition_on_previous_text=False,
                     initial_prompt=initial_prompt, hotwords=hotwords or None, **options,
                 )
+                if live_phases is not None:
+                    # Automatic language detection may have already run an encoder pass.
+                    encoder_ms = (live_phases.encoder_ms or 0.0) - encoder_before
+                    prepare_ms = max(0.0, (monotonic() - prepared_at) * 1000 - encoder_ms)
+                    live_phases.prepare_ms = (live_phases.prepare_ms or 0.0) + prepare_ms
                 parts = []
                 try:
                     for segment in segments:
@@ -267,6 +285,7 @@ class ResidentSpeech:
                     self._load(name)
                 result = self._decode(
                     audio, language, prompt, hotwords, vad, deadline, beam_size=beam_size, streaming=streaming, stop=stop,
+                    live_phases=attempt.live_phases if attempt is not None else None,
                 )
             except ResidentUnavailable as exc:
                 if str(exc) in ("resident_timeout", "resident_invalid_audio", "resident_superseded"):

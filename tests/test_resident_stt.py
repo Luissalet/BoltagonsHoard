@@ -320,7 +320,7 @@ def test_loader_registers_cuda_packages_before_creating_float16_model(tmp_path, 
     assert resident_stt.load_model("small", tmp_path, 1) == "model"
     assert events == [("dll", "synthetic-cuda-bin"), ("small", {
         "device": "cuda", "device_index": 1, "compute_type": "float16",
-        "download_root": str(tmp_path), "local_files_only": True, "num_workers": 1,
+        "download_root": str(tmp_path), "local_files_only": True, "cpu_threads": 1, "num_workers": 1,
     })]
     assert resident_stt._DLL_HANDLES["synthetic-cuda-bin"] is handle
 
