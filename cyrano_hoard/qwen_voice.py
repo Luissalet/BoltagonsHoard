@@ -6,6 +6,7 @@ import gc
 import hashlib
 import json
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from .voice_engine import (VoiceHubUnavailable, VoiceInvalidAudio, VoiceSettings
 
 WARM_TEXT = "Vale, lo apunto."
 CHUNK_SIZE = 4
+GPU_UUID_MASK = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE | re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -54,10 +56,15 @@ def cuda_ordinal(gpu: int, visible: str | None) -> int:
         raise ValueError("Qwen3-TTS requires GPU 1 or 2")
     if visible is None:
         return gpu
+    if GPU_UUID_MASK.fullmatch(visible):
+        expected = os.getenv("CYRANO_TTS_EXPECTED_GPU_UUID", "")
+        if visible[4:].lower() != expected.lower().removeprefix("gpu-"):
+            raise RuntimeError("Qwen3-TTS CUDA_VISIBLE_DEVICES UUID requires a matching expected GPU UUID")
+        return 0
     devices = visible.split(",")
     if (not all(device.isascii() and device.isdecimal() for device in devices)
             or len(devices) != len(set(devices))):
-        raise RuntimeError("Qwen3-TTS requires a numeric CUDA_VISIBLE_DEVICES mapping")
+        raise RuntimeError("Qwen3-TTS requires a numeric CUDA_VISIBLE_DEVICES mapping or a single full GPU UUID")
     if str(gpu) not in devices:
         raise RuntimeError(f"Qwen3-TTS GPU {gpu} is outside CUDA_VISIBLE_DEVICES")
     return devices.index(str(gpu))

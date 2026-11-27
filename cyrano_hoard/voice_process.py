@@ -70,9 +70,15 @@ class ProcessVoiceEngine:
             raise VoiceStopped()
         if not self.hub_client.available:
             raise VoiceHubUnavailable("No Hub client configured for voice synthesis")
-        from .qwen_voice import cuda_ordinal
+        from .qwen_voice import GPU_UUID_MASK, cuda_ordinal
 
-        cuda_ordinal(self.gpu, os.getenv("CUDA_VISIBLE_DEVICES"))
+        visible = os.getenv("CUDA_VISIBLE_DEVICES")
+        cuda_ordinal(self.gpu, visible)
+        mask = str(self.gpu)
+        if visible and GPU_UUID_MASK.fullmatch(visible):
+            if self.engine_id != "qwen3-tts":
+                raise RuntimeError("A voice GPU UUID mask requires Qwen3-TTS")
+            mask = visible
         self._held = reserve_voice_gpu(self.config.vram_mb, gpu=self.gpu, hub_client=self.hub_client)
         try:
             if stop.is_set():
@@ -81,7 +87,7 @@ class ProcessVoiceEngine:
                 raise VoiceWorkerUnavailable("missing_gpu_admission")
             admission = {"lease_id": self._held.lease_id, "gpu": self.gpu, "vram_mb": self.config.vram_mb}
             self._job = VoiceJobObject()
-            env = os.environ | {"CUDA_VISIBLE_DEVICES": str(self.gpu), "HOARD_HUB_AUTOSTART": "0",
+            env = os.environ | {"CUDA_VISIBLE_DEVICES": mask, "HOARD_HUB_AUTOSTART": "0",
                                 "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
             command = [str(self.python), "-I", "-B", "-u", str(self.worker), self._job.name, str(os.getpid())]
             flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name == "nt" else 0

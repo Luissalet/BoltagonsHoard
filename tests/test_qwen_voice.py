@@ -73,6 +73,16 @@ def test_configured_gpu_is_mapped_to_cuda_ordinal(gpu, mask, ordinal):
     assert cuda_ordinal(gpu, mask) == ordinal
 
 
+@pytest.mark.parametrize("expected", [None, "aabbccdd-1122-3344-5566-778899aabbcc"])
+def test_uuid_mask_requires_matching_expected_gpu(expected, monkeypatch):
+    if expected is None:
+        monkeypatch.delenv("CYRANO_TTS_EXPECTED_GPU_UUID", raising=False)
+    else:
+        monkeypatch.setenv("CYRANO_TTS_EXPECTED_GPU_UUID", expected)
+    with pytest.raises(RuntimeError, match="matching expected GPU UUID"):
+        cuda_ordinal(2, "GPU-00112233-4455-6677-8899-aabbccddeeff")
+
+
 @pytest.mark.parametrize("mask", ["0", "1", "2,2", "", "GPU-uuid"])
 def test_mask_mismatch_fails_before_reservation_or_torch(profile, mask, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)

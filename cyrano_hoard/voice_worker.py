@@ -81,8 +81,15 @@ def engine_from_request(request: dict):
         raise ValueError("Unknown child voice engine")
     admission = request["admission"]
     if (admission["gpu"] != gpu or admission["vram_mb"] != settings.vram_mb
-            or not admission["lease_id"] or os.environ.get("CUDA_VISIBLE_DEVICES") != str(gpu)):
+            or not admission["lease_id"]):
         raise RuntimeError("The voice owner did not pass matching GPU admission")
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible != str(gpu):
+        from cyrano_hoard.qwen_voice import GPU_UUID_MASK, cuda_ordinal
+
+        if request["engine"] != "qwen3-tts" or not visible or not GPU_UUID_MASK.fullmatch(visible):
+            raise RuntimeError("The voice owner did not pass matching GPU admission")
+        cuda_ordinal(gpu, visible)
     return engine
 
 

@@ -129,7 +129,8 @@ if os.environ.get("CYRANO_TEST_VOICE_DOUBLE") == "1":
         prompts[wav, transcript, args["xvec_only"], args["append_silence"]] = object()
         inferences.append({"text": args["text"], "wav": wav, "transcript": transcript})
         yield [0.1] * 3840, 24000, {}
-    cuda = SimpleNamespace(device_count=lambda: 1, set_device=lambda _: None, is_initialized=lambda: False)
+    cuda = SimpleNamespace(device_count=lambda: 1, set_device=lambda _: None, is_initialized=lambda: False,
+                           get_device_properties=lambda _: SimpleNamespace(uuid="00112233-4455-6677-8899-aabbccddeeff"))
     sys.modules["torch"] = SimpleNamespace(cuda=cuda, bfloat16=object(), manual_seed=seeds.append)
     runtime = SimpleNamespace(from_pretrained=lambda *a, **k: SimpleNamespace(
         generate_voice_clone_streaming=generate, _voice_prompt_cache=prompts,
@@ -142,7 +143,7 @@ original_memory = voice_worker.resident_memory
 
 def record_modules(engine):
     report = Path(os.environ["CYRANO_TEST_VOICE_MODULES"])
-    report.write_text(json.dumps({"pid": os.getpid(),
+    report.write_text(json.dumps({"pid": os.getpid(), "cuda_mask": os.environ["CUDA_VISIBLE_DEVICES"],
                                   "inferences": inferences, "prompt_refs": [key[0] for key in prompts],
                                   "seeds": seeds,
                                   "modules": sorted(name for name, module in sys.modules.copy().items()
@@ -254,7 +255,8 @@ def voice_factory(tmp_path, monkeypatch):
                            hub_client=SimpleNamespace(available=True, url="http://127.0.0.1:9", reserve=reserve))
 
 
-def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_factory, tmp_path, monkeypatch):
+@pytest.mark.parametrize("mask", ["2", "GPU-00112233-4455-6677-8899-aabbccddeeff"])
+def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_factory, tmp_path, monkeypatch, mask):
     from test_voice_profiles import LINE, clip, create, delete, headers_for
 
     model = tmp_path / "model"
@@ -276,7 +278,11 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
         "CYRANO_TTS_QWEN_GPU": "2", "CYRANO_TTS_QWEN_VRAM_MB": "1", "CYRANO_STT_ENABLED": "0",
     }.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.delenv("CYRANO_TTS_EXPECTED_GPU_UUID", raising=False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    if mask.startswith("GPU-"):
+        monkeypatch.setenv("CYRANO_TTS_EXPECTED_GPU_UUID", mask[4:])
+    else:
+        monkeypatch.delenv("CYRANO_TTS_EXPECTED_GPU_UUID", raising=False)
 
     class ReportingChild(ProcessVoiceEngine):
         def __init__(self, *args, **kwargs):
@@ -300,6 +306,7 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
         reply = client.post("/api/voice/speak", json={"text": "Process check.", "lang": "en", "wait": True})
         assert reply.status_code == 200 and reply.json()["state"] == "succeeded", reply.text
         default_child = json.loads(report.read_text(encoding="utf-8"))
+        assert default_child["cuda_mask"] == mask
         profile = create(client, clips=[clip()])
         grant = profile["grants"][0]
         profile_dir = tmp_path / "app" / "voice-profiles" / grant["profile_id"]
