@@ -1,9 +1,11 @@
 import asyncio
+import base64
 import ctypes
 import json
 import os
 import sys
 import wave
+from concurrent.futures import Future, ThreadPoolExecutor
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +20,7 @@ from cyrano_hoard.contract import VERSION as DICTATION_VERSION
 from cyrano_hoard.main import create_app
 from cyrano_hoard.hoard_link.proc import pid_alive
 from cyrano_hoard.voice import ResidentVoice
+from cyrano_hoard.voice_api import job_links
 from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceSettings
 from cyrano_hoard.voice_process import ProcessVoiceEngine
 
@@ -115,7 +118,7 @@ class Engine:
             yield bytes(1600)
             return
         if text == "Next utterance.":
-            yield bytes(1280)
+            yield b"\\xb8\\x0b" * 640
             return
         if text == "Slow sample.":
             time.sleep(0.30)
@@ -469,22 +472,32 @@ def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factor
     ("Near limit.", 1.0, 44000, False),
 ])
 def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
-    voice_factory, tmp_path, text, speed, retry_frames, retry_cached,
+    voice_factory, tmp_path, monkeypatch, text, speed, retry_frames, retry_cached,
 ):
     resident = voice_factory.build(engine_id="qwen3-tts", timeout=10)
+    submission = Future()
+    submit = resident.submit
+
+    def record_submission(*args, **kwargs):
+        created = submit(*args, **kwargs)
+        if not submission.done():
+            submission.set_result(created)
+        return created
+
+    monkeypatch.setattr(resident, "submit", record_submission)
     data = tmp_path / "app"
     app = create_app(64891, data_dir=data, resident_voice=resident)
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN) as client, ThreadPoolExecutor(max_workers=1) as executor:
         auth = {"Authorization": "Bearer " + (data / "mcp-token").read_text().strip()}
 
-        def speak(text, wait=False):
+        def speak(text, wait=True):
             return client.post("/api/agent/call", headers=auth, json={"name": "voice_speak", "arguments": {
                 "text": text, "wait": wait, "speed": speed,
             }}).raise_for_status().json()
 
         if speed == 1:
             voice_factory.resume.with_suffix(".hold").touch()
-        job = speak(text + " [[pause:300ms]] Next utterance.")
+        pending = executor.submit(speak, text + " [[pause:300ms]] Next utterance.")
         rows = []
 
         def on_event(row):
@@ -494,6 +507,7 @@ def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
             rows.append(row)
 
         try:
+            job = job_links(resident.view(submission.result(timeout=5)))
             read_live_voice_events(app, job, on_event)
             end = rows[-1]
             assert end["state"] == "succeeded" and not end["cached"]
@@ -503,7 +517,7 @@ def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
         finally:
             voice_factory.resume.touch()
             voice_factory.resume.with_suffix(".retry-release").touch()
-        final = resident.view(resident.get(job["job_id"]), wait_s=5)
+        final = pending.result(timeout=6)
         assert final["state"] == "succeeded"
         wav_frames = retry_frames + 2400 + round(640 / speed)
         truncated = text == "Excess output."
@@ -528,6 +542,62 @@ def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
         assert resident.health()["child"]["pid"] == pid
         assert len(voice_factory.grants) == 1
     assert len(voice_factory.releases) == 1
+
+
+def test_live_cut_keeps_the_prefix_and_next_job_does_not_wait_for_retry(voice_factory, tmp_path):
+    voice = voice_factory.build(engine_id="qwen3-tts", timeout=10, prewarm=True)
+    app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
+    with TestClient(app, base_url=ORIGIN) as client:
+        eventually(lambda: voice.health()["state"] == "ready")
+        pid = voice.health()["child"]["pid"]
+
+        def speak(text):
+            return client.post("/api/voice/speak", json={"text": text, "wait": False, "lang": "en"}).raise_for_status().json()
+
+        clipped = speak("Excess output. [[pause:300ms]] Near limit.")
+        pcm = []
+        events = []
+        next_job, submitted = None, None
+
+        def on_cut(row):
+            nonlocal next_job, submitted
+            if row["type"] == "audio":
+                pcm.append(base64.b64decode(row["data_base64"]))
+            elif row["type"] == "end":
+                assert row["state"] == "succeeded"
+                assert row["truncated"] is True and row["reason"] == "duration_guard"
+                submitted = monotonic()
+                next_job = speak("Next utterance.")
+
+        def on_next(row):
+            events.append(row["type"])
+            if row["type"] == "audio":
+                assert monotonic() - submitted <= 1.2
+                assert base64.b64decode(row["data_base64"]) == b"\xb8\x0b" * 640
+            elif row["type"] == "end":
+                assert row["state"] == "succeeded" and not row["cached"]
+
+        try:
+            read_live_voice_events(app, clipped, on_cut)
+            assert next_job is not None
+            read_live_voice_events(app, next_job, on_next)
+            assert events == ["start", "audio", "end"]
+        finally:
+            voice_factory.resume.with_suffix(".retry-release").touch()
+
+        final = voice.view(voice.get(clipped["job_id"]), wait_s=2)
+        assert final["truncated"] is True and not final["cached"]
+        assert final["duration_guard"] == {
+            "code": "voice_duration_limited", "retries": 0, "stream_truncated": True,
+            "wav_truncated": True, "wav_duration_s": 6.0,
+        }
+        assert client.get(clipped["audio_url"]).raise_for_status().content.startswith(b"RIFF")
+        with wave.open(final["path"]) as audio:
+            assert audio.getnframes() == 48000
+            assert audio.readframes(48000) == b"".join(pcm) == b"\xe8\x03" * 48000
+        assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == ["7"]
+        assert len(list((tmp_path / "cache").glob("*.wav"))) == 1
+        assert voice.health()["child"]["pid"] == pid
 
 
 def test_buffered_vox_decode_honours_limit_before_producing_pcm():
