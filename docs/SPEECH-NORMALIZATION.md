@@ -63,3 +63,23 @@ The shipped JSON contains the `es` and `en` maps. Set `CYRANO_SPEECH_PRONUNCIATI
 El trabajador residente aplica `prepare_for_synthesis(text, language=...)` a todas las locuciones, incluidos el calentamiento y las precargas. Es obligatorio y se hace antes de dividir el texto o buscar el audio en caché. Las cifras decimales que quedan en formatos desconocidos se leen dígito a dígito. Una tecla emoji como `1️⃣` se conserva completa. Cada motor incluye el texto preparado y `SYNTHESIS_PROFILE` en su clave de caché.
 
 The resident worker applies `prepare_for_synthesis(text, language=...)` to every utterance, including warm-up and preload phrases. Speech preparation is mandatory and takes place before splitting or looking up audio. Remaining decimal digits are spelled out and emoji clusters are preserved. The prepared text and `SYNTHESIS_PROFILE` are part of each engine's cache key.
+
+## Diccionarios por persona / Personal dictionaries
+
+En **Probar → Pronunciación por persona**, escribe un identificador con minúsculas ASCII, números, guiones o guiones bajos y carga su diccionario. Añade un nombre o una sigla por línea con el formato `texto = pronunciación`. Guarda los cambios o deshaz el último guardado. El dictado y el generador de muestras de esta página usan el diccionario activo. Las sesiones activas conservan el identificador con el que se abrieron.
+
+In **Try it → Pronunciation by person**, load a dictionary using an identifier made of lowercase ASCII letters, digits, hyphens or underscores. Enter one name or acronym per line as `written = spoken`. Save the entries or undo the last save. Dictation and sample generation use the active dictionary. An existing dictation session retains the identifier selected when it opened.
+
+| Agent tool | HTTP POST | Fields |
+| --- | --- | --- |
+| `pronunciation_read` | `/api/speech/pronunciations/read` | `person_id` |
+| `pronunciation_replace` | `/api/speech/pronunciations/replace` | `person_id`, `expected_revision` from the read response (initially `null`), `entries: [{"written":"ONU","spoken":"ónu"}]` |
+| `pronunciation_undo` | `/api/speech/pronunciations/undo` | `person_id` and `undo_token` from the save response |
+
+The dictionary accepts up to 64 entries for each person. A save replaces the entries and returns an undo action. An empty list clears the dictionary. A stale revision returns `pronunciation_changed` (HTTP 409). The terms persist in the local data directory and work independently of voice profiles.
+
+Use `person_id` on `voice_speak`, `voice_tts`, `voice_profile_test` and `speech_normalize`. Matching is case-insensitive at word boundaries and prefers the longest entry. URL and email spans are preserved. `[[ONU|o ene u]]` overrides one occurrence. Local voice renders `[[pause:350ms]]` as 350 ms of PCM silence on both the stream and the WAV. Durations range from 1 to 5,000 ms with up to 120 seconds in an utterance. The normalizer preserves pause marks. Delegated voices accept pronunciation overrides and return `voice_pause_unsupported` if the text calls for timed pauses.
+
+Use the same `person_id` for `speech_transcribe`, `transcribe_file` or audio dictation. The written term enters the recognizer's vocabulary. For example, `cena = cena` gives the recognizer the word `cena` as a hint. The recognizer can still hear `Sena`.
+
+Usa `[[ONU|o ene u]]` para cambiar la pronunciación solo en esa aparición y `[[pause:350ms]]` para insertar 350 ms de silencio con voz local. La pausa conserva la duración al cambiar la velocidad. Escribir `cena = cena` añade `cena` como pista para la transcripción.

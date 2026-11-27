@@ -7,7 +7,7 @@ Cyrano provides local voice input and dictation services for the Hoard family. I
 ## What it does
 
 - Processes typed text and audio with the same versioned result. Its dictation rules cover Spanish (Spain).
-- [Prepares written text for speech](docs/SPEECH-NORMALIZATION.md) in Spanish (Spain) and English. Deterministic rules expand amounts, dates, times, phone numbers, units and other recognized forms.
+- [Prepares written text for speech](docs/SPEECH-NORMALIZATION.md) in Spanish (Spain) and English. Deterministic rules expand amounts, dates, times, phone numbers, units and other recognized forms. A per-person dictionary guides pronunciation and transcription. Voice text can include one-off pronunciations and timed pauses.
 - Shares speech recognition between transcription and dictation. `large-v3-turbo` warms up on GPU 1 at startup, with `small` and family transcription as fallbacks. The calling app supplies vocabulary.
 - Queues text to speech with cached phrases and buffered audio streaming. Qwen3-TTS 0.6B is the default and warms up on startup. Qwen or VoxCPM2 runs in an owned process with a configurable Python interpreter. Probar can release the voice process while dictation and transcription continue. Text is prepared in Spanish (Spain) or English before splitting and caching. The test engine generates tones or silence. Qwen also supports local [voice profiles](docs/VOICE-PROFILES.md) made from consented synthetic clips. Probar guides the reading and checks levels, background noise and the transcript.
 - Accumulates fields across utterances. Sessions support typed corrections, cancellation and undo.
