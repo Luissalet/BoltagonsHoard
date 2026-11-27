@@ -1,4 +1,5 @@
 import base64
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -92,9 +93,126 @@ def test_one_resident_model_drives_http_dictation_and_agent_audio(tmp_path, monk
     assert [options["gpu"] for options in reservations] == [1]
     assert [thread for thread, _ in decodes] == [loads[0][-1]] * 3
     expected = "Haz una transferencia, Concepto cena, Lucía, Cuenta diaria"
-    assert [args["initial_prompt"] for _, args in decodes] == [expected] * 3
+    assert [args["initial_prompt"] for _, args in decodes] == [None] * 3
     assert [args["hotwords"] for _, args in decodes] == [expected] * 3
     assert [args["vad_filter"] for _, args in decodes] == [True, True, False]
+
+
+@pytest.mark.parametrize(("utterance", "text"), [
+    ("dos mil veinte", "2020"),
+    ("mil novecientos noventa y ocho", "1998"),
+    ("dos mil veinticuatro", "2024"),
+    ("dos mil cuarenta y uno", "2041"),
+    ("trescientos cincuenta", "350"),
+    ("veinticinco", "25"),
+    ("dos mil veinte y cerramos el lunes", "2020 y cerramos el lunes"),
+])
+def test_resident_uses_short_pause_vad_before_decoding_numbers(tmp_path, monkeypatch, utterance, text):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    lease = LeaseDouble()
+    received = []
+
+    def decode(_audio, **options):
+        received.append(options)
+        return (SimpleNamespace(text=text),), SimpleNamespace(language="es", duration=2.8)
+
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_args: SimpleNamespace(transcribe=decode),
+        hub_client=hub_double(lambda **_options: lease),
+    )
+    with TestClient(main.create_app(59452, data_dir=tmp_path, resident_stt=resident), base_url=ORIGIN) as client:
+        response = client.post("/api/speech/transcribe", json={
+            "audio": AUDIO, "language": "es-ES", "fallback": False,
+        })
+        assert response.status_code == 200, (utterance, response.text)
+        assert response.json()["text"] == text
+        assert response.json()["duration_s"] == 2.8
+        assert received[0]["language"] == "es"
+        assert received[0]["vad_parameters"] == {"min_silence_duration_ms": 500}
+        response = client.post("/api/speech/transcribe", json={
+            "audio": AUDIO, "language": "es-ES", "fallback": False, "vad": False,
+        })
+        assert response.json()["text"] == text
+        assert received[1]["vad_filter"] is False
+        assert received[1]["vad_parameters"] is None
+
+
+def test_distinct_prompt_and_hotwords_both_reach_the_decoder(tmp_path):
+    captured = []
+
+    def transcribe(_audio, **kwargs):
+        captured.append(kwargs)
+        return (), SimpleNamespace(language="es", duration=0.0)
+
+    worker = resident_stt.ResidentSpeech("small", tmp_path)
+    worker._model = SimpleNamespace(transcribe=transcribe)
+    try:
+        worker._decode(b"", "es", "Contexto de la visita", "Álvaro, reunión", True, None)
+    finally:
+        worker.close()
+
+    assert captured[0]["initial_prompt"] == "Contexto de la visita"
+    assert captured[0]["hotwords"] == "Álvaro, reunión"
+
+
+def test_real_decoder_keeps_one_spoken_year_with_duplicated_hints(tmp_path, monkeypatch):
+    fixture = os.getenv("CYRANO_STT_REGRESSION_WAV")
+    weights = os.getenv("CYRANO_STT_REGRESSION_MODEL_DIR")
+    if fixture is None or weights is None:
+        pytest.skip("Requires the isolated synthetic utterance and local CPU model")
+
+    from ctranslate2 import set_random_seed
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(weights, device="cpu", compute_type="int8", cpu_threads=2,
+                         num_workers=1, local_files_only=True)
+    content = Path(fixture).read_bytes()
+    hints = "veinte, treinta, dos mil, veinticuatro"
+    observed = []
+
+    def transcribe(audio, **options):
+        assert audio.getvalue() == content
+        set_random_seed(4160)
+        segments, info = model.transcribe(audio, **options)
+        observed.append((options["initial_prompt"], options["hotwords"], info.duration_after_vad))
+        return segments, info
+
+    # The lease is a double and the loader above only constructs a CPU decoder.
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("CYRANO_STT_PREWARM", "0")
+    monkeypatch.setenv("CYRANO_TTS_ENGINE", "off")
+    # The CPU replay verifies recognition independently of the resident GPU latency budget.
+    monkeypatch.setattr(transcription, "RESIDENT_WAIT_S", 45.0)
+    lease = LeaseDouble()
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_args: SimpleNamespace(transcribe=transcribe),
+        hub_client=hub_double(lambda **_options: lease),
+    )
+    app = main.create_app(59452, data_dir=tmp_path, resident_stt=resident)
+    request = {
+        "audio": {"mime_type": "audio/wav", "data_base64": base64.b64encode(content).decode("ascii")},
+        "language": "es-ES",
+        "initial_prompt": hints,
+        "fallback": False,
+        "timeout_s": 45,
+    }
+    with TestClient(app, base_url=ORIGIN) as client:
+        token = (tmp_path / "mcp-token").read_text().strip()
+        for vad in (False, True):
+            response = client.post("/api/agent/call", headers={"Authorization": f"Bearer {token}"}, json={
+                "name": "speech_transcribe", "arguments": {**request, "vad": vad},
+            })
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["trace"]["route"] == "resident" and result["model"] == "small"
+            assert result["language"] == "es" and result["duration_s"] == pytest.approx(2.755)
+            assert result["text"].casefold().strip(" .") in {"2020", "dos mil veinte"}
+
+    assert [(prompt, hotwords) for prompt, hotwords, _ in observed] == [(None, hints), (None, hints)]
+    untrimmed, trimmed = (duration for _, _, duration in observed)
+    assert untrimmed == pytest.approx(2.755)
+    assert 0 < trimmed < untrimmed
+    assert lease.state == "released"
 
 
 def test_load_failure_releases_gpu_and_uses_family_with_same_hints(tmp_path, monkeypatch):

@@ -10,7 +10,7 @@ Boltagon es un servicio local de voz para aplicaciones. Transcribe audio, interp
 
 ## Qué hace
 
-- **Transcripción.** Reconoce voz a partir de una subida o de un archivo de audio local. La aplicación puede indicar el idioma y aportar vocabulario. El reconocedor residente usa modelos locales y puede recurrir a la transcripción de la familia a través del Hub. La respuesta indica qué vía ha procesado el audio.
+- **Transcripción.** Reconoce voz a partir de una subida o de un archivo de audio local. La aplicación puede indicar el idioma y aportar vocabulario. El reconocedor residente usa modelos locales y puede recurrir a la transcripción de la familia a través del Hub. La respuesta indica qué vía ha procesado el audio. El reconocedor aplica una sola vez las pistas de vocabulario que coinciden con el contexto inicial.
 - **Dictado.** Limpia el texto dictado e interpreta correcciones y órdenes de edición en castellano de España. Si la aplicación aporta un esquema, Boltagon devuelve los valores validados con citas del enunciado original e indica qué campos faltan o son ambiguos. Una herramienta aparte propone cuándo dar por terminado un turno a partir de una transcripción parcial.
 - **Sesiones de dictado.** Acumulan campos a lo largo de varios turnos y admiten resultados provisionales, correcciones escritas, cancelación y deshacer el último cambio.
 - **Síntesis de voz.** Encola locuciones, transmite audio PCM a medida que se genera y devuelve el WAV completo. Reutiliza frases de la caché y permite pausar o liberar el proceso de voz mientras sigue disponible el dictado. Se puede elegir el motor de síntesis en la configuración.

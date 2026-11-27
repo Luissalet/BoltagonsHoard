@@ -186,11 +186,17 @@ class ResidentSpeech:
 
     def _decode(self, audio, language, prompt, hotwords, vad, deadline):
         _check_deadline(deadline)
+        prompt = (prompt or "").strip()
+        hotwords = (hotwords or "").strip()
+        # Identical context would be encoded twice in the first window. Hotwords also reach later windows.
+        initial_prompt = prompt if prompt and prompt != hotwords else None
         try:
             segments, info = self._model.transcribe(
                 io.BytesIO(audio), language=None if language == "auto" else language, beam_size=5,
-                vad_filter=vad, word_timestamps=False, condition_on_previous_text=False,
-                initial_prompt=prompt or None, hotwords=hotwords or None,
+                # Use the same minimum silence as the family recognizer for short utterances.
+                vad_filter=vad, vad_parameters={"min_silence_duration_ms": 500} if vad else None,
+                word_timestamps=False, condition_on_previous_text=False,
+                initial_prompt=initial_prompt, hotwords=hotwords or None,
             )
             parts = []
             try:
