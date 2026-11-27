@@ -10,10 +10,10 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from .contract import Audio, SpeechOptions, SpeechResult
+from .contract import Audio, SpeechOptions, SpeechResult, SpeechTrace
 from .hoard_link.agentkit import AppError
 from .hoard_link.paths import unsafe_file
-from .resident_stt import ResidentSpeech, ResidentUnavailable
+from .resident_stt import ResidentAttempt, ResidentSpeech, ResidentUnavailable
 
 MAX_AUDIO_BYTES = 12 * 1024 * 1024
 TIMEOUT_S = 45.0
@@ -83,7 +83,8 @@ def _hints(options: SpeechOptions, initial_prompt: str) -> tuple[str, str]:
 
 def require_text(result: SpeechResult) -> str:
     if not result.text.strip():
-        raise AppError("no_speech", "No speech detected. Try again or type your dictation.", status=422)
+        raise AppError("no_speech", "No speech detected. Try again or type your dictation.", status=422,
+                       details={"trace": result.trace.model_dump()})
     if len(result.text) > 20_000:
         raise AppError("transcript_too_long", "The transcript is longer than 20,000 characters.", status=422)
     return result.text
@@ -99,12 +100,14 @@ class SpeechTranscription:
         self.cancel_common = cancel_common
 
     def upload(self, audio: Audio, options: SpeechOptions, **settings) -> SpeechResult:
+        start = perf_counter()
         content, suffix = _decode_upload(audio)
-        return self._recognize(content, suffix, options, **settings)
+        return self._recognize(content, suffix, options, start=start, **settings)
 
     def file(self, path: str, options: SpeechOptions, **settings) -> SpeechResult:
+        start = perf_counter()
         file = _readable_file(path)
-        return self._recognize(file, file.suffix, options, **settings)
+        return self._recognize(file, file.suffix, options, start=start, **settings)
 
     def _common(self, path, arguments):
         assert self.common is not None
@@ -113,11 +116,11 @@ class SpeechTranscription:
             self.cancel_common(result["job_id"])
         return result
 
-    def _recognize(self, source, suffix, options, *, initial_prompt="", vad=True, fallback=True, timeout_s=TIMEOUT_S):
-        start = perf_counter()
+    def _recognize(self, source, suffix, options, *, start, initial_prompt="", vad=True, fallback=True, timeout_s=TIMEOUT_S):
         language = options.language.partition("-")[0].partition("_")[0].lower()
         prompt, hotwords = _hints(options, initial_prompt)
         cause = "resident_disabled"
+        trace = SpeechTrace(route="unavailable", input_ms=(perf_counter() - start) * 1000)
         if self.resident is not None and self.resident.enabled:
             try:
                 if isinstance(source, Path):
@@ -127,18 +130,36 @@ class SpeechTranscription:
                         raise _invalid_audio("Audio must contain between 1 byte and 12 MiB.")
                 else:
                     content = source
-                text, spoken, duration = self.resident.recognize(
-                    content, language=language, prompt=prompt, hotwords=hotwords, vad=vad,
-                    timeout=min(RESIDENT_WAIT_S, timeout_s / 2 if fallback else timeout_s),
-                )
-                return SpeechResult(text=text, language=spoken, duration_s=duration,
-                                    ms=(perf_counter() - start) * 1000, engine="faster-whisper")
             except OSError as exc:
                 raise _invalid_audio("The audio file cannot be read.") from exc
+            attempt = ResidentAttempt()
+            resident_start = perf_counter()
+            trace.input_ms = (resident_start - start) * 1000
+            try:
+                text, spoken, duration = self.resident.recognize(
+                    content, language=language, prompt=prompt, hotwords=hotwords, vad=vad, attempt=attempt,
+                    timeout=min(RESIDENT_WAIT_S, timeout_s / 2 if fallback else timeout_s),
+                )
             except ResidentUnavailable as exc:
                 cause = str(exc)
+            else:
+                trace.route = "resident"
+                trace.model = attempt.model
+                trace.gpu = self.resident.gpu
+                trace.fallback_reason = attempt.fallback_reason
+            end = perf_counter()
+            elapsed_ms = (end - resident_start) * 1000
+            trace.queue_ms = elapsed_ms if cause == "resident_queue_timeout" else attempt.queue_ms
+            if trace.queue_ms is not None:
+                trace.resident_ms = max(0.0, elapsed_ms - trace.queue_ms)
+            if trace.route == "resident":
+                return SpeechResult(text=text, language=spoken, duration_s=duration, trace=trace,
+                                    ms=(end - start) * 1000, engine="faster-whisper",
+                                    model=trace.model, gpu=trace.gpu)
+        trace.fallback_reason = cause
         if fallback and self.common is not None:
-            remaining = max(0.5, timeout_s - (perf_counter() - start))
+            family_start = perf_counter()
+            remaining = max(0.5, timeout_s - (family_start - start))
             arguments = dict(language=language, initial_prompt=prompt, word_timestamps=False,
                              timeout_s=remaining, local_fallback=False)
             if not vad:
@@ -150,10 +171,13 @@ class SpeechTranscription:
                     upload = Path(folder) / f"utterance{suffix}"
                     upload.write_bytes(source)
                     result = self._common(upload, arguments)
+            end = perf_counter()
+            trace.family_ms = (end - family_start) * 1000
             if result.get("ok"):
+                trace.route = "family"
                 return SpeechResult(text=result.get("text") or "", language=result.get("language") or language,
-                                    duration_s=result.get("duration_s"), ms=(perf_counter() - start) * 1000,
-                                    engine="family")
+                                    duration_s=result.get("duration_s"), ms=(end - start) * 1000,
+                                    engine="family", trace=trace)
             cause = result.get("kind", "unknown")
         raise AppError("transcription_unavailable", "Transcription is unavailable. Type your dictation.",
-                       status=503, details={"cause": cause})
+                       status=503, details={"cause": cause, "trace": trace.model_dump()})
