@@ -9,6 +9,7 @@ from time import monotonic
 from typing import Literal
 
 from anyio import create_task_group
+from anyio.to_thread import run_sync
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import Field, ValidationError
 
@@ -175,7 +176,7 @@ class SpeechConnection:
                 final = self.boundary is not None
                 attempted_at, attempted_size = monotonic(), len(snapshot)
                 try:
-                    decoded = await asyncio.to_thread(_transcribe, self.speech, snapshot, self.options, final)
+                    decoded = await run_sync(_transcribe, self.speech, snapshot, self.options, final)
                 except AppError:
                     if final:
                         raise

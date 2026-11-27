@@ -172,3 +172,45 @@ def test_webm_opus_fragments_are_one_utterance(service):
         assert final["audio_bytes"] == len(webm)
         assert final["duration_s"] == pytest.approx(0.2, abs=0.03)
         assert ws.receive_json()["scope"] == "session"
+
+
+def test_end_input_reuses_an_inflight_full_snapshot(service):
+    from threading import Event
+
+    entered = Event()
+    release = Event()
+    recognize = service.resident.recognize
+
+    def delayed(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return recognize(*args, **kwargs)
+
+    service.resident.recognize = delayed
+    with service.client.websocket_connect(URL) as ws:
+        start(ws)
+        ws.send_bytes(PCM)
+        assert entered.wait(2)
+        ws.send_json({"type": "end_input"})
+        release.set()
+        events = []
+        while not events or events[-1]["scope"] != "session":
+            events.append(ws.receive_json())
+
+    assert len(service.resident.calls) == 1
+    assert [(event["scope"], event["text"]) for event in events if event["type"] == "final"] == [
+        ("utterance", "text 16000"), ("session", "text 16000")
+    ]
+
+
+def test_resident_failure_is_typed_when_final_fallback_is_disabled(service):
+    service.resident.error = ResidentUnavailable("resident_disabled")
+    with service.client.websocket_connect(URL) as ws:
+        start(ws, fallback=False)
+        ws.send_bytes(PCM[:3200])
+        ws.send_json({"type": "end_input"})
+        event = ws.receive_json()
+        assert (event["type"], event["code"], event["cause"]) == (
+            "error", "transcription_unavailable", "resident_disabled",
+        )
+    assert not service.family_calls
