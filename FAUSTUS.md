@@ -10,6 +10,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `voice_status` | Read resident voice health or the status of a job |
 | `voice_cancel` | Cancel queued or running speech with its undo token |
 | `dictation_understand` | Clean typed text and extract fields using the supplied schema |
+| `dictation_end_turn` | Choose a pause for a partial transcript using dialogue context and local rules |
 | `dictation_audio` | Transcribe an absolute path on the same machine and extract fields |
 | `dictation_session_open` / `dictation_session_get` | Open or inspect incremental dictation |
 | `dictation_session_turn` | Add text or a local audio file. Use `is_final:false` for a provisional result |

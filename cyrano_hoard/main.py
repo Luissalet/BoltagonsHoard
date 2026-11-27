@@ -36,6 +36,7 @@ from .hoard_link.tokens import check_bearer, read_or_create_token
 from .hub_client import NO_HUB, HubClient
 from .resident_stt import ResidentSpeech, ResidentUnavailable
 from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
+from .rules.end_turn import EndTurnRequest, EndTurnResult, end_turn
 from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .transcription import SpeechTranscription, Transcriber, require_text
@@ -253,6 +254,11 @@ def create_app(
             raise AppError("unauthorized", "A family token is required to read a local audio file.", status=401)
         return raw_speech(args)
 
+    @app.post("/api/dictation/end-turn", response_model=EndTurnResult)
+    def assess_end_turn(args: EndTurnRequest) -> EndTurnResult:
+        interpretation = _understand(args.text, args, perf_counter(), None, False, rewrite_model=None)
+        return end_turn(args, interpretation)
+
     @app.post("/api/dictation/understand", response_model=DictationResult)
     def understand(request: DictationRequest) -> DictationResult:
         return from_upload(request, request)
@@ -301,6 +307,9 @@ def create_app(
              SpeechNormalizeArguments, ann(read_only=True), lambda _, args: speech_normalize(args), capped=False),
         Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
+        Tool("dictation_end_turn",
+             "Propose an end-of-turn pause from provisional text / Proponer el corte con texto provisional.",
+             EndTurnRequest, ann(read_only=True), lambda _, args: assess_end_turn(args), capped=False),
         Tool("dictation_understand",
              "Clean dictation, extract fields or suggest tone edits on context.draft / "
              "Limpiar dictado, extraer campos o proponer cambios de tono sobre context.draft.",
