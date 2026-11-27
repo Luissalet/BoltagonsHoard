@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import voice as voice_service
+from cyrano_hoard import voice as voice_service, voice_process
 from cyrano_hoard.contract import VERSION as DICTATION_VERSION
 from cyrano_hoard.main import create_app
 from cyrano_hoard.hoard_link.proc import pid_alive
@@ -43,6 +43,8 @@ for raw in sys.stdin:
         output.write(json.dumps({"pid": os.getpid(), **request}) + "\\n")
     if op == "close":
         break
+    if op == "cancel":
+        continue
     if op == "load":
         assert os.environ.get("CUDA_VISIBLE_DEVICES") == "2"
         assert request["admission"] == {"lease_id": "test-admission", "gpu": 2, "vram_mb": 1}
@@ -52,7 +54,8 @@ for raw in sys.stdin:
             sys.exit(7)
         if request["text"] == "Hang.":
             time.sleep(60)
-        reply = {"ok": True, "pcm": base64.b64encode(bytes(1600)).decode("ascii")}
+        reply = {"ok": True, "request_id": request["request_id"],
+                 "pcm": base64.b64encode(bytes(1600)).decode("ascii")}
     print(json.dumps({**reply, "memory": {"rss_bytes": 321, "cuda_reserved_bytes": 123}}), flush=True)
 """
 
@@ -65,6 +68,7 @@ from pathlib import Path
 
 sys.path.insert(0, REPO_ROOT)
 from cyrano_hoard import voice_worker
+from cyrano_hoard.voice_engine import VoiceStopped
 
 
 class Engine:
@@ -77,6 +81,9 @@ class Engine:
         return bytes(1600)
 
     def stream_pcm(self, text, settings, stop):
+        if text == "Next utterance.":
+            yield bytes(1280)
+            return
         if text == "Slow sample.":
             time.sleep(0.30)
             yield bytes(2560)
@@ -88,7 +95,8 @@ class Engine:
         while not gate.exists():
             if time.monotonic() > deadline:
                 sys.exit(8)
-            time.sleep(0.01)
+            if stop.wait(0.01):
+                raise VoiceStopped()
         yield bytes(17920)
 
     def close(self):
@@ -342,6 +350,7 @@ def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factor
     app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
     with TestClient(app, base_url=ORIGIN) as client:
         eventually(lambda: voice.health()["state"] == "ready")
+        original_pid = voice.health()["child"]["pid"]
         if slow:
             seed = client.post("/api/voice/speak", json={"text": "Slow sample.", "lang": "en", "wait": True})
             assert seed.json()["state"] == "succeeded"
@@ -387,8 +396,12 @@ def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factor
         if cancel:
             assert [event["type"] for event in events] == ["start", "audio", "end"]
             assert events[-1]["state"] == "cancelled"
-            assert voice.health()["child"]["pid"] is None
+            assert voice.health()["child"]["pid"] == original_pid
             assert client.get(job["audio_url"]).status_code == 409
+            following = client.post("/api/voice/speak", json={"text": "Next utterance.", "lang": "en", "wait": True})
+            assert following.json()["state"] == "succeeded"
+            assert voice.health()["child"]["pid"] == original_pid
+            assert len(voice_factory.grants) == 1
         else:
             assert [event["type"] for event in events] == ["start"] + ["audio"] * 8 + ["end"]
             assert [event["offset_frames"] for event in events[1:-1]] == list(range(0, 10240, 1280))
@@ -438,7 +451,8 @@ def test_worker_start_failure_keeps_service_and_allows_retry(voice_factory, monk
     assert len(fixture.grants) == len(fixture.releases) == 2
 
 
-def test_active_cancellation_and_power_release_only_voice(voice_factory, tmp_path):
+def test_stuck_cancellation_restarts_without_demand_and_power_releases_voice(voice_factory, tmp_path, monkeypatch):
+    monkeypatch.setattr(voice_process, "CANCEL_GRACE_S", 0.15)
     fixture = voice_factory
     voice = fixture.build()
     app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
@@ -449,6 +463,8 @@ def test_active_cancellation_and_power_release_only_voice(voice_factory, tmp_pat
         assert voice.cancel(active.id)["state"] in ("running", "cancelled")
         assert voice.view(active, wait_s=8)["state"] == "cancelled"
         assert fixture.instances[0].process_status()["pid"] is None
+        eventually(lambda: voice.health()["state"] == "ready"
+                   and voice.health()["child"]["pid"] != old_pid)
         recovery = voice.submit("Nueva voz.", ES)
         recovered = voice.view(recovery, wait_s=35)
         assert recovered["state"] == "succeeded", voice.health()

@@ -23,6 +23,7 @@ from .voice_job_object import VoiceJobObject
 
 WORKER = Path(__file__).with_name("voice_worker.py")
 CLOSE_GRACE_S = 3.0
+CANCEL_GRACE_S = 2.0
 EOF_GRACE_S = 2.0
 EXIT_WAIT_S = 6.0
 LOG = logging.getLogger(__name__)
@@ -62,6 +63,7 @@ class ProcessVoiceEngine:
         self._memory: dict | None = None
         self._stopping = Event()
         self._finished = Event()
+        self._synthesis_id = 0
 
     def load(self, stop: Event) -> None:
         if stop.is_set():
@@ -155,10 +157,10 @@ class ProcessVoiceEngine:
             raise VoiceWorkerUnavailable("worker_request_too_large")
         self._requests.put(data)
 
-    def _receive(self, stop: Event, deadline: float) -> dict:
+    def _receive(self, stop: Event | None, deadline: float, *, request_id: int | None = None,
+                 accept_error: bool = False) -> dict:
         while True:
-            if stop.is_set():
-                self._finish(graceful=False)
+            if stop is not None and stop.is_set():
                 raise VoiceStopped()
             remaining = deadline - monotonic()
             if remaining <= 0:
@@ -168,7 +170,10 @@ class ProcessVoiceEngine:
                 reply = self._replies.get(timeout=min(remaining, 0.05))
             except Empty:
                 continue
-            if not isinstance(reply, dict) or reply.get("ok") is not True:
+            if isinstance(reply, dict) and reply.get("request_id") != request_id:
+                self._finish(graceful=False)
+                raise VoiceWorkerUnavailable("worker_protocol_error")
+            if not isinstance(reply, dict) or (reply.get("ok") is not True and not accept_error):
                 cause = reply.get("error") if isinstance(reply, dict) else "worker_exited"
                 raise VoiceWorkerUnavailable(cause if isinstance(cause, str) and cause.isidentifier()
                                              else "worker_protocol_error")
@@ -188,6 +193,16 @@ class ProcessVoiceEngine:
     def stream_pcm(self, text: str, settings: VoiceSettings, stop: Event) -> Iterator[bytes]:
         return self._synthesis(text, settings, stop, stream=True)
 
+    def _cancel_synthesis(self, request_id: int) -> None:
+        deadline = monotonic() + CANCEL_GRACE_S
+        try:
+            self._send({"op": "cancel", "request_id": request_id})
+            # The next synthesis must not see any PCM from this one.
+            while self._receive(None, deadline, request_id=request_id, accept_error=True).get("more"):
+                pass
+        except VoiceWorkerUnavailable:
+            self._finish(graceful=False)
+
     def _synthesis(self, text: str, settings: VoiceSettings, stop: Event, *, stream: bool) -> Iterator[bytes]:
         if stop.is_set():
             raise VoiceStopped()
@@ -195,12 +210,19 @@ class ProcessVoiceEngine:
         if settings.reference is not None:
             wire_settings["reference"]["wav"] = str(settings.reference.wav)
             wire_settings["reference"]["cache_dir"] = str(settings.reference.cache_dir)
-        self._send({"op": "synthesize", "text": text, "settings": wire_settings, "engine_stream": stream})
+        self._synthesis_id += 1
+        request_id = self._synthesis_id
+        self._send({"op": "synthesize", "request_id": request_id, "text": text,
+                    "settings": wire_settings, "engine_stream": stream})
         deadline = monotonic() + self.call_timeout
+        terminal = False
         try:
             while True:
-                reply = self._receive(stop, deadline)
+                reply = self._receive(stop, deadline, request_id=request_id)
                 more = reply.get("more", False)
+                terminal = not more
+                if stop.is_set() or reply.get("cancelled"):
+                    raise VoiceStopped()
                 if "pcm" in reply:
                     pcm = base64.b64decode(reply["pcm"], validate=True)
                     if not pcm or len(pcm) % 2:
@@ -210,8 +232,9 @@ class ProcessVoiceEngine:
                     raise ValueError("Missing PCM16 frame")
                 if not more:
                     return
-        except GeneratorExit:
-            self._finish(graceful=False)
+        except (VoiceStopped, GeneratorExit):
+            if not terminal:
+                self._cancel_synthesis(request_id)
             raise
         except (binascii.Error, TypeError, ValueError) as exc:
             self._finish(graceful=False)

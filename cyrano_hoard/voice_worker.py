@@ -7,8 +7,10 @@ import ctypes
 import json
 import os
 import sys
+from contextlib import closing
 from pathlib import Path
-from threading import Event
+from queue import Queue
+from threading import Event, Lock, Thread
 
 # The configured venv need not contain the service package. The checked-in
 # entry point is invoked by absolute path with Python's isolated mode.
@@ -83,29 +85,73 @@ def engine_from_request(request: dict):
     return engine
 
 
+def read_requests(requests: Queue, stops: dict[int, Event], lock: Lock, max_message: int) -> None:
+    # Keep the reader off Python's standard stream, which the interpreter
+    # may close during a load error while this thread is still in a read.
+    with os.fdopen(os.dup(sys.stdin.fileno()), "rb") as source:
+        while True:
+            try:
+                line = source.readline(max_message + 1)
+            except OSError:
+                os._exit(2)
+            if not line:
+                # On non-Windows the owner's pipe also serves as a liveness check.
+                os._exit(0)
+            if len(line) > max_message or not line.endswith(b"\n"):
+                os._exit(2)
+            try:
+                message = json.loads(line)
+                operation = message["op"]
+                request_id = message["request_id"] if operation in {"cancel", "synthesize"} else None
+                if request_id is not None and type(request_id) is not int:
+                    raise ValueError("Invalid synthesis request ID")
+                if operation in {"cancel", "synthesize"} and request_id is None:
+                    raise ValueError("Missing synthesis request ID")
+            except (KeyError, TypeError, ValueError):
+                os._exit(2)
+            with lock:
+                if operation == "cancel":
+                    if stop := stops.get(request_id):
+                        stop.set()
+                    continue
+                stop = Event()
+                if operation == "synthesize":
+                    if stops:
+                        os._exit(2)
+                    stops[request_id] = stop
+            requests.put((message, stop))
+            if operation == "close":
+                return
+
+
+def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Event):
+    if message["engine_stream"] and engine_id == "qwen3-tts":
+        yield from engine.stream_pcm(message["text"], settings, stop)
+    else:
+        yield engine.synthesize(message["text"], settings, stop)
+
+
 def main(job_name: str, parent_pid: int) -> int:
     join_voice_job(job_name, parent_pid)
     out = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
     # Framework and native diagnostics must never be mistaken for IPC frames.
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     hide_windows_helpers()
-    from cyrano_hoard.voice_engine import MAX_VOICE_IPC_MESSAGE, VoiceReference, VoiceSettings
+    from cyrano_hoard.voice_engine import MAX_VOICE_IPC_MESSAGE, VoiceReference, VoiceSettings, VoiceStopped
 
     def reply(message: dict) -> None:
         out.write(json.dumps(message, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n")
 
-    stop = Event()
+    requests: Queue = Queue()
+    stops: dict[int, Event] = {}
+    lock = Lock()
+    reader = Thread(target=read_requests, args=(requests, stops, lock, MAX_VOICE_IPC_MESSAGE), daemon=True)
+    reader.start()
     engine = None
     request_engine = None
     try:
         while True:
-            line = sys.stdin.buffer.readline(MAX_VOICE_IPC_MESSAGE + 1)
-            if not line:
-                # On non-Windows the owner's pipe also serves as a liveness check.
-                os._exit(0)
-            if len(line) > MAX_VOICE_IPC_MESSAGE or not line.endswith(b"\n"):
-                return 2
-            message = json.loads(line)
+            message, stop = requests.get()
             operation = message["op"]
             if operation == "close":
                 break
@@ -114,34 +160,49 @@ def main(job_name: str, parent_pid: int) -> int:
                     request_engine = message["engine"]
                     engine = engine_from_request(message)
                     engine.load_reserved(stop)
-                    reply({"ok": True, "pid": os.getpid(), "sample_rate": engine.sample_rate,
-                           "memory": resident_memory(engine)})
+                    result = {"ok": True, "pid": os.getpid(), "sample_rate": engine.sample_rate,
+                              "memory": resident_memory(engine)}
                 elif operation == "synthesize" and engine is not None:
+                    request_id = message["request_id"]
                     wire_settings = message["settings"]
                     if reference := wire_settings.get("reference"):
                         reference["wav"] = Path(reference["wav"])
                         reference["cache_dir"] = Path(reference["cache_dir"])
                         wire_settings["reference"] = VoiceReference(**reference)
                     settings = VoiceSettings(**wire_settings)
-                    if message["engine_stream"]:
-                        text = message["text"]
-                        blocks = (engine.stream_pcm(text, settings, stop) if request_engine == "qwen3-tts"
-                                  else (engine.synthesize(text, settings, stop),))
-                        packet_bytes = engine.sample_rate * 2 * 160 // 1000
+                    result = {"ok": True}
+                    with closing(synthesis_blocks(engine, request_engine, message, settings, stop)) as blocks:
                         for pcm in blocks:
+                            if stop.is_set():
+                                raise VoiceStopped()
+                            if not message["engine_stream"]:
+                                result["pcm"] = base64.b64encode(pcm).decode("ascii")
+                                continue
+                            packet_bytes = engine.sample_rate * 2 * 160 // 1000
                             for offset in range(0, len(pcm), packet_bytes):
+                                if stop.is_set():
+                                    raise VoiceStopped()
                                 packet = pcm[offset:offset + packet_bytes]
-                                reply({"ok": True, "pcm": base64.b64encode(packet).decode("ascii"), "more": True})
-                        reply({"ok": True, "memory": resident_memory(engine)})
-                    else:
-                        pcm = engine.synthesize(message["text"], settings, stop)
-                        reply({"ok": True, "pcm": base64.b64encode(pcm).decode("ascii"),
-                               "memory": resident_memory(engine)})
+                                reply({"ok": True, "request_id": request_id, "more": True,
+                                       "pcm": base64.b64encode(packet).decode("ascii")})
+                            if stop.is_set():
+                                raise VoiceStopped()
+                    result["memory"] = resident_memory(engine)
                 else:
                     raise ValueError("Unexpected child voice request")
+            except VoiceStopped:
+                result = {"ok": True, "cancelled": True}
             except Exception as exc:
-                reply({"ok": False, "error": type(exc).__name__})
-                if operation == "load":
+                result = {"ok": False, "error": type(exc).__name__}
+            if operation == "synthesize":
+                with lock:
+                    stops.pop(message["request_id"])
+                    if stop.is_set() and result["ok"]:
+                        result = {"ok": True, "cancelled": True}
+                reply({**result, "request_id": message["request_id"]})
+            else:
+                reply(result)
+                if operation == "load" and not result.get("pid"):
                     return 1
     finally:
         if engine is not None:

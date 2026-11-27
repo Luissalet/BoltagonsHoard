@@ -259,6 +259,7 @@ class ResidentVoice:
         self._paused = False
         self._loading = False
         self._starting = bool(factory and (prewarm or preload))
+        self._restart_pending = False
         self._active: VoiceJob | None = None
         self._queue: deque[VoiceJob] = deque()
         self._jobs: dict[str, VoiceJob] = {}
@@ -578,7 +579,8 @@ class ResidentVoice:
             engine = self._factory()
             with self._condition:
                 self._loading_engine = engine
-            load_stop = stop if isinstance(engine, ProcessVoiceEngine) else self._stop
+            # A model load belongs to the resident, not the job that first needs it.
+            load_stop = self._stop
             engine.load(load_stop)
             if warmup is not None:
                 # Prepare native inference without updating playback RTF or the phrase cache.
@@ -671,8 +673,12 @@ class ResidentVoice:
                 if stop.is_set():
                     raise VoiceStopped()
             except VoiceStopped:
-                if isinstance(engine, ProcessVoiceEngine) and engine.process_status()["state"] == "stopped":
-                    self._discard_process(engine)
+                if (isinstance(engine, ProcessVoiceEngine) and engine.process_status()["state"] == "stopped"
+                        and self._discard_process(engine)):
+                    with self._condition:
+                        if not (self._paused or self._closing):
+                            self._restart_pending = self._starting = True
+                            self._condition.notify_all()
                 raise
             except VoiceWorkerUnavailable as exc:
                 if isinstance(engine, ProcessVoiceEngine):
@@ -767,10 +773,12 @@ class ResidentVoice:
             job.result = result
 
     def _prepare(self) -> None:
+        with self._condition:
+            restarting, self._restart_pending = self._restart_pending, False
         try:
-            if self.prewarm:
+            if self.prewarm or restarting:
                 self._load()
-            for text, lang in self.preload:
+            for text, lang in (() if restarting else self.preload):
                 if self._stop.is_set():
                     raise VoiceStopped()
                 settings = VoiceSettings("default", lang, 1.0)
@@ -803,6 +811,7 @@ class ResidentVoice:
                     job = None
                     if self._paused:
                         self._starting = False
+                        self._restart_pending = False
                         self._condition.notify_all()
                     elif not preparing:
                         job = self._queue.popleft()
