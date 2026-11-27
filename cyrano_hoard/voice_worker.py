@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import json
+import logging
 import os
 import sys
 from contextlib import closing
@@ -20,6 +21,9 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cyrano_hoard.voice_job_object import join_voice_job
+
+
+LOG = logging.getLogger(__name__)
 
 
 def hide_windows_helpers() -> None:
@@ -142,7 +146,8 @@ def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Even
 
     text = message["text"]
     rate = engine.sample_rate
-    byte_budget = decode_frame_budget(text, rate) * 2
+    frame_budget = decode_frame_budget(text, rate)
+    byte_budget = frame_budget * 2
     expected_frames = round(rate * max(2.0, len(text) * DECODE_SECONDS_PER_CHARACTER))
     early_guard = EarlyRunawayDetector(rate, expected_frames)
     native = (
@@ -161,6 +166,8 @@ def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Even
             if limited:
                 pcm = pcm[:byte_budget]
             if (cutoff := early_guard.cutoff(pcm)) is not None:
+                cutoff_frame = frame_budget - byte_budget // 2 + cutoff // 2
+                LOG.warning("Early duration guard at %d native frames (hard limit %d)", cutoff_frame, frame_budget)
                 pcm = pcm[:cutoff]
                 limited = True
             byte_budget -= len(pcm)
