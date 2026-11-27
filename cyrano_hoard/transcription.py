@@ -112,7 +112,9 @@ class SpeechTranscription:
     def _common(self, path, arguments):
         assert self.common is not None
         result = self.common(str(path), **arguments)
-        if self.cancel_common and result.get("job_id") and (result.get("kind") == "timeout" or result.get("still_running")):
+        if self.cancel_common and result.get("job_id") and (
+            result.get("still_running") or (result.get("kind") == "timeout" and not result.get("outcome_unknown"))
+        ):
             self.cancel_common(result["job_id"])
         return result
 
@@ -120,6 +122,7 @@ class SpeechTranscription:
         language = options.language.partition("-")[0].partition("_")[0].lower()
         prompt, hotwords = _hints(options, initial_prompt)
         cause = "resident_disabled"
+        details = {}
         trace = SpeechTrace(route="unavailable", input_ms=(perf_counter() - start) * 1000)
         if self.resident is not None and self.resident.enabled:
             try:
@@ -178,6 +181,10 @@ class SpeechTranscription:
                 return SpeechResult(text=result.get("text") or "", language=result.get("language") or language,
                                     duration_s=result.get("duration_s"), ms=(end - start) * 1000,
                                     engine="family", trace=trace)
-            cause = result.get("kind", "unknown")
+            cause = result.get("cause", result.get("kind", "unknown"))
+            details = {key: result[key] for key in (
+                "kind", "provider", "outcome_unknown", "job_id", "request_id", "tool", "reconcile_action",
+            ) if result.get(key) is not None}
+        diagnostics = {"cause": cause, **details, "trace": trace.model_dump()}
         raise AppError("transcription_unavailable", "Transcription is unavailable. Type your dictation.",
-                       status=503, details={"cause": cause, "trace": trace.model_dump()})
+                       status=503, details={**diagnostics, "details": diagnostics})
