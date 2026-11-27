@@ -26,3 +26,11 @@ The `start` message also accepts regular transcription options `vocabulary`, `co
 Cada enunciado admite hasta 30 segundos de audio. Una sesión admite hasta 100 enunciados y se cierra tras 60 segundos de inactividad. WebM requiere el decodificador PyAV del extra `speech`. Cuando un parcial ya cubre todo el audio recibido, el final reutiliza esa transcripción. Un final con audio adicional vuelve a reconocer el enunciado completo.
 
 An utterance is limited to 30 seconds of audio. A session accepts up to 100 utterances and closes after 60 seconds of inactivity. WebM requires PyAV from the `speech` extra. If the latest partial already covers all received audio, the final reuses it. A final with additional audio recognizes the full utterance again.
+
+The resident uses greedy text decoding on this route. For normalized snapshots up to eight seconds it sends a shorter mel window to the encoder, retaining the complete input and four seconds of right padding (at least eight seconds total). Longer snapshots use the normal encoder window. The batch transcription endpoint keeps its existing decoding settings.
+
+En esta ruta, el motor residente decodifica texto con una sola hipótesis. Para audio normalizado de hasta ocho segundos, acorta la ventana del codificador y conserva toda la entrada más cuatro segundos de relleno a la derecha, con un mínimo de ocho segundos en total. El audio más largo usa la ventana habitual. La transcripción por lotes conserva sus ajustes.
+
+When an end marker arrives after more audio, the service asks the older speculative decode to stop at the next encoder or segment boundary. It finishes on the complete snapshot. An in-flight decode already covering that snapshot can supply the final.
+
+Si llega el fin con audio adicional, el servicio pide cancelar el parcial anterior en el siguiente límite de codificador o segmento. El final cubre la captura completa. Si el parcial en curso ya abarca esa captura, se reutiliza.

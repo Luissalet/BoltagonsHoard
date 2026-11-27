@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import wave
+from threading import Event
 from time import monotonic
 from typing import Literal
 
@@ -27,7 +28,7 @@ MAX_CONTROL_BYTES = 32 * 1024
 MAX_UTTERANCES = 100
 MAX_CONNECTIONS = 4
 IDLE_SECONDS = 60
-PARTIAL_SECONDS = 0.8
+PARTIAL_SECONDS = 1.0
 Encoding = Literal["pcm_s16le", "webm_opus"]
 Boundary = Literal["end_utterance", "end_input"]
 
@@ -76,7 +77,9 @@ def _webm_pcm(content: bytes) -> bytes:
     return bytes(pcm)
 
 
-def _transcribe(speech: SpeechTranscription, content: bytes, options: StreamStart, final: bool) -> SpeechResult:
+def _transcribe(
+    speech: SpeechTranscription, content: bytes, options: StreamStart, final: bool, stop: Event | None,
+) -> SpeechResult:
     pcm = _webm_pcm(content) if options.encoding == "webm_opus" else content
     output = io.BytesIO()
     with wave.open(output, "wb") as wav:
@@ -84,7 +87,7 @@ def _transcribe(speech: SpeechTranscription, content: bytes, options: StreamStar
         wav.writeframes(pcm)
     return speech.audio_bytes(
         output.getvalue(), ".wav", options, initial_prompt=options.initial_prompt, vad=options.vad,
-        fallback=final and options.fallback, timeout_s=8 if final else 2, streaming=True,
+        fallback=final and options.fallback, timeout_s=8 if final else 2, streaming=True, stop=stop,
     )
 
 
@@ -96,6 +99,7 @@ class SpeechConnection:
         self.options = options
         self.audio = bytearray()
         self.boundary: Boundary | None = None
+        self.partial: tuple[int, Event] | None = None
         self.ended = False
         self.changed = asyncio.Event()
         self.texts: list[str] = []
@@ -122,6 +126,8 @@ class SpeechConnection:
         while True:
             frame = await asyncio.wait_for(self.socket.receive(), timeout=IDLE_SECONDS)
             if frame["type"] == "websocket.disconnect":
+                if self.partial is not None:
+                    self.partial[1].set()
                 return
             if self.ended:
                 raise AppError("input_ended", "The session has already received end_input.")
@@ -139,6 +145,8 @@ class SpeechConnection:
                     raise AppError("invalid_audio", "Send audio before ending an utterance.")
                 if self.options.encoding == "pcm_s16le" and len(self.audio) % 2:
                     raise AppError("invalid_audio", "PCM audio must end on a complete 16-bit sample.")
+                if self.partial is not None and self.partial[0] != len(self.audio):
+                    self.partial[1].set()
             self.changed.set()
 
     def _partial_due(self, size: int, previous_size: int, previous_time: float) -> bool:
@@ -175,13 +183,18 @@ class SpeechConnection:
                     continue
                 final = self.boundary is not None
                 attempted_at, attempted_size = monotonic(), len(snapshot)
+                stop = None if final else Event()
+                if stop is not None:
+                    self.partial = len(snapshot), stop
                 try:
-                    decoded = await run_sync(_transcribe, self.speech, snapshot, self.options, final)
+                    decoded = await run_sync(_transcribe, self.speech, snapshot, self.options, final, stop)
                 except AppError:
                     if final:
                         raise
                     # A growing WebM may not yet have a complete packet; a final may use the family fallback.
                     continue
+                finally:
+                    self.partial = None
             recognized_size, result = len(snapshot), decoded
             if self.boundary is not None and recognized_size == len(self.audio):
                 await self._finish(result)

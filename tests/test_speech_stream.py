@@ -94,7 +94,10 @@ def test_partials_two_utterances_and_session_final(service):
             ws.receive_json()
         assert closed.value.code == 1008
 
-    assert all(call["hotwords"] == "Lucía" and call["beam_size"] == 1 for call in service.resident.calls)
+    assert all(
+        call["hotwords"] == "Lucía" and call["beam_size"] == 1 and call["streaming"]
+        for call in service.resident.calls
+    )
     assert not service.family_calls
 
 
@@ -213,4 +216,50 @@ def test_resident_failure_is_typed_when_final_fallback_is_disabled(service):
         assert (event["type"], event["code"], event["cause"]) == (
             "error", "transcription_unavailable", "resident_disabled",
         )
+    assert not service.family_calls
+
+
+def test_live_encoder_limits_only_right_padding(monkeypatch):
+    whisper = pytest.importorskip("faster_whisper")
+    np = pytest.importorskip("numpy")
+    from cyrano_hoard.live_whisper import LiveWhisperModel
+
+    monkeypatch.setattr(whisper.WhisperModel, "encode", lambda _, features: features)
+    model = LiveWhisperModel.__new__(LiveWhisperModel)
+    model.feature_extractor = SimpleNamespace(sampling_rate=16_000, hop_length=160)
+    mel = np.arange(128 * 3000, dtype=np.float32).reshape(128, 3000)
+    with model.live_window(127_999):
+        assert np.array_equal(model.encode(mel), mel[:, :1200])
+        with model.live_window(16_001):
+            assert np.array_equal(model.encode(mel), mel[:, :800])
+        assert model.encode(mel).shape[-1] == 1200
+    with model.live_window(128_001):
+        assert model.encode(mel) is mel
+    assert model.encode(mel) is mel
+
+
+def test_end_input_supersedes_partial_when_more_audio_arrived(service):
+    from threading import Event
+
+    entered = Event()
+    recognize = service.resident.recognize
+
+    def interrupted(*args, stop=None, **kwargs):
+        if stop is not None:
+            entered.set()
+            assert stop.wait(2)
+            raise ResidentUnavailable("resident_superseded")
+        return recognize(*args, **kwargs)
+
+    service.resident.recognize = interrupted
+    with service.client.websocket_connect(URL) as ws:
+        start(ws)
+        ws.send_bytes(PCM)
+        assert entered.wait(2)
+        ws.send_bytes(PCM[:6400])
+        ws.send_json({"type": "end_input"})
+        final = ws.receive_json()
+        assert (final["type"], final["scope"], final["text"]) == ("final", "utterance", "text 19200")
+        assert ws.receive_json()["text"] == final["text"]
+    assert len(service.resident.calls) == 1
     assert not service.family_calls

@@ -163,7 +163,7 @@ class SpeechTranscription:
 
     def _recognize(
         self, source, suffix, options, *, start, initial_prompt="", vad=True,
-        fallback=True, timeout_s=TIMEOUT_S, streaming=False,
+        fallback=True, timeout_s=TIMEOUT_S, streaming=False, stop=None,
     ):
         language = options.language.partition("-")[0].partition("_")[0].lower()
         words = self.pronunciations(options.person_id) if options.person_id and self.pronunciations else {}
@@ -186,7 +186,9 @@ class SpeechTranscription:
             resident_start = perf_counter()
             trace.input_ms = (resident_start - start) * 1000
             try:
-                resident_options = {"beam_size": 1} if streaming else {}
+                resident_options = {"beam_size": 1, "streaming": True} if streaming else {}
+                if stop is not None:
+                    resident_options["stop"] = stop
                 text, spoken, duration = self.resident.recognize(
                     content, language=language, prompt=prompt, hotwords=hotwords, vad=vad, attempt=attempt,
                     timeout=min(RESIDENT_WAIT_S, timeout_s / 2 if fallback else timeout_s),
