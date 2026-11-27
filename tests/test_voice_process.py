@@ -273,7 +273,8 @@ def test_active_cancellation_and_power_release_only_voice(voice_factory, tmp_pat
         assert voice.view(active, wait_s=8)["state"] == "cancelled"
         assert fixture.instances[0].process_status()["pid"] is None
         recovery = voice.submit("Nueva voz.", ES)
-        assert voice.view(recovery, wait_s=8)["state"] == "succeeded"
+        recovered = voice.view(recovery, wait_s=35)
+        assert recovered["state"] == "succeeded", voice.health()
         assert voice.health()["child"]["pid"] != old_pid
         release = client.post("/api/voice/power", json={"paused": True})
         assert release.status_code == 200

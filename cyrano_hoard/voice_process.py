@@ -209,9 +209,6 @@ class ProcessVoiceEngine:
         except GeneratorExit:
             self._finish(graceful=False)
             raise
-        except GeneratorExit:
-            self._finish(graceful=False)
-            raise
         except (binascii.Error, TypeError, ValueError) as exc:
             self._finish(graceful=False)
             raise VoiceWorkerUnavailable("invalid_worker_audio") from exc
