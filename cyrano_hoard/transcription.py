@@ -109,7 +109,9 @@ class SpeechTranscription:
     def _common(self, path, arguments):
         assert self.common is not None
         result = self.common(str(path), **arguments)
-        if self.cancel_common and result.get("job_id") and (result.get("kind") == "timeout" or result.get("still_running")):
+        if self.cancel_common and result.get("job_id") and (
+            result.get("still_running") or (result.get("kind") == "timeout" and not result.get("outcome_unknown"))
+        ):
             self.cancel_common(result["job_id"])
         return result
 
@@ -156,8 +158,9 @@ class SpeechTranscription:
                                     duration_s=result.get("duration_s"), ms=(perf_counter() - start) * 1000,
                                     engine="family")
             cause = result.get("cause", result.get("kind", "unknown"))
-            details = {key: result[key] for key in ("kind", "provider", "outcome_unknown", "job_id")
-                       if result.get(key) is not None}
+            details = {key: result[key] for key in (
+                "kind", "provider", "outcome_unknown", "job_id", "request_id", "tool", "reconcile_action",
+            ) if result.get(key) is not None}
         diagnostics = {"cause": cause, **details}
         raise AppError("transcription_unavailable", "Transcription is unavailable. Type your dictation.",
                        status=503, details={**diagnostics, "details": diagnostics})

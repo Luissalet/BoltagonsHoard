@@ -11,6 +11,8 @@ from .hoard_link._hubclient import fetch_detailed
 from .hoard_link.agentkit import AppError
 from .hoard_link.lease import lease
 
+SUBMISSION_TOOLS = {"transcribe_file", "voice_tts"}
+
 
 @dataclass(frozen=True)
 class HubClient:
@@ -36,17 +38,21 @@ class HubClient:
                 headers=headers, timeout=timeout_s + 3,
             )
         except RecursionError:
-            raise _tool_error("invalid_provider_response", app, tool) from None
+            raise _unreadable_reply(app, tool) from None
         if status is None:
+            if reason == "response_lost" and tool in SUBMISSION_TOOLS:
+                raise _tool_error("outcome_unknown", app, tool, "The Hub response was lost", receipt=response)
             code = "timeout" if reason == "timeout" else "hub_down"
-            raise _tool_error(code, app, tool)
+            raise _tool_error(code, app, tool, receipt=response)
         if not isinstance(response, dict):
-            raise _tool_error("invalid_provider_response", app, tool)
+            if status < 400 or status >= 500:
+                raise _unreadable_reply(app, tool)
+            raise _provider_error(app, tool, status, "", "")
         if response.get("ok") is True and 200 <= status < 300:
             result = response.get("result")
             if isinstance(result, dict):
                 return result
-            raise _tool_error("invalid_provider_response", app, tool)
+            raise _unreadable_reply(app, tool, receipt=response)
 
         provider_status = response.get("status", status)
         error = response.get("error") or response.get("result") or response
@@ -62,7 +68,7 @@ class HubClient:
         if response.get("submission_unknown") is True:
             # The proxy already sent the work. Never submit again or infer a provider failure.
             uncertain = "timeout" if _is_timeout(message) else "outcome_unknown"
-            raise _tool_error(uncertain, app, tool, message, outcome_unknown=True)
+            raise _tool_error(uncertain, app, tool, message, outcome_unknown=True, receipt=response)
 
         if provider_status is None and message.lower() == "voice provider not reachable or tool unavailable":
             raise self._catalogue_error(provider_url, headers, app, tool, message)
@@ -112,8 +118,11 @@ class HubClient:
                     if result.get("job_id") != job_id:
                         return {"ok": False, "kind": "invalid_provider_response", "job_id": job_id, "still_running": True}
         except AppError as exc:
-            return {**exc.details.get("details", {}), "ok": False, "cause": exc.code,
-                    "kind": exc.details.get("kind", exc.code), "job_id": job_id, "still_running": job_id is not None}
+            details = {**exc.details.get("details", {})}
+            if job_id is not None:
+                details["job_id"] = job_id
+            return {**details, "ok": False, "cause": exc.code, "kind": exc.details.get("kind", exc.code),
+                    "still_running": job_id is not None}
 
         status = result.get("status")
         if status == "done":
@@ -134,19 +143,33 @@ class HubClient:
             return
 
 
+def _unreadable_reply(app: str, tool: str, *, receipt: Any = None) -> AppError:
+    code = "outcome_unknown" if tool in SUBMISSION_TOOLS else "invalid_provider_response"
+    return _tool_error(code, app, tool, "The Hub response could not be read", receipt=receipt)
+
+
 def _tool_error(
     code: str, app: str, tool: str, message: str = "", *,
     status: int | None = None, kind: str | None = None, outcome_unknown: bool = False,
+    receipt: Any = None,
 ) -> AppError:
     http_status = {
         "timeout": 504, "hub_down": 503, "app_down": 503, "app_missing": 503,
         "tool_missing": 404, "auth": 502,
     }.get(code, 502)
     details: dict[str, Any] = {"provider": app, "kind": kind or code}
-    if outcome_unknown or (code == "timeout" and tool in {"transcribe_file", "voice_tts"}):
-        details["outcome_unknown"] = True
+    hint = ""
+    if outcome_unknown or code == "outcome_unknown" or (code == "timeout" and tool in SUBMISSION_TOOLS):
+        details.update(outcome_unknown=True, tool=tool, reconcile_action="read_current_state_before_retry")
+        if isinstance(receipt, dict):
+            result = receipt.get("result")
+            for key in ("job_id", "request_id"):
+                value = receipt.get(key) or (result.get(key) if isinstance(result, dict) else None)
+                if isinstance(value, str) and 0 < len(value) <= 128:
+                    details[key] = value
+        hint = "The provider may have accepted the request. Check its state before resubmitting."
     return AppError(code, message or f"{app}.{tool}: {code}", status=status or http_status,
-                    details={**details, "details": details})
+                    details={**details, "details": details}, hint=hint)
 
 
 def _is_timeout(message: str) -> bool:

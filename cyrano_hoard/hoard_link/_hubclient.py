@@ -31,7 +31,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from http.client import IncompleteRead
 from pathlib import Path
+from socket import gaierror
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -145,7 +147,9 @@ def fetch(url: str, body: Optional[dict[str, Any]] = None, *, method: Optional[s
 def fetch_detailed(url: str, body: Optional[dict[str, Any]] = None, *, method: Optional[str] = None,
                    timeout: float = 5.0, headers: Optional[dict[str, str]] = None) -> tuple[Optional[int], Any, str]:
     """Like :func:`fetch` but also says why nothing answered: ``(status, json, "")`` when something did,
-    else ``(None, None, "timeout" | "unreachable")``."""
+    else a missing status and ``"timeout"``, ``"unreachable"`` for a known connection failure,
+    or ``"response_lost"`` if a request may have reached the server. An incomplete read
+    may still carry a JSON receipt when the wire supplied a complete object."""
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method or ("POST" if data is not None else "GET"),
                                  headers={"Content-Type": "application/json", "Accept": "application/json",
@@ -162,8 +166,16 @@ def fetch_detailed(url: str, body: Optional[dict[str, Any]] = None, *, method: O
         status = exc.code
     except Exception as exc:  # noqa: BLE001
         reason = getattr(exc, "reason", exc)
-        timed_out = isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(reason).lower()
-        return None, None, "timeout" if timed_out else "unreachable"
+        if isinstance(reason, (ConnectionRefusedError, gaierror)):
+            return None, None, "unreachable"
+        if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+            return None, None, "timeout"
+        if isinstance(reason, IncompleteRead):
+            try:
+                return None, json.loads(reason.partial), "response_lost"
+            except (ValueError, RecursionError):
+                pass
+        return None, None, "response_lost"
     try:
         return status, json.loads(raw.decode("utf-8", "replace")) if raw else None, ""
     except ValueError:
