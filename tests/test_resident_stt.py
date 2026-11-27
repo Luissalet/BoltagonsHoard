@@ -5,9 +5,10 @@ from pathlib import Path
 from threading import Event, get_ident
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import VERSION, main, resident_stt
+from cyrano_hoard import VERSION, main, resident_stt, transcription
 
 ORIGIN = "http://127.0.0.1:59452"
 AUDIO = {"mime_type": "audio/webm;codecs=opus", "data_base64": base64.b64encode(b"synthetic").decode()}
@@ -64,12 +65,17 @@ def test_one_resident_model_drives_http_dictation_and_agent_audio(tmp_path, monk
         }
         raw = client.post("/api/speech/transcribe", json={"audio": AUDIO, **options})
         assert raw.status_code == 200, raw.text
+        trace = raw.json()["trace"]
         assert raw.json() == {"text": "Haz una transferencia", "language": "es", "duration_s": 0.9,
-                              "ms": raw.json()["ms"], "engine": "faster-whisper"}
-        assert raw.json()["ms"] >= 0
+                              "ms": raw.json()["ms"], "engine": "faster-whisper", "trace": trace,
+                              "model": "small", "gpu": 1}
+        assert trace["route"] == "resident" and trace["gpu"] == 1 and trace["model"] == "small"
+        assert trace["fallback_reason"] is None and trace["family_ms"] is None
+        assert raw.json()["ms"] >= trace["input_ms"] + trace["queue_ms"]
         shaped = client.post("/api/dictation/understand", json={"audio": AUDIO, "version": VERSION, **options})
         assert shaped.status_code == 200, shaped.text
         assert shaped.json()["raw_transcript"] == "Concepto cena"
+        assert shaped.json()["transcription_trace"]["model"] == "small"
         source = tmp_path / "fixture.webm"
         source.write_bytes(b"synthetic")
         assert client.post("/api/speech/transcribe", json={"path": str(source)}).status_code == 401
@@ -112,6 +118,9 @@ def test_load_failure_releases_gpu_and_uses_family_with_same_hints(tmp_path, mon
         reply = client.post("/api/speech/transcribe", json=request)
         assert reply.status_code == 200 and reply.json()["engine"] == "family", reply.text
         assert reply.json()["duration_s"] == 1.2
+        trace = reply.json()["trace"]
+        assert trace["route"] == "family" and trace["fallback_reason"] == "resident_model_load_failed"
+        assert trace["gpu"] is trace["model"] is None and trace["family_ms"] >= 0
         assert client.post("/api/speech/transcribe", json={**request, "fallback": False}).status_code == 503
         assert client.get("/api/health").json()["stt"]["state"] == "unavailable"
     assert lease.state == "released" and len(attempts) == len(copied) == 1
@@ -218,6 +227,7 @@ def test_cuda_failure_while_consuming_segments_releases_model(tmp_path, monkeypa
         response = client.post("/api/speech/transcribe", json={"audio": AUDIO})
         assert response.status_code == 200
         assert response.json()["engine"] == "family" and response.json()["text"] == "Concepto cena"
+        assert response.json()["trace"]["fallback_reason"] == "resident_inference_failed"
         assert client.get("/api/health").json()["stt"]["warm"] is False
         assert lease.state == "released"
 
@@ -228,19 +238,21 @@ def test_startup_runs_a_complete_decode_before_reporting_warm(tmp_path, monkeypa
 
     monkeypatch.delenv("CYRANO_STT_PREWARM", raising=False)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    entered, release = Event(), Event()
-    loads = []
+    entered, release, ready = Event(), Event(), Event()
+    loads, decodes = [], []
     held = LeaseDouble()
 
     def transcribe(audio, **options):
-        with wave.open(audio, "rb") as wav:
-            assert (wav.getnchannels(), wav.getframerate(), wav.getnframes()) == (1, 16_000, 16_000)
-        assert options["language"] == "es" and options["vad_filter"] is False
+        if audio.getvalue() != b"synthetic":
+            with wave.open(audio, "rb") as wav:
+                assert (wav.getnchannels(), wav.getframerate(), wav.getnframes()) == (1, 16_000, 16_000)
+            assert options["language"] == "es" and options["hotwords"]
+            decodes.append(options["vad_filter"])
 
         def segments():
             entered.set()
             assert release.wait(5)
-            yield SimpleNamespace(text="warm-up text")
+            yield SimpleNamespace(text="fixture")
 
         return segments(), SimpleNamespace(language="es", duration=1.0)
 
@@ -250,17 +262,23 @@ def test_startup_runs_a_complete_decode_before_reporting_warm(tmp_path, monkeypa
 
     resident = resident_stt.ResidentSpeech("large-v3-turbo", tmp_path, loader=load, hub_client=hub_double(lambda **_: held))
     app = main.create_app(59452, data_dir=tmp_path, resident_stt=resident)
-    with TestClient(app, base_url=ORIGIN) as client:
+    def first_turn():
+        with TestClient(app, base_url=ORIGIN) as client:
+            ready.set()
+            assert client.get("/api/health").json()["stt"]["warm"] is True
+            assert decodes == [False, True]
+            assert client.post("/api/speech/transcribe", json={"audio": AUDIO}).json()["text"] == "fixture"
+
+    with ThreadPoolExecutor(max_workers=1) as caller:
+        turn = caller.submit(first_turn)
         try:
             assert entered.wait(5)
-            status = client.get("/api/health").json()["stt"]
-            assert status == {"engine": "faster-whisper", "model": "large-v3-turbo", "gpu": 1,
-                              "warm": False, "state": "warming"}
+            assert not ready.is_set()
+            assert resident.health()["state"] == "warming"
         finally:
             release.set()
-        resident.executor.submit(lambda: None).result(timeout=5)
-        assert client.get("/api/health").json()["stt"]["warm"] is True
-        assert loads == [("large-v3-turbo", tmp_path, 1)]
+        turn.result(timeout=5)
+    assert loads == [("large-v3-turbo", tmp_path, 1)]
     assert held.state == "released"
 
 
@@ -299,6 +317,9 @@ def test_default_model_fallthrough_uses_small_before_common(tmp_path, monkeypatc
             result = client.post("/api/speech/transcribe", json=request)
             assert result.status_code == 200, result.text
             assert result.json()["text"] == "A Lucía"
+            trace = result.json()["trace"]
+            assert trace["route"] == "resident" and trace["model"] == "small" and trace["gpu"] == 1
+            assert trace["fallback_reason"] == "resident_model_load_failed"
         assert client.get("/api/health").json()["stt"]["model"] == "small"
         assert client.get("/api/health").json()["stt"]["warm"]
     assert loads == [(name, tmp_path / "models" / "whisper", 1) for name in ("large-v3-turbo", "small")]
@@ -338,8 +359,6 @@ def test_both_local_models_can_fail_before_a_single_common_call(tmp_path, monkey
 
 
 def test_expired_partial_stops_consumption_after_first_native_segment(tmp_path, monkeypatch):
-    import pytest
-
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     started, release = Event(), Event()
     continued = []
@@ -375,3 +394,111 @@ def test_expired_partial_stops_consumption_after_first_native_segment(tmp_path, 
     finally:
         resident.close()
     assert continued == []
+
+
+def test_route_distinguishes_lease_timeout_from_failed_inference(tmp_path, monkeypatch):
+    from cyrano_hoard.hoard_link.lease import LeaseTimeout
+
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    def reserve(**_options):
+        raise LeaseTimeout("Synthetic lease contention")
+
+    def load(*_args):
+        pytest.fail("No model may load without a lease")
+
+    resident = resident_stt.ResidentSpeech("large-v3-turbo", tmp_path, loader=load, hub_client=hub_double(reserve))
+    common = lambda *_a, **_kw: {"ok": True, "text": "fixture"}
+    app = main.create_app(59452, data_dir=tmp_path, transcriber=common, resident_stt=resident)
+    with TestClient(app, base_url=ORIGIN) as client:
+        for _ in range(2):  # The retry interval retains the actual failure reason.
+            result = client.post("/api/speech/transcribe", json={"audio": AUDIO}).json()
+            assert result["engine"] == "family"
+            assert result["trace"]["fallback_reason"] == "resident_lease_timeout"
+
+
+def test_elapsed_trace_separates_input_queue_decode_and_outer_delay(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    now = 10.0
+
+    def clock():
+        return now
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    for module, attr in ((main, "perf_counter"), (transcription, "perf_counter"), (resident_stt, "monotonic")):
+        monkeypatch.setattr(module, attr, clock)
+
+    decode_upload = transcription._decode_upload
+
+    def decode(audio):
+        advance(0.010)
+        return decode_upload(audio)
+
+    def transcribe(*_args, **_options):
+        advance(1.337)
+        return [SimpleNamespace(text="fixture")], SimpleNamespace(language="es", duration=1.0)
+
+    monkeypatch.setattr(transcription, "_decode_upload", decode)
+    resident = resident_stt.ResidentSpeech(
+        "large-v3-turbo", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=transcribe),
+        hub_client=hub_double(lambda **_: LeaseDouble()),
+    )
+    submit = resident.executor.submit
+
+    def queued(fn):
+        def delayed():
+            advance(0.350)
+            return fn()
+        return submit(delayed)
+
+    monkeypatch.setattr(resident.executor, "submit", queued)
+    with TestClient(main.create_app(59452, data_dir=tmp_path, resident_stt=resident), base_url=ORIGIN) as client:
+        capture_stop = clock()
+        advance(3.503)
+        response = client.post("/api/speech/transcribe", json={"audio": AUDIO})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ms"] == pytest.approx(1697)
+    assert body["trace"]["input_ms"] == pytest.approx(10)
+    assert body["trace"]["queue_ms"] == pytest.approx(350)
+    assert body["trace"]["resident_ms"] == pytest.approx(1337)
+    server_ms = float(response.headers["Server-Timing"].split("=")[1])
+    assert server_ms == pytest.approx(1697)
+    assert (clock() - capture_stop) * 1000 - server_ms == pytest.approx(3503)
+
+
+def test_common_fallback_identifies_queue_budget_expiry_without_a_duplicate_decode(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    entered, release = Event(), Event()
+    decoded, common_calls = [], []
+
+    def transcribe(audio, **_options):
+        decoded.append(audio.read())
+        entered.set()
+        assert release.wait(5)
+        return [SimpleNamespace(text="first")], SimpleNamespace(language="es", duration=1.0)
+
+    def common(_path, **_options):
+        common_calls.append("called")
+        return {"ok": True, "text": "second"}
+
+    resident = resident_stt.ResidentSpeech(
+        "large-v3-turbo", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=transcribe),
+        hub_client=hub_double(lambda **_: LeaseDouble()),
+    )
+    app = main.create_app(59452, data_dir=tmp_path, transcriber=common, resident_stt=resident)
+    with TestClient(app, base_url=ORIGIN) as client, ThreadPoolExecutor(max_workers=1) as caller:
+        first = caller.submit(resident.recognize, b"first", language="es", prompt="", hotwords="", vad=True, timeout=5)
+        try:
+            assert entered.wait(5)
+            result = client.post("/api/speech/transcribe", json={"audio": AUDIO, "timeout_s": 0.5}).json()
+            assert result["text"] == "second" and result["trace"]["route"] == "family"
+            assert result["trace"]["fallback_reason"] == "resident_queue_timeout"
+            assert result["trace"]["queue_ms"] >= 200 and result["trace"]["resident_ms"] == 0
+        finally:
+            release.set()
+        assert first.result(timeout=5) == ("first", "es", 1.0)
+    assert decoded == [b"first"] and common_calls == ["called"]

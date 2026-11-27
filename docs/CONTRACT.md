@@ -36,7 +36,8 @@ Use **POST /api/dictation/understand** for a single utterance or open a session 
   "changed": ["amount_cents", "destination_contact_id"],
   "is_final": true,
   "warnings": [],
-  "timings_ms": {"transcription": null, "rules": 1.2, "validation": 0.2, "total": 1.5}
+  "timings_ms": {"transcription": null, "rules": 1.2, "rewrite": 0, "validation": 0.2, "total": 1.5},
+  "transcription_trace": null
 }
 ```
 
@@ -103,11 +104,20 @@ Use `POST /api/speech/transcribe` or the read-only MCP tool `speech_transcribe` 
 
 The optional arguments are `language`, `vocabulary`, `context`, `initial_prompt`, `vad` (default true), `fallback` (default true) and `timeout_s` (0.5–45). Context contact and account names become recognition hints. The resident engine applies both the initial prompt and hotwords. A caller that handles its own fallback can pass `fallback:false`.
 
-The response contains `text`, `language`, `duration_s` (null when unavailable), `ms` and `engine` (`faster-whisper` or `family`). Silence yields an empty text result. Dictation uses the same adapter and reports silence as `no_speech`.
+The response contains `text`, `language`, `duration_s` (null when unavailable), `ms`, `engine` (`faster-whisper` or `family`) and `trace`. The response also carries `model` and `gpu` directly so a caller can label this specific turn without consulting health. Audio dictation exposes the trace as `transcription_trace`. Silence yields empty raw text or the dictation error `no_speech`. The dictation error and an unavailable transcription both include `trace` in their error details.
 
-`GET /api/health` exposes `stt.engine`, `stt.model`, `stt.gpu`, `stt.warm` and `stt.state`. The worker loads `large-v3-turbo` on GPU 1 and completes a synthetic transcription at startup. Health reports the active model, or the preferred model before loading, and sets `warm:true` after a successful decode. If the preferred model fails, the worker tries `small` on the same GPU before using the common transcription service. Requests share one inference worker. A timeout drops queued work and is checked between decoded segments. `fallback:false` disables the common service while keeping the local model reserve.
+| Trace field | Meaning |
+|---|---|
+| `route` | `resident`, `family` (the common service), or `unavailable` on failure |
+| `model`, `gpu` | The model and GPU that actually recognized the utterance on the resident path. Both are null for family results. |
+| `fallback_reason` | Why the primary path was not used, for example `resident_lease_timeout`, `resident_model_load_failed`, `resident_inference_failed`, `resident_queue_timeout`, or `resident_disabled`. A successful alternate resident model retains the primary failure reason. |
+| `input_ms`, `queue_ms`, `resident_ms`, `family_ms` | Input and hint preparation, wait for the resident worker, its elapsed work excluding the queue, and common-service time. A phase that did not run is null. |
 
-Production startup (`python -m cyrano_hoard` or `cyrano-hoard`) resolves the Hub address and passes an explicit `hub_client` to the app factory. Programmatic construction with `create_app(...)` or `ResidentSpeech.from_env(...)` defaults to `NO_HUB`. The resident reports `stt.state: "no_hub"` (sin Hub) when enabled, and skips GPU reservation, model load and startup warm-up. The common transcription service also requires a client. Audio without a resident or an explicit transcriber returns 503; text and session operations remain available. Tests can pass a `transcriber` or a `hub_client` double. A resident client double exposes `available` and `reserve(**options)`, which returns an unacquired lease.
+The transcription `ms` covers preparation and recognition inside the speech adapter. Dictation `timings_ms` splits transcription, deterministic rules, rewrite processing and validation. A schema keeps rewrite time at zero unless the caller explicitly selects `context.edit_mode: "command"`. Use the HTTP `Server-Timing` metric `boltagon` to separate the app's request handling time from client and proxy work.
+
+`GET /api/health` exposes `stt.engine`, `stt.model`, `stt.gpu`, `stt.warm` and `stt.state`. Startup exercises free and structured dictation with local rules and schema validation. The worker loads `large-v3-turbo` on GPU 1 and initializes decoding and VAD with synthetic audio. Startup waits up to 20 seconds for the resident before allowing requests while warm-up continues. Health reports the active model, or the preferred model before loading, and sets `warm:true` after a successful decode. If the preferred model fails, the worker tries `small` on the same GPU before using the common transcription service. Requests share one inference worker. A timeout drops queued work and is checked between decoded segments. `fallback:false` disables the common service while keeping the local model reserve.
+
+Production startup (`python -m cyrano_hoard` or `cyrano-hoard`) resolves the Hub address and passes an explicit `hub_client` to the app factory. On Windows the serving process starts at Above Normal CPU priority. Configure `CYRANO_CPU_PRIORITY` in the Hub's `launch_overrides.cyrano.env`. Set it to `normal` for Normal or `inherit` to keep the launcher's priority. The app can start if the OS refuses the change. Programmatic construction with `create_app(...)` or `ResidentSpeech.from_env(...)` defaults to `NO_HUB`. The resident reports `stt.state: "no_hub"` (sin Hub) when enabled, and skips GPU reservation, model load and startup warm-up. The common transcription service also requires a client. Audio without a resident or an explicit transcriber returns 503; text and session operations remain available. Tests can pass a `transcriber` or a `hub_client` double. A resident client double exposes `available` and `reserve(**options)`, which returns an unacquired lease.
 
 ## Incremental dictation
 
