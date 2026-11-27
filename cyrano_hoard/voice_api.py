@@ -16,7 +16,7 @@ from pydantic import Field, field_validator
 from . import APP_ID
 from .contract import WireModel
 from .hoard_link.agentkit import AppError, Tool, ann
-from .voice import VERSION, Clip, ResidentVoice, VoiceError, VoiceJob
+from .voice import VERSION, Clip, PcmBlock, ResidentVoice, VoiceError, VoiceJob
 from .voice_engine import VoiceSettings
 
 JobID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -58,6 +58,11 @@ class VoiceCancelArguments(WireModel):
     undo_token: JobID
 
 
+class VoicePowerArguments(WireModel):
+    version: Literal["cyrano.voice/v0"] = VERSION
+    paused: bool
+
+
 def as_app_error(error: VoiceError) -> AppError:
     wire = error.wire()
     details = {"version": VERSION, "message_es": wire["message_es"]}
@@ -90,20 +95,21 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
             yield line({"type": "end", **job_links(value)})
             return
         if kind == "start":
-            assert isinstance(value, float)
+            assert isinstance(value, float) and job.buffer_target_s is not None
             yield line({
                 "type": "start", "version": VERSION, "job_id": job.id, "encoding": "pcm_s16le",
                 "sample_rate": voice.sample_rate, "channels": 1, "buffer_ms": value * 1000,
                 "buffer_frames": round(value * voice.sample_rate),
+                "buffer_target_ms": job.buffer_target_s * 1000, "buffer_rtf": job.buffer_rtf,
             })
         else:
-            assert isinstance(value, Clip)
+            assert isinstance(value, (Clip, PcmBlock))
             block_frames = max(1, voice.sample_rate // 2)
             for offset in range(0, value.frames, block_frames):
-                if job.stop.is_set():
-                    break
                 frames = min(block_frames, value.frames - offset)
                 pcm = await run_in_threadpool(value.pcm, offset, frames)
+                if job.stop.is_set():
+                    break
                 yield line({"type": "audio", "offset_frames": frame_offset, "frames": frames,
                             "data_base64": b64encode(pcm).decode("ascii")})
                 frame_offset += frames
@@ -138,6 +144,13 @@ def voice_entry_points(voice: ResidentVoice) -> tuple[APIRouter, tuple[Tool, ...
             health["job"] = job_links(voice.view(get(job_id)))
         return health
 
+    @router.post("/power")
+    def power(args: VoicePowerArguments) -> dict:
+        try:
+            return voice.power(paused=args.paused)
+        except VoiceError as exc:
+            raise as_app_error(exc) from exc
+
     @router.delete("/jobs/{job_id}")
     def cancel(job_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]) -> dict:
         try:
@@ -169,4 +182,6 @@ def voice_entry_points(voice: ResidentVoice) -> tuple[APIRouter, tuple[Tool, ...
              VoiceStatusArguments, ann(read_only=True), lambda _, args: status(args.job_id), capped=False),
         Tool("voice_cancel", "Cancel a voice job with its undo token / Cancelar una locución con su token.",
              VoiceCancelArguments, ann(idempotent=True), lambda _, args: cancel(args.undo_token), capped=False),
+        Tool("voice_power", "Pause voice and release its process, or resume voice / Pausar y liberar el proceso de voz o reanudarlo.",
+             VoicePowerArguments, ann(idempotent=True), lambda _, args: power(args), timeout_s=20, capped=False),
     )

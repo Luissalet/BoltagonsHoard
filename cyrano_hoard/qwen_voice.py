@@ -6,12 +6,14 @@ import gc
 import hashlib
 import json
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
 from .hub_client import NO_HUB, HubClient
-from .voice_engine import VoiceHubUnavailable, VoiceSettings, VoiceStopped, pcm16le, reserve_voice_gpu, resample_pcm16
+from .voice_engine import (VoiceHubUnavailable, VoiceSettings, VoiceStopped, check_voice_gpu_uuid, pcm16le,
+                           reserve_voice_gpu, resample_pcm16)
 
 WARM_TEXT = "Vale, lo apunto."
 CHUNK_SIZE = 4
@@ -80,6 +82,14 @@ class QwenVoiceEngine:
         visible = os.getenv("CUDA_VISIBLE_DEVICES")
         device = cuda_ordinal(self.config.gpu, visible)
         self._held = reserve_voice_gpu(self.config.vram_mb, gpu=self.config.gpu, hub_client=self._hub_client)
+        self._load_device(stop, visible, device)
+
+    def load_reserved(self, stop: Event) -> None:
+        """Load in the child after its owner passes the matching lease."""
+        visible = os.getenv("CUDA_VISIBLE_DEVICES")
+        self._load_device(stop, visible, cuda_ordinal(self.config.gpu, visible))
+
+    def _load_device(self, stop: Event, visible: str | None, device: int) -> None:
         if stop.is_set():
             raise VoiceStopped()
 
@@ -90,13 +100,23 @@ class QwenVoiceEngine:
         count = torch.cuda.device_count()
         if count <= device or (visible is not None and count != len(visible.split(","))):
             raise RuntimeError("Qwen3-TTS cannot resolve its reserved CUDA device")
+        check_voice_gpu_uuid(torch, device)
         torch.cuda.set_device(device)
         self._model = FasterQwen3TTS.from_pretrained(
             str(self.config.model_dir), device=f"cuda:{device}", dtype=torch.bfloat16,
             attn_implementation="sdpa", local_files_only=True,
         )
 
+    def stream_pcm(self, text: str, settings: VoiceSettings, stop: Event) -> Iterator[bytes]:
+        if settings.speed != 1.0:
+            yield self.synthesize(text, settings, stop)
+            return
+        yield from self._native_pcm(text, settings, stop)
+
     def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes:
+        return resample_pcm16(b"".join(self._native_pcm(text, settings, stop)), settings.speed)
+
+    def _native_pcm(self, text: str, settings: VoiceSettings, stop: Event) -> Iterator[bytes]:
         if stop.is_set():
             raise VoiceStopped()
         assert self._model is not None
@@ -105,17 +125,16 @@ class QwenVoiceEngine:
             text=text, language=language, ref_audio=str(self.config.reference_wav),
             ref_text=self.config.reference_text, xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE,
         )
-        pcm = bytearray()
         try:
             for samples, rate, _ in blocks:
                 if stop.is_set():
                     raise VoiceStopped()
                 if rate != self.sample_rate:
                     raise RuntimeError(f"Expected {self.sample_rate} Hz audio from Qwen3-TTS")
-                pcm.extend(pcm16le(samples))
+                if pcm := pcm16le(samples):
+                    yield pcm
         finally:
             blocks.close()
-        return resample_pcm16(bytes(pcm), settings.speed)
 
     def close(self) -> None:
         self._model = None

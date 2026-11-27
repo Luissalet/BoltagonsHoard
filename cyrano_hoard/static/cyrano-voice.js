@@ -1,6 +1,7 @@
 /** Play PCM from a versioned voice stream using the caller's active AudioContext. */
 const VERSION = "cyrano.voice/v0";
 const LEAD_S = 0.025;
+const DEFAULT_STARTUP_BUFFER_MS = 550;
 
 export class VoicePlaybackError extends Error {
   constructor(code, message, messageEs) {
@@ -36,7 +37,10 @@ async function* readEvents(body) {
   }
 }
 
-export async function playVoiceStream(url, { context, signal, onUnderrun } = {}) {
+export async function playVoiceStream(url, { context, signal, onUnderrun, startupBufferMs } = {}) {
+    if (startupBufferMs !== undefined && (typeof startupBufferMs !== "number" || !(startupBufferMs >= 0))) {
+      throw new RangeError("startupBufferMs must be non-negative");
+    }
   if (context?.state !== "running") {
     throw new VoicePlaybackError(
       "audio_context_inactive", "Start the AudioContext before playing speech.", "Activa AudioContext antes de reproducir la voz.",
@@ -52,6 +56,7 @@ export async function playVoiceStream(url, { context, signal, onUnderrun } = {})
 
   let format;
   let received = 0;
+  let playbackThreshold;
   let nextAt;
   let end;
   let resolvePlayback;
@@ -97,6 +102,10 @@ export async function playVoiceStream(url, { context, signal, onUnderrun } = {})
           Number.isInteger(event.sample_rate) && event.sample_rate > 0 &&
           Number.isInteger(event.buffer_frames) && event.buffer_frames > 0) {
         format = event;
+        const advisedMs = event.buffer_target_ms > 0 ? event.buffer_target_ms
+          : event.buffer_rtf > 1 ? Infinity : DEFAULT_STARTUP_BUFFER_MS;
+        playbackThreshold = startupBufferMs === undefined && event.buffer_target_ms === undefined
+          ? event.buffer_frames : Math.ceil((startupBufferMs ?? advisedMs) * event.sample_rate / 1000);
         continue;
       }
       if (event.type !== "audio" || !format || event.offset_frames !== received ||
@@ -112,7 +121,7 @@ export async function playVoiceStream(url, { context, signal, onUnderrun } = {})
       received += event.frames;
       if (nextAt === undefined) {
         pending.push(buffer);
-        if (received >= format.buffer_frames) {
+        if (received >= playbackThreshold) {
           for (const part of pending) schedule(part);
           pending.length = 0;
         }
@@ -124,9 +133,10 @@ export async function playVoiceStream(url, { context, signal, onUnderrun } = {})
     if (end.state !== "succeeded") {
       throw new VoicePlaybackError(end.error?.code, end.error?.message, end.error?.message_es);
     }
-    if (!format || pending.length || received !== Math.round(end.duration_s * format.sample_rate)) {
+    if (!format || !received || received !== Math.round(end.duration_s * format.sample_rate)) {
       throw invalidStream();
     }
+    for (const part of pending) schedule(part);
     if (playing.size) await new Promise(resolve => { resolvePlayback = resolve; });
     signal?.throwIfAborted();
     return end;

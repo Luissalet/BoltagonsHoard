@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from asyncio import wait_for, wrap_future
 from contextlib import asynccontextmanager
 from functools import partial
 from importlib import import_module
@@ -24,7 +25,8 @@ from . import probar
 from .contract import (
     Ambiguity, AudioArguments, DictationOptions, DictationRequest, DictationResult, FieldValue,
     RulesResult, SessionAgentFix, SessionAgentTurn, SessionAgentUndo, SessionFix, SessionOpen,
-    SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments, Timings, UploadTurn,
+    SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments,
+    Timings, UploadTurn,
     checked_fields, checked_operations,
 )
 from .hoard_link import skills
@@ -35,8 +37,9 @@ from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
 from .hub_audit import HubAudit, env_enabled
 from .hub_client import NO_HUB, HubClient
-from .resident_stt import ResidentSpeech
+from .resident_stt import ResidentSpeech, ResidentUnavailable
 from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
+from .rules.end_turn import EndTurnRequest, EndTurnResult, end_turn
 from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .transcription import SpeechTranscription, Transcriber, require_text
@@ -46,6 +49,9 @@ from .voice_gateway import FILE_PROVIDER, TTS_PROVIDER, VoiceGateway
 
 PACKAGE = Path(__file__).resolve().parent
 STATIC = PACKAGE / "static"
+# Keep startup responsive even if the host cannot finish loading a native model.
+STT_STARTUP_WAIT_S = 20
+log = logging.getLogger(__name__)
 
 
 class _DockOrigins:
@@ -79,16 +85,20 @@ def _rules(text: str, options: DictationOptions) -> RulesResult:
 
 
 def _understand(
-    text: str, options: DictationOptions, start: float, transcription: float | None, is_final: bool,
-    *, rewrite_model: RewriteModel,
+    text: str, options: DictationOptions, start: float, transcription: SpeechResult | None, is_final: bool,
+    *, rewrite_model: RewriteModel | None,
 ) -> DictationResult:
     rules_start = perf_counter()
     output = _rules(text, options)
     rules_end = perf_counter()
-    if is_final and not output.operations:
+    rewrite_ms = 0.0
+    # A schema selects deterministic extraction, except for an explicit command from the caller.
+    rewrite_requested = "field_schema" not in options.model_fields_set or options.context.get("edit_mode") == "command"
+    if rewrite_model is not None and is_final and rewrite_requested and not output.operations:
         rewritten = rewrite_turn(output.text, options, rewrite_model)
         if rewritten is not None:
             output = rewritten
+        rewrite_ms = (perf_counter() - rules_end) * 1000
     validation_start = perf_counter()
     schema = options.field_schema
     fields = {}
@@ -114,10 +124,32 @@ def _understand(
         missing=[name for name in schema.get("required", []) if name not in fields],
         ambiguous=ambiguous, changed=list(fields), is_final=is_final, warnings=output.warnings,
         timings_ms=Timings(
-            transcription=transcription, rules=(rules_end - rules_start) * 1000,
+            transcription=transcription.ms if transcription is not None else None,
+            rules=(rules_end - rules_start) * 1000, rewrite=rewrite_ms,
             validation=(end - validation_start) * 1000, total=(end - start) * 1000,
         ),
+        transcription_trace=transcription.trace if transcription is not None else None,
     )
+
+
+def _warm_dictation() -> None:
+    """Exercise local free dictation and schema validation before accepting requests."""
+    schema = {"type": "object", "properties": {
+        "amount_cents": {"type": "integer"},
+        "concept": {"type": "string"},
+        "destination_contact_id": {"type": "string"},
+        "source_account_id": {"type": "string"},
+    }, "required": ["amount_cents", "concept", "destination_contact_id", "source_account_id"]}
+    context = {
+        "contacts": [{"id": "ana", "name": "Ana Prueba"}],
+        "accounts": [{"id": "diaria", "name": "Cuenta diaria"}],
+    }
+    for text, options in (
+        ("Nota de prueba", DictationOptions()),
+        ("Transfiere veinte euros a Ana Prueba con el concepto prueba desde Cuenta diaria",
+         DictationOptions(schema=schema, context=context)),
+    ):
+        _understand(text, options, perf_counter(), None, True, rewrite_model=None)
 
 
 def create_app(
@@ -149,8 +181,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         try:
+            warmup = None
             if resident is not None and os.getenv("CYRANO_STT_PREWARM", "1") != "0":
-                resident.warm()
+                warmup = resident.warm()
+            await run_in_threadpool(_warm_dictation)
+            if warmup is not None:
+                try:
+                    await wait_for(wrap_future(warmup), timeout=STT_STARTUP_WAIT_S)
+                except TimeoutError:
+                    log.warning("Resident speech is still warming; requests can use common transcription")
+                except ResidentUnavailable:
+                    # When the resident cannot start, text and common speech stay available.
+                    pass
             voice.start()
             yield
         finally:
@@ -172,7 +214,19 @@ def create_app(
         app.add_middleware(
             CORSMiddleware, allow_origins=origins,
             allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"],
+            expose_headers=["Server-Timing"],
         )
+
+    @app.middleware("http")
+    async def dictation_request_timing(request: Request, call_next):
+        if request.method != "POST" or not request.url.path.startswith(
+            ("/api/dictation/", "/api/speech/", "/api/agent/call"),
+        ):
+            return await call_next(request)
+        start = perf_counter()
+        response = await call_next(request)
+        response.headers.append("Server-Timing", f"boltagon;dur={(perf_counter() - start) * 1000:.2f}")
+        return response
 
     @app.exception_handler(AppError)
     async def app_error(_: Request, exc: AppError) -> JSONResponse:
@@ -199,13 +253,13 @@ def create_app(
         if turn.audio is None:
             assert turn.text is not None
             return understand_turn(turn.text, options, start, None, turn.is_final)
-        text = require_text(speech.upload(turn.audio, options))
-        return understand_turn(text, options, start, (perf_counter() - start) * 1000, turn.is_final)
+        transcription = speech.upload(turn.audio, options)
+        return understand_turn(require_text(transcription), options, start, transcription, turn.is_final)
 
     def from_file(path: str, options: DictationOptions, is_final: bool) -> DictationResult:
         start = perf_counter()
-        text = require_text(speech.file(path, options))
-        return understand_turn(text, options, start, (perf_counter() - start) * 1000, is_final)
+        transcription = speech.file(path, options)
+        return understand_turn(require_text(transcription), options, start, transcription, is_final)
 
     def raw_speech(args: SpeechRequest) -> SpeechResult:
         settings = dict(initial_prompt=args.initial_prompt, vad=args.vad, fallback=args.fallback, timeout_s=args.timeout_s)
@@ -219,6 +273,11 @@ def create_app(
         if args.path is not None and not check_bearer(request.headers.get("authorization"), token):
             raise AppError("unauthorized", "A family token is required to read a local audio file.", status=401)
         return raw_speech(args)
+
+    @app.post("/api/dictation/end-turn", response_model=EndTurnResult)
+    def assess_end_turn(args: EndTurnRequest) -> EndTurnResult:
+        interpretation = _understand(args.text, args, perf_counter(), None, False, rewrite_model=None)
+        return end_turn(args, interpretation)
 
     @app.post("/api/dictation/understand", response_model=DictationResult)
     def understand(request: DictationRequest) -> DictationResult:
@@ -271,6 +330,9 @@ def create_app(
              SpeechNormalizeArguments, ann(read_only=True), lambda _, args: speech_normalize(args), capped=False),
         Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
+        Tool("dictation_end_turn",
+             "Propose an end-of-turn pause from provisional text / Proponer el corte con texto provisional.",
+             EndTurnRequest, ann(read_only=True), lambda _, args: assess_end_turn(args), capped=False),
         Tool("dictation_understand",
              "Clean dictation, extract fields or suggest tone edits on context.draft / "
              "Limpiar dictado, extraer campos o proponer cambios de tono sobre context.draft.",

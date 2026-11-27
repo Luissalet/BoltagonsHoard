@@ -307,6 +307,7 @@ def test_explicit_rewrite_in_session_can_be_undone_and_preserves_typed_fields(tm
         undone = client.post(route + "/undo", json={"undo_token": edited["undo_token"]}).json()
     assert edited["result"]["fields"] == fixed["result"]["fields"]
     assert edited["result"]["edits"][0]["text"] == "Te informo de que "
+    assert edited["result"]["timings_ms"]["rewrite"] > 0
     assert undone["result"]["edits"] == []
     assert undone["result"]["fields"] == fixed["result"]["fields"]
     assert len(model.calls) == 1

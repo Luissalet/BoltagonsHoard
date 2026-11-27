@@ -130,6 +130,21 @@
         "type": "string"
       }
     },
+    "transcription_trace": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["route", "input_ms"],
+      "properties": {
+        "route": {"enum": ["resident", "family", "unavailable"]},
+        "fallback_reason": {"type": ["string", "null"]},
+        "model": {"type": ["string", "null"]},
+        "gpu": {"type": ["integer", "null"], "minimum": 0},
+        "input_ms": {"type": "number", "minimum": 0},
+        "queue_ms": {"type": ["number", "null"], "minimum": 0},
+        "resident_ms": {"type": ["number", "null"], "minimum": 0},
+        "family_ms": {"type": ["number", "null"], "minimum": 0}
+      }
+    },
     "timings_ms": {
       "type": "object",
       "required": [
@@ -148,6 +163,10 @@
           "minimum": 0
         },
         "rules": {
+          "type": "number",
+          "minimum": 0
+        },
+        "rewrite": {
           "type": "number",
           "minimum": 0
         },

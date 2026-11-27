@@ -1,6 +1,6 @@
 # Resident text to speech
 
-The resident worker serves a FIFO queue, WAV cache and buffered PCM stream. Qwen3-TTS 0.6B is the default with local weights and a configured reference voice. VoxCPM2 is selectable in configuration. Both use the same tools, cache directory and playback protocol. Each engine and PCM format has its own cache namespace. The CPU-only tone or silence double simulates synthesis time for automated tests.
+The service owns the FIFO queue, WAV cache and buffered PCM stream. Qwen3-TTS 0.6B is the default with local weights and a configured reference voice. VoxCPM2 is selectable in configuration. Both synthesize in an owned child reached through private pipes. Each engine and PCM format has its own cache namespace. The CPU-only tone or silence double simulates synthesis time for automated tests.
 
 ## Configure the worker
 
@@ -10,6 +10,10 @@ The resident worker serves a FIFO queue, WAV cache and buffered PCM stream. Qwen
 | `CYRANO_TTS_PREWARM` | `1` for `qwen3-tts`, `0` for other engines | Set `1` to load on startup and synthesize a short warm-up utterance on Qwen3-TTS or VoxCPM2. With `0`, the first cache miss loads the engine |
 | `CYRANO_TTS_PRELOAD` | `0` | Set `1` to prepare “Vale.”, “Un momento.”, “Okay.” and “One moment.” on startup in the default voice at speed 1 |
 | `CYRANO_TTS_CACHE_DIR` | `<data>/voice-cache` | Directory for reusable mono PCM16 WAV files |
+| `CYRANO_TTS_PYTHON` | Service interpreter | Absolute path to the voice interpreter. Use a separate environment with the voice runtime in production |
+| `CYRANO_TTS_EXPECTED_GPU_UUID` | unset | Optional physical GPU UUID to check before loading voice weights |
+| `CYRANO_TTS_WORKER_LOAD_TIMEOUT_S` | `240` | Seconds allowed for the child to start and load weights |
+| `CYRANO_TTS_WORKER_CALL_TIMEOUT_S` | `120` | Seconds allowed for each engine inference call, including the warm-up utterance |
 | `CYRANO_TTS_QUEUE_LIMIT` | `8` | Maximum waiting jobs. The active job is separate |
 | `CYRANO_TTS_DRAIN_ON_CLOSE` | `0` | Set `1` to finish accepted work on shutdown. The default cancels queued jobs and signals the active engine to stop |
 | `CYRANO_TTS_DOUBLE_RTF` | `0` | Simulated generation seconds per audio second |
@@ -18,7 +22,9 @@ The resident worker serves a FIFO queue, WAV cache and buffered PCM stream. Qwen
 
 Load, synthesis and release run on the same worker thread. The service applies its shutdown policy before the web server waits for active streams. A second stop signal cancels the queue. Cache hits can succeed without loading the engine, including after a restart when startup preparation is disabled.
 
-The product entry point resolves the Hub address at launch and passes a shared client to the voice and transcription workers. `create_app()` and `ResidentVoice.from_env()` accept `hub_client` explicitly. With Qwen3-TTS or VoxCPM2 configured and no client supplied, health reports `no_hub` and synthesis returns HTTP 503. This mode skips model loading, warm-up and phrase preload, and opens no sockets or GPU reservations. The CPU-only tone double remains available in-process.
+The product entry point resolves the Hub address at launch and passes a shared client to the service's voice and transcription workers. The service acquires, renews and releases voice admission and sends the matching lease ID, physical GPU and budget to its owned child. The child receives a one-device CUDA mask and uses ordinal 0. The service keeps its transcription interpreter. Torch loads only in the voice child. In Windows the child joins a job object before loading the model, and closing the service's last job handle terminates its workers. On normal release the service first requests child shutdown and gives it a bounded interval to exit.
+
+`create_app()` and `ResidentVoice.from_env()` accept `hub_client` explicitly. With a GPU voice configured and no client supplied, health reports `no_hub` and synthesis returns HTTP 503. This mode skips warm-up and phrase preload, and opens no child, socket or GPU reservation. The CPU-only tone double remains available in-process.
 
 All utterances go through [speech preparation](SPEECH-NORMALIZATION.md) in the selected locale before splitting text or looking it up in the cache. The same rules apply to warm-up and preload phrases. Cache keys include the prepared utterance with NFC and collapsed whitespace, `SYNTHESIS_PROFILE`, voice, locale, speed, engine revision and sample rate. Complete utterances and chunks are cached. Use `speech_normalize` to preview the spoken text. An invalid pronunciation dictionary returns `voice_normalization_failed` before inference. You can correct the dictionary and retry.
 
@@ -34,11 +40,11 @@ Provision the local Base snapshot, its speech tokenizer and a compatible `faster
 | `CYRANO_TTS_QWEN_GPU` | `2` | Physical GPU index, 1 or 2 |
 | `CYRANO_TTS_QWEN_VRAM_MB` | `4096` | GPU reservation in MiB |
 
-The worker reserves the configured GPU through the family service before loading the weights. For a GPU 2-only process, set `CUDA_VISIBLE_DEVICES=2`. To share GPU 1 with recognition, set `CYRANO_TTS_QWEN_GPU=1` and preserve CUDA ordinal 1 for the recognizer, for example with the native `0,1` mapping. The combined admission budget is 10,240 MiB, with 4,096 MiB for Qwen and 6,144 MiB for Whisper large-v3-turbo. The adapter emits PCM at 24 kHz and maps the contract's Spanish and English locales to the corresponding model languages. It serves the configured reference under `default`. The weights are Apache-2.0 and the Faster runtime is MIT. [Model snapshot](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) · [Runtime](https://github.com/andimarafioti/faster-qwen3-tts)
+The service reserves the configured GPU before creating the voice child. To share GPU 1 with recognition, set `CYRANO_TTS_QWEN_GPU=1` and preserve CUDA ordinal 1 in the service for the recognizer, for example with the native `0,1` mapping. The voice child gets its own singleton mask for GPU 1 and uses ordinal 0. The combined admission budget is 10,240 MiB, with 4,096 MiB for Qwen and 6,144 MiB for Whisper large-v3-turbo. The adapter emits PCM at 24 kHz and maps the contract's Spanish and English locales to the corresponding model languages. It serves the configured reference under `default`. The weights are Apache-2.0 and the Faster runtime is MIT. [Model snapshot](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) · [Runtime](https://github.com/andimarafioti/faster-qwen3-tts)
 
 ## Configure VoxCPM2
 
-VoxCPM2 needs a compatible installation of the voice runtime, PyTorch and CUDA. Start the process with `CUDA_VISIBLE_DEVICES=2` and `CYRANO_TTS_ENGINE=voxcpm2`. The adapter requires a GPU 2 lease from the family service before loading the model. The VoxCPM2 worker sees GPU 2 as CUDA ordinal 0. Run recognition that needs GPU 1 in its own process when using these CUDA settings. On Windows, a Triton installation outside the runtime's site-packages may need explicit `CC` and `CUDA_PATH` pointing to the wheel's TinyCC and CUDA toolchain. `TORCHINDUCTOR_COMPILE_THREADS=1` keeps compilation on one worker.
+VoxCPM2 needs a compatible installation of the voice runtime, PyTorch and CUDA in the configured voice interpreter. Set `CYRANO_TTS_ENGINE=voxcpm2` and ensure GPU 2 is allowed by the service's CUDA mask. The service acquires a GPU 2 lease before creating the child. The VoxCPM2 child sees GPU 2 as CUDA ordinal 0. On Windows, a Triton installation outside the runtime's site-packages may need explicit `CC` and `CUDA_PATH` pointing to the wheel's TinyCC and CUDA toolchain. `TORCHINDUCTOR_COMPILE_THREADS=1` keeps compilation on one worker.
 
 | Environment variable | Default | Effect |
 |---|---|---|
@@ -60,6 +66,7 @@ Requests and replies use `cyrano.voice/v0`. `voice_speak` shares the family TTS 
 | `voice_speak` | `POST /api/voice/speak` | Queue an utterance. Set `wait: true` to wait up to 55 seconds for the finished WAV |
 | `voice_status` | `GET /api/voice/status?job_id=…` | Read engine health and, optionally, the status of a job |
 | `voice_cancel` | `DELETE /api/voice/jobs/{job_id}` | Cancel a queued or running job with the returned `undo_token`. The HTTP route uses the same token as its job ID |
+| `voice_power` | `POST /api/voice/power` | Send `{"paused":true}` to cancel pending voice work and release the child. Use `{"paused":false}` to resume |
 |  | `GET /api/voice/jobs/{job_id}/stream` | Read buffered PCM as line-delimited JSON |
 |  | `GET /api/voice/jobs/{job_id}/audio` | Read the completed WAV |
 
@@ -67,19 +74,23 @@ For example, send `{"version":"cyrano.voice/v0","text":"Vale. Un momento.","lang
 
 Jobs report `queued`, `running`, `succeeded`, `error` or `cancelled`, with queue wait, time to streaming readiness, synthesis time, total elapsed time, audio duration, measured RTF and estimated server underruns. Playback diagnostics include the estimated startup target (`buffer_target_ms`), the RTF used for that estimate (`buffer_rtf`) and the audio actually available at startup (`start_buffer_ms`). The undo token is available while a job is queued or running. Running jobs report `cancelling: true` until the engine reaches a cancellation point. Native inference can finish its current block and a shared model load can finish for the next job. Cancelling a finished job returns HTTP 409.
 
-Engine health reports `disabled`, `no_hub`, `cold`, `loading`, `ready`, `busy`, `error`, `stopping` or `closed`, along with load time, queue length and limit. A full queue returns HTTP 429 (`voice_queue_full`). A disabled engine returns HTTP 503 (`voice_disabled`). Invalid TTS settings produce `voice_config_invalid` and dictation remains available. A temporary GPU reservation denial reports `voice_lease_unavailable` and the next cache miss attempts to load again. Other load failures report `voice_load_failed` until restart. Error objects include a `cause.code` such as `runtime_missing`, `assets_missing` or `gpu_reservation_rejected` when applicable. A voice ID outside the configured engine's voices produces `voice_unknown`. Errors and warnings include English and Spanish messages. The standard family agent bridge exposes the same tools over MCP.
+Engine health includes `paused`, load time, queue length and limit. The child status adds its PID, physical GPU, last exit code and the most recent working set and CUDA allocator samples. The CUDA samples cover the allocator inside that process. They differ from device-wide VRAM usage. A full queue returns HTTP 429 (`voice_queue_full`). Invalid TTS settings, a reservation denial or a child failure affect voice independently of dictation and transcription. A failed or timed-out child request returns `voice_worker_unavailable`. The next cache miss can start a fresh child. Cancellation during a blocking child request also terminates that instance. Errors and warnings include English and Spanish messages.
+
+Choose **Release voice VRAM** in Probar to pause just voice while playing. It cancels active and queued voice jobs and waits for the child to exit. Voice stays paused until **Resume voice** or the matching `voice_power` call. Resume follows the configured warm or lazy startup policy. The API returns an `undo` argument when its pause state changes. Dictation, transcription, completed audio and the phrase cache remain available.
 
 ## Streaming and playback
 
-The worker splits text at sentence and clause boundaries and at word boundaries when a clause is long. RTF is synthesis time divided by produced audio duration. Above 1, health reports degraded performance, the worker uses shorter chunks and the startup buffer grows to cover the projected production deficit plus the time to receive a complete chunk. It can buffer the full utterance on short requests. Unexpected changes in generation speed, audio duration or transport can cause an underrun. The job reports a server-side estimate separately from the browser's playback observation.
+The worker splits text at sentence and clause boundaries and at word boundaries when a clause is long. RTF is synthesis time divided by produced audio duration. Above 1, health reports degraded performance and the worker uses shorter clauses. It still forwards each available block. The job estimates the gaps a player would see if it played as soon as the first PCM was available. A buffered player can avoid those gaps.
 
-The browser reads the sample rate from the stream header. Native engine time to first PCM and the service's time to a playable buffer are separate measurements. The stream emits one JSON object per line in this order.
+At normal speed, Qwen sends native PCM through the pipe as it is produced, in packets of up to 160 ms. Other playback speeds retain whole-clause resampling to keep adjacent blocks aligned. The service opens the stream with the first available packet and forwards later packets without a playback threshold. The complete WAV becomes available after successful synthesis.
 
-1. `start` identifies the job, declares signed little-endian mono PCM16 and provides `sample_rate`, `buffer_frames` and `buffer_ms`.
-2. Each `audio` line carries `offset_frames`, `frames` and `data_base64`. Accumulate at least `buffer_frames` before starting playback and schedule subsequent audio sample-contiguously.
+The stream emits one JSON object per line in this order.
+
+1. `start` identifies the job, declares signed little-endian mono PCM16 and provides `sample_rate`, `buffer_frames` and `buffer_ms` for the initial PCM. Optional `buffer_target_ms` and `buffer_rtf` are playback guidance. A zero target means no clause-based estimate.
+2. Each `audio` line carries `offset_frames`, `frames` and `data_base64`. The client chooses when to start playback and schedules audio sample-contiguously.
 3. `end` returns the final job status. A failure before any audio has only an `end` line.
 
-The module `/cyrano-voice.js` implements this playback schedule. Pass an AudioContext activated through a user interaction. A caller can supply an AbortSignal to stop local playback immediately and an `onUnderrun` callback for gaps observed by the audio clock. Use `voice_cancel` to stop the server job too.
+The module `/cyrano-voice.js` uses a 550 ms local buffer by default when no positive target is available. If the known RTF is above 1 and no target is available, it waits for completion. The caller can set `startupBufferMs` to another duration, `0` for immediate playback or `Infinity` to wait for the complete utterance. A successful stream shorter than the chosen buffer plays at completion. Pass an AudioContext activated through a user interaction. A caller can supply an AbortSignal to stop local playback immediately and an `onUnderrun` callback for gaps observed by the audio clock. Use `voice_cancel` to stop the server job too.
 
 ```js
 import { playVoiceStream } from "/cyrano-voice.js";

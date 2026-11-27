@@ -30,6 +30,9 @@ def test_health_and_text_contract(client):
     assert result["raw_transcript"] == "Hola"
     assert result["text_clean"].startswith("Hola")
     assert result["timings_ms"]["transcription"] is None
+    assert result["timings_ms"]["rewrite"] == 0
+    assert result["transcription_trace"] is None
+    assert response.headers["Server-Timing"].startswith("boltagon;dur=")
 
 
 @pytest.mark.parametrize("invalid", [
@@ -110,3 +113,34 @@ def test_agent_read_tools_require_the_family_token(tmp_path):
     result = interop.post("/api/agent/call", json=call, headers={"Authorization": f"Bearer {token}"})
     assert result.json()["version"] == VERSION
     assert result.json()["raw_transcript"] == "Hola"
+
+
+def test_startup_exercises_free_and_structured_dictation_without_a_model(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    calls = []
+    rules = main._rules
+
+    def record(text, options):
+        result = rules(text, options)
+        calls.append(("field_schema" in options.model_fields_set, result.fields))
+        return result
+
+    def reject_rewrite(*_args, **_kwargs):
+        pytest.fail("Startup and structured requests must skip the rewrite path")
+
+    monkeypatch.setattr(main, "_rules", record)
+    monkeypatch.setattr(main, "rewrite_turn", reject_rewrite)
+    with TestClient(main.create_app(59452, data_dir=tmp_path), base_url="http://127.0.0.1:59452") as client:
+        assert calls == [(False, {}), (True, {
+            "amount_cents": 2000, "concept": "prueba",
+            "destination_contact_id": "ana", "source_account_id": "diaria",
+        })]
+        schema = {"type": "object", "properties": {"amount_cents": {"type": "integer"}}}
+        for _ in range(2):
+            response = client.post("/api/dictation/understand", json={
+                "version": VERSION, "text": "Veinte euros", "schema": schema,
+            })
+            assert response.json()["fields"]["amount_cents"]["value"] == 2000
+            assert response.json()["timings_ms"]["rewrite"] == 0
+        assert len(calls) == 4
