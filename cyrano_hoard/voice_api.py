@@ -16,7 +16,7 @@ from pydantic import Field, field_validator
 from . import APP_ID
 from .contract import WireModel
 from .hoard_link.agentkit import AppError, Tool, ann
-from .voice import VERSION, Clip, ResidentVoice, VoiceError, VoiceJob
+from .voice import VERSION, Clip, PcmBlock, ResidentVoice, VoiceError, VoiceJob
 from .voice_engine import VoiceSettings
 
 JobID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -102,7 +102,7 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
                 "buffer_frames": round(value * voice.sample_rate),
             })
         else:
-            assert isinstance(value, Clip)
+            assert isinstance(value, (Clip, PcmBlock))
             block_frames = max(1, voice.sample_rate // 2)
             for offset in range(0, value.frames, block_frames):
                 if job.stop.is_set():

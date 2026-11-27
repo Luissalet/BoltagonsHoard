@@ -96,6 +96,7 @@ def main(job_name: str, parent_pid: int) -> int:
 
     stop = Event()
     engine = None
+    request_engine = None
     try:
         while True:
             line = sys.stdin.buffer.readline(MAX_VOICE_IPC_MESSAGE + 1)
@@ -110,15 +111,24 @@ def main(job_name: str, parent_pid: int) -> int:
                 break
             try:
                 if operation == "load" and engine is None:
+                    request_engine = message["engine"]
                     engine = engine_from_request(message)
                     engine.load_reserved(stop)
                     reply({"ok": True, "pid": os.getpid(), "sample_rate": engine.sample_rate,
                            "memory": resident_memory(engine)})
                 elif operation == "synthesize" and engine is not None:
                     settings = VoiceSettings(**message["settings"])
-                    pcm = engine.synthesize(message["text"], settings, stop)
-                    reply({"ok": True, "pcm": base64.b64encode(pcm).decode("ascii"),
-                           "memory": resident_memory(engine)})
+                    if message["engine_stream"] and request_engine == "qwen3-tts":
+                        packet_bytes = engine.sample_rate * 2 * 160 // 1000
+                        for pcm in engine.stream_pcm(message["text"], settings, stop):
+                            for offset in range(0, len(pcm), packet_bytes):
+                                packet = pcm[offset:offset + packet_bytes]
+                                reply({"ok": True, "pcm": base64.b64encode(packet).decode("ascii"), "more": True})
+                        reply({"ok": True, "memory": resident_memory(engine)})
+                    else:
+                        pcm = engine.synthesize(message["text"], settings, stop)
+                        reply({"ok": True, "pcm": base64.b64encode(pcm).decode("ascii"),
+                               "memory": resident_memory(engine)})
                 else:
                     raise ValueError("Unexpected child voice request")
             except Exception as exc:

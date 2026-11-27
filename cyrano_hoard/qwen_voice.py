@@ -6,6 +6,7 @@ import gc
 import hashlib
 import json
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
@@ -106,7 +107,16 @@ class QwenVoiceEngine:
             attn_implementation="sdpa", local_files_only=True,
         )
 
+    def stream_pcm(self, text: str, settings: VoiceSettings, stop: Event) -> Iterator[bytes]:
+        if settings.speed != 1.0:
+            yield self.synthesize(text, settings, stop)
+            return
+        yield from self._native_pcm(text, settings, stop)
+
     def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes:
+        return resample_pcm16(b"".join(self._native_pcm(text, settings, stop)), settings.speed)
+
+    def _native_pcm(self, text: str, settings: VoiceSettings, stop: Event) -> Iterator[bytes]:
         if stop.is_set():
             raise VoiceStopped()
         assert self._model is not None
@@ -115,17 +125,16 @@ class QwenVoiceEngine:
             text=text, language=language, ref_audio=str(self.config.reference_wav),
             ref_text=self.config.reference_text, xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE,
         )
-        pcm = bytearray()
         try:
             for samples, rate, _ in blocks:
                 if stop.is_set():
                     raise VoiceStopped()
                 if rate != self.sample_rate:
                     raise RuntimeError(f"Expected {self.sample_rate} Hz audio from Qwen3-TTS")
-                pcm.extend(pcm16le(samples))
+                if pcm := pcm16le(samples):
+                    yield pcm
         finally:
             blocks.close()
-        return resample_pcm16(bytes(pcm), settings.speed)
 
     def close(self) -> None:
         self._model = None

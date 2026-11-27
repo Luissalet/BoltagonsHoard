@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -53,6 +54,45 @@ for raw in sys.stdin:
 """
 
 
+STREAMING_ENGINE = """
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, REPO_ROOT)
+from cyrano_hoard import voice_worker
+
+
+class Engine:
+    sample_rate = 8000
+
+    def load_reserved(self, stop):
+        pass
+
+    def synthesize(self, text, settings, stop):
+        return bytes(1600)
+
+    def stream_pcm(self, text, settings, stop):
+        assert text == "Controlled audio."
+        yield bytes(10240)
+        gate = Path(os.environ["CYRANO_FIXTURE_LOG"]).with_suffix(".resume")
+        deadline = time.monotonic() + 8
+        while not gate.exists():
+            if time.monotonic() > deadline:
+                sys.exit(8)
+            time.sleep(0.01)
+        yield bytes(10240)
+
+    def close(self):
+        pass
+
+
+voice_worker.engine_from_request = lambda request: Engine()
+raise SystemExit(voice_worker.main(sys.argv[1], int(sys.argv[2])))
+"""
+
+
 @dataclass(frozen=True)
 class FakeConfig:
     vram_mb: int = 1
@@ -70,7 +110,10 @@ def eventually(predicate, seconds=25):
 def voice_factory(tmp_path, monkeypatch):
     log = tmp_path / "child-requests.jsonl"
     script = tmp_path / "fake-worker.py"
-    script.write_text(f"REPO_ROOT = {str(Path(__file__).resolve().parents[1])!r}\n" + FAKE, encoding="utf-8")
+    repo_path = f"REPO_ROOT = {str(Path(__file__).resolve().parents[1])!r}\n"
+    script.write_text(repo_path + FAKE, encoding="utf-8")
+    streaming_script = tmp_path / "streaming-worker.py"
+    streaming_script.write_text(repo_path + STREAMING_ENGINE, encoding="utf-8")
     monkeypatch.setenv("CYRANO_FIXTURE_LOG", str(log))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")  # Only the fake child checks the mask.
     grants, releases, instances = [], [], []
@@ -81,20 +124,22 @@ def voice_factory(tmp_path, monkeypatch):
                                release=lambda: releases.append("test-admission"))
         return SimpleNamespace(acquire=lambda: held)
 
-    def build(timeout=2.0, prewarm=False):
+    def build(timeout=2.0, prewarm=False, engine_id="test-process"):
         def factory():
-            engine = ProcessVoiceEngine(Path(sys.executable), engine_id="test-process", sample_rate=8000,
+            worker = streaming_script if engine_id == "qwen3-tts" else script
+            engine = ProcessVoiceEngine(Path(sys.executable), engine_id=engine_id, sample_rate=8000,
                                        config=FakeConfig(), gpu=2, hub_client=SimpleNamespace(available=True, reserve=reserve),
-                                       load_timeout=30.0, call_timeout=timeout, worker=script)
+                                       load_timeout=30.0, call_timeout=timeout, worker=worker)
             instances.append(engine)
             return engine
-        return ResidentVoice(tmp_path / "cache", factory=factory, engine_id="test-process", sample_rate=8_000,
+        return ResidentVoice(tmp_path / "cache", factory=factory, engine_id=engine_id, sample_rate=8_000,
                              prewarm=prewarm, warmup="Confirma 1 €." if prewarm else None)
 
     def requests():
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
-    return SimpleNamespace(build=build, grants=grants, releases=releases, instances=instances, requests=requests)
+    return SimpleNamespace(build=build, grants=grants, releases=releases, instances=instances,
+                           requests=requests, resume=log.with_suffix(".resume"))
 
 
 def test_pipe_keeps_one_resident_child_and_preserves_normalization_and_stream(voice_factory, tmp_path):
@@ -119,6 +164,61 @@ def test_pipe_keeps_one_resident_child_and_preserves_normalization_and_stream(vo
         assert client.get("/api/voice/status").json()["child"]["memory"]["cuda_reserved_bytes"] == 123
     assert fixture.instances[0].process_status()["exit_code"] == 0
     assert len(fixture.grants) == len(fixture.releases) == 1
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_http_first_pcm_arrives_before_the_child_finishes_the_phrase(voice_factory, tmp_path, cancel):
+    voice = voice_factory.build(timeout=7, prewarm=True, engine_id="qwen3-tts")
+    app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
+    with TestClient(app, base_url=ORIGIN) as client:
+        eventually(lambda: voice.health()["state"] == "ready")
+        start = monotonic()
+        reply = client.post("/api/voice/speak", json={"text": "Controlled audio.", "lang": "en", "wait": False})
+        assert reply.status_code == 200
+        job = reply.json()
+        events = []
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+                 "http_version": "1.1", "method": "GET", "path": job["stream_url"], "root_path": "",
+                 "query_string": b"", "headers": [(b"host", b"127.0.0.1:64891")],
+                 "scheme": "http", "client": ("127.0.0.1", 55000), "server": ("127.0.0.1", 64891)}
+
+        async def receive():
+            return {"type": "http.request", "body": b""}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                assert message["status"] == 200
+                return
+            if not message.get("body"):
+                return
+            row = json.loads(message["body"])
+            if row["type"] == "audio" and len(events) == 1:
+                assert monotonic() - start <= 1.2
+                assert voice.view(voice.get(job["job_id"]))["state"] == "running"
+                if cancel:
+                    voice.cancel(job["job_id"])
+                else:
+                    voice_factory.resume.touch()
+            events.append(row)
+
+        try:
+            asyncio.run(asyncio.wait_for(app(scope, receive, send), 8))
+        finally:
+            voice_factory.resume.touch()
+        assert events[0]["buffer_frames"] == 5120
+        if cancel:
+            assert [event["type"] for event in events] == ["start", "audio", "end"]
+            assert events[-1]["state"] == "cancelled"
+            assert voice.health()["child"]["pid"] is None
+            assert client.get(job["audio_url"]).status_code == 409
+        else:
+            assert [event["type"] for event in events] == ["start"] + ["audio"] * 8 + ["end"]
+            assert [event["offset_frames"] for event in events[1:-1]] == list(range(0, 10240, 1280))
+            assert events[1]["frames"] < sum(event["frames"] for event in events[1:-1]) * 0.2
+            assert events[-1]["state"] == "succeeded"
+            assert events[-1]["underruns"] == 0
+            repeated = client.post("/api/voice/speak", json={"text": "Controlled audio.", "lang": "en", "wait": True})
+            assert repeated.json()["cached"] is True
 
 
 @pytest.mark.parametrize(("text", "cause"), [("Crash.", "worker_exited"), ("Hang.", "worker_timeout")])

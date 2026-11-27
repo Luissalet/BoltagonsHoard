@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import subprocess
+from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
 from queue import Empty, Queue
@@ -154,11 +155,7 @@ class ProcessVoiceEngine:
             raise VoiceWorkerUnavailable("worker_request_too_large")
         self._requests.put(data)
 
-    def _exchange(self, request: dict, stop: Event, timeout: float) -> dict:
-        if stop.is_set():
-            raise VoiceStopped()
-        self._send(request)
-        deadline = monotonic() + timeout
+    def _receive(self, stop: Event, deadline: float) -> dict:
         while True:
             if stop.is_set():
                 self._finish(graceful=False)
@@ -175,15 +172,47 @@ class ProcessVoiceEngine:
                 cause = reply.get("error") if isinstance(reply, dict) else "worker_exited"
                 raise VoiceWorkerUnavailable(cause if isinstance(cause, str) and cause.isidentifier()
                                              else "worker_protocol_error")
-            self._memory = reply.get("memory")
+            if "memory" in reply:
+                self._memory = reply["memory"]
             return reply
 
+    def _exchange(self, request: dict, stop: Event, timeout: float) -> dict:
+        if stop.is_set():
+            raise VoiceStopped()
+        self._send(request)
+        return self._receive(stop, monotonic() + timeout)
+
     def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes:
+        return b"".join(self._synthesis(text, settings, stop, stream=False))
+
+    def stream_pcm(self, text: str, settings: VoiceSettings, stop: Event) -> Iterator[bytes]:
+        return self._synthesis(text, settings, stop, stream=True)
+
+    def _synthesis(self, text: str, settings: VoiceSettings, stop: Event, *, stream: bool) -> Iterator[bytes]:
+        if stop.is_set():
+            raise VoiceStopped()
+        self._send({"op": "synthesize", "text": text, "settings": asdict(settings), "engine_stream": stream})
+        deadline = monotonic() + self.call_timeout
         try:
-            reply = self._exchange({"op": "synthesize", "text": text, "settings": asdict(settings)},
-                                   stop, self.call_timeout)
-            return base64.b64decode(reply.get("pcm", ""), validate=True)
-        except (binascii.Error, TypeError) as exc:
+            while True:
+                reply = self._receive(stop, deadline)
+                more = reply.get("more", False)
+                if "pcm" in reply:
+                    pcm = base64.b64decode(reply["pcm"], validate=True)
+                    if not pcm or len(pcm) % 2:
+                        raise ValueError("Invalid PCM16 frame")
+                    yield pcm
+                elif more:
+                    raise ValueError("Missing PCM16 frame")
+                if not more:
+                    return
+        except GeneratorExit:
+            self._finish(graceful=False)
+            raise
+        except GeneratorExit:
+            self._finish(graceful=False)
+            raise
+        except (binascii.Error, TypeError, ValueError) as exc:
             self._finish(graceful=False)
             raise VoiceWorkerUnavailable("invalid_worker_audio") from exc
 

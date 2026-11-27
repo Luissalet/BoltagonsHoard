@@ -82,6 +82,8 @@ Choose **Release voice VRAM** in Probar to pause just voice while playing. It ca
 
 The worker splits text at sentence and clause boundaries and at word boundaries when a clause is long. RTF is synthesis time divided by produced audio duration. Above 1, health reports degraded performance, the worker uses shorter chunks and the startup buffer grows to cover the projected production deficit plus the time to receive a complete chunk. It can buffer the full utterance on short requests. Unexpected changes in generation speed, audio duration or transport can cause an underrun. The job reports a server-side estimate separately from the browser's playback observation.
 
+At normal speed, Qwen sends native PCM through the pipe as it is produced, in packets of up to 160 ms. When the engine is keeping up, the service opens the stream after at least 550 ms of audio has accumulated, or when a shorter utterance finishes. The complete WAV is published to the cache only after synthesis. A measured RTF above 1 uses the larger clause-based buffer. Other playback speeds retain whole-clause resampling to keep adjacent blocks aligned.
+
 The browser reads the sample rate from the stream header. Native engine time to first PCM and the service's time to a playable buffer are separate measurements. The stream emits one JSON object per line in this order.
 
 1. `start` identifies the job, declares signed little-endian mono PCM16 and provides `sample_rate`, `buffer_frames` and `buffer_ms`.

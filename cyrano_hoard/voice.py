@@ -12,6 +12,7 @@ import wave
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Condition, Event, Lock, Thread
@@ -33,6 +34,7 @@ TERMINAL = {"succeeded", "error", "cancelled"}
 NORMAL_CHARS = 180
 SLOW_CHARS = 80
 BUFFER_MARGIN_S = 0.025
+STREAM_START_BUFFER_S = 0.55
 LOG = logging.getLogger(__name__)
 
 ERRORS = {
@@ -132,11 +134,25 @@ class Clip:
     path: Path
     frames: int
     size: int
+    offset_frames: int = 0
 
     def pcm(self, offset: int = 0, frames: int | None = None) -> bytes:
         with wave.open(str(self.path), "rb") as audio:
-            audio.setpos(offset)
-            return audio.readframes(self.frames if frames is None else frames)
+            audio.setpos(self.offset_frames + offset)
+            return audio.readframes(self.frames - offset if frames is None else frames)
+
+
+@dataclass(frozen=True)
+class PcmBlock:
+    samples: bytes
+
+    @property
+    def frames(self) -> int:
+        return len(self.samples) // 2
+
+    def pcm(self, offset: int = 0, frames: int | None = None) -> bytes:
+        end = None if frames is None else (offset + frames) * 2
+        return self.samples[offset * 2:end]
 
 
 class PhraseCache:
@@ -200,7 +216,7 @@ class VoiceJob:
     rtf: float | None = None
     underruns: int = 0
     cached: bool = False
-    clips: list[Clip] = field(default_factory=list)
+    clips: list[Clip | PcmBlock] = field(default_factory=list)
     result: Clip | None = None
     error: VoiceError | None = None
     stop: Event = field(default_factory=Event, repr=False)
@@ -530,7 +546,8 @@ class ResidentVoice:
             self._condition.notify_all()
         return True
 
-    def _render(self, text: str, settings: VoiceSettings, path: Path, *, stop: Event | None = None) -> tuple[Clip, float]:
+    def _render(self, text: str, settings: VoiceSettings, path: Path, *, stop: Event | None = None,
+                publish: Callable[[PcmBlock], None] | None = None) -> tuple[Clip, float]:
         stop = self._stop if stop is None else stop
         if stop.is_set():
             raise VoiceStopped()
@@ -540,29 +557,56 @@ class ResidentVoice:
         engine = self._load(stop)
         if stop.is_set():
             raise VoiceStopped()
-        start = monotonic()
-        try:
-            pcm = synthesize_pcm(engine, text, settings, stop)
-        except VoiceStopped:
-            if isinstance(engine, ProcessVoiceEngine) and engine.process_status()["state"] == "stopped":
-                self._discard_process(engine)
-            raise
-        except VoiceWorkerUnavailable as exc:
-            if isinstance(engine, ProcessVoiceEngine):
-                self._discard_process(engine)
-            raise VoiceError("voice_worker_unavailable", cause=failure_cause(exc), error=exc) from exc
-        except Exception as exc:
-            LOG.exception("Voice synthesis failed")
-            raise VoiceError("voice_synthesis_failed") from exc
-        elapsed = monotonic() - start
-        if stop.is_set():
-            raise VoiceStopped()
-        with self._condition:
-            sample_rtf = elapsed * self.sample_rate * 2 / len(pcm)
-            self._rtf = max(sample_rtf, (self._rtf or 0) * 0.9)
-        return self.cache.write(path, iter((pcm,))), elapsed
+        def pieces() -> Iterator[bytes]:
+            try:
+                if publish is None or not isinstance(engine, ProcessVoiceEngine):
+                    yield synthesize_pcm(engine, text, settings, stop)
+                else:
+                    produced = False
+                    child_blocks = engine.stream_pcm(text, settings, stop)
+                    try:
+                        for pcm in child_blocks:
+                            produced = True
+                            publish(PcmBlock(pcm))
+                            yield pcm
+                    finally:
+                        child_blocks.close()
+                    if not produced:
+                        raise ValueError("Expected nonempty PCM16 bytes")
+                if stop.is_set():
+                    raise VoiceStopped()
+            except VoiceStopped:
+                if isinstance(engine, ProcessVoiceEngine) and engine.process_status()["state"] == "stopped":
+                    self._discard_process(engine)
+                raise
+            except VoiceWorkerUnavailable as exc:
+                if isinstance(engine, ProcessVoiceEngine):
+                    self._discard_process(engine)
+                raise VoiceError("voice_worker_unavailable", cause=failure_cause(exc), error=exc) from exc
+            except Exception as exc:
+                LOG.exception("Voice synthesis failed")
+                raise VoiceError("voice_synthesis_failed") from exc
 
-    def _publish(self, job: VoiceJob, clip: Clip, *, remaining_chars: int, max_next_chars: int) -> None:
+        start = monotonic()
+        blocks = pieces()
+        try:
+            clip = self.cache.write(path, blocks)
+        finally:
+            blocks.close()
+        elapsed = monotonic() - start
+        with self._condition:
+            sample_rtf = elapsed * self.sample_rate / clip.frames
+            self._rtf = max(sample_rtf, (self._rtf or 0) * 0.9)
+        return clip, elapsed
+
+    def _start_playback(self, job: VoiceJob, now: float, reserve: float, rtf: float) -> None:
+        job.first_audio = now
+        job.start_buffer_s = job.buffered_s
+        job.buffer_target_s = reserve
+        job.buffer_rtf = rtf
+
+    def _publish(self, job: VoiceJob, clip: Clip | PcmBlock, *, remaining_chars: int = 0,
+                 max_next_chars: int = 0, progressive: bool = False) -> None:
         now = monotonic()
         duration = clip.frames / self.sample_rate
         with self._condition:
@@ -570,7 +614,10 @@ class ResidentVoice:
                 job.underruns += 1
             job.buffered_s += duration
             job.clips.append(clip)
-            if job.first_audio is None:
+            if job.first_audio is None and progressive:
+                if job.buffered_s >= STREAM_START_BUFFER_S:
+                    self._start_playback(job, now, STREAM_START_BUFFER_S, 1.0)
+            elif job.first_audio is None:
                 chars_done = max(1, len(job.text) - remaining_chars)
                 seconds_per_char = job.buffered_s / chars_done
                 rtf = max(1.0, self._rtf or 0.0, job.rtf or 0.0)
@@ -580,10 +627,19 @@ class ResidentVoice:
                 # and the time until a whole chunk becomes available.
                 reserve = (rtf - 1) * remaining_s + rtf * next_s + BUFFER_MARGIN_S
                 if remaining_chars == 0 or job.buffered_s >= reserve:
-                    job.first_audio = now
-                    job.start_buffer_s = job.buffered_s
-                    job.buffer_target_s = reserve if remaining_chars else 0.0
-                    job.buffer_rtf = rtf
+                    self._start_playback(job, now, reserve if remaining_chars else 0.0, rtf)
+            self._condition.notify_all()
+
+    def _seal_blocks(self, job: VoiceJob, first: int, clip: Clip, *, final: bool) -> None:
+        # Preserve stream indices while moving completed PCM out of memory.
+        with self._condition:
+            offset = 0
+            for index in range(first, len(job.clips)):
+                frames = job.clips[index].frames
+                job.clips[index] = Clip(clip.path, frames, clip.size, offset)
+                offset += frames
+            if final and job.first_audio is None:
+                self._start_playback(job, monotonic(), 0.0, max(1.0, job.rtf or 0.0))
             self._condition.notify_all()
 
     def _perform(self, job: VoiceJob) -> None:
@@ -605,7 +661,11 @@ class ResidentVoice:
                 raise VoiceStopped()
             text, consumed = chunks.popleft()
             remaining = remaining[consumed:]
-            clip, elapsed = self._render(text, job.settings, self.cache.path(text, job.settings), stop=job.stop)
+            first = len(job.clips)
+            stream = self.engine_id == DEFAULT_ENGINE and job.settings.speed == 1.0 and (self._rtf or 0) <= 1.0
+            publish = partial(self._publish, job, progressive=True) if stream else None
+            clip, elapsed = self._render(text, job.settings, self.cache.path(text, job.settings),
+                                         stop=job.stop, publish=publish)
             with self._condition:
                 job.generation_s += elapsed
                 if elapsed:
@@ -614,10 +674,11 @@ class ResidentVoice:
                 limit = SLOW_CHARS
                 chunks = split_text(remaining, limit)
                 max_chunk_chars = max(len(text) for text, _ in chunks)
-            self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
-        result = job.clips[0] if len(job.clips) == 1 else self.cache.write(
-            path, (clip.pcm() for clip in job.clips),
-        )
+            if len(job.clips) == first:
+                self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
+            else:
+                self._seal_blocks(job, first, clip, final=not chunks)
+        result = clip if clip.path == path else self.cache.write(path, (part.pcm() for part in job.clips))
         with self._condition:
             job.result = result
 
@@ -693,6 +754,9 @@ class ResidentVoice:
                 finally:
                     with self._condition:
                         self._active = None
+                        if state != "succeeded":
+                            # A failed clause may have streamed a prefix without a complete WAV.
+                            job.clips[:] = [part for part in job.clips if isinstance(part, Clip)]
                         if job.stop.is_set():
                             state, error = "cancelled", VoiceError("voice_cancelled", 409)
                         if state == "error":
@@ -787,7 +851,7 @@ class ResidentVoice:
         with self._condition:
             return self._find_locked(job_id)
 
-    def stream_item(self, job: VoiceJob, index: int) -> tuple[str, float | Clip | dict] | None:
+    def stream_item(self, job: VoiceJob, index: int) -> tuple[str, float | Clip | PcmBlock | dict] | None:
         with self._condition:
             if job.state == "cancelled":
                 return "end", self._view_locked(job)
