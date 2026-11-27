@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from contextlib import closing
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from queue import Queue
@@ -135,10 +136,36 @@ def read_requests(source, requests: Queue, stops: dict[int, Event], lock: Lock, 
 
 
 def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Event):
-    if message["engine_stream"] and engine_id == "qwen3-tts":
-        yield from engine.stream_pcm(message["text"], settings, stop)
-    else:
-        yield engine.synthesize(message["text"], settings, stop)
+    from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceStopped, decode_frame_budget, resample_pcm16
+
+    text = message["text"]
+    byte_budget = decode_frame_budget(text, engine.sample_rate) * 2
+    native = (
+        engine.stream_pcm(text, replace(settings, speed=1.0), stop)
+        if engine_id == "qwen3-tts"
+        else engine.pcm_chunks(text, stop, seed=settings.seed)
+    )
+    forward = message["engine_stream"] and engine_id == "qwen3-tts" and settings.speed == 1.0
+    buffered = bytearray()
+    limited = False
+    with closing(native):
+        for pcm in native:
+            if stop.is_set():
+                raise VoiceStopped()
+            limited = len(pcm) > byte_budget
+            if limited:
+                pcm = pcm[:byte_budget]
+            byte_budget -= len(pcm)
+            if not forward:
+                buffered.extend(pcm)
+            elif pcm:
+                yield pcm
+            if limited:
+                break
+    if not forward:
+        yield resample_pcm16(bytes(buffered), settings.speed)
+    if limited:
+        raise VoiceDurationExceeded()
 
 
 def main(job_name: str, parent_pid: int) -> int:
@@ -147,7 +174,8 @@ def main(job_name: str, parent_pid: int) -> int:
     # Framework and native diagnostics must never be mistaken for IPC frames.
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     hide_windows_helpers()
-    from cyrano_hoard.voice_engine import MAX_VOICE_IPC_MESSAGE, VoiceReference, VoiceSettings, VoiceStopped
+    from cyrano_hoard.voice_engine import (MAX_VOICE_IPC_MESSAGE, VoiceDurationExceeded,
+                                           VoiceReference, VoiceSettings, VoiceStopped)
 
     def reply(message: dict) -> None:
         out.write(json.dumps(message, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n")
@@ -210,6 +238,8 @@ def main(job_name: str, parent_pid: int) -> int:
                 result["memory"] = resident_memory(engine)
             except VoiceStopped:
                 result = {"ok": True, "cancelled": True}
+            except VoiceDurationExceeded:
+                result["duration_limited"] = True
             except Exception as exc:
                 result = {"ok": False, "error": type(exc).__name__}
             with lock:

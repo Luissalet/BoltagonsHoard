@@ -52,6 +52,18 @@ class VoiceWorkerUnavailable(RuntimeError):
     """The owned inference interpreter could not complete the current request."""
 
 
+class VoiceDurationExceeded(RuntimeError):
+    """The decoder produced more audio than the request's text budget."""
+
+
+DECODE_SECONDS_PER_CHARACTER = 0.085
+
+
+def decode_frame_budget(text: str, sample_rate: int) -> int:
+    seconds = min(45, max(6, len(text) * DECODE_SECONDS_PER_CHARACTER + 2))
+    return round(sample_rate * seconds)
+
+
 MAX_VOICE_IPC_MESSAGE = 16 * 1024 * 1024
 
 

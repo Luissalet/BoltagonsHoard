@@ -1,8 +1,11 @@
 import asyncio
+import base64
 import ctypes
+import io
 import json
 import os
 import sys
+import wave
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,9 +20,8 @@ from cyrano_hoard.contract import VERSION as DICTATION_VERSION
 from cyrano_hoard.main import create_app
 from cyrano_hoard.hoard_link.proc import pid_alive
 from cyrano_hoard.voice import ResidentVoice
-from cyrano_hoard.voice_engine import VoiceSettings
+from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceSettings
 from cyrano_hoard.voice_process import ProcessVoiceEngine
-from cyrano_hoard.voice_provenance import detect_wav, provenance
 
 ORIGIN = "http://127.0.0.1:64891"
 ES = VoiceSettings("default", "es-ES", 1.0)
@@ -75,6 +77,7 @@ from cyrano_hoard.voice_engine import VoiceStopped
 
 class Engine:
     sample_rate = 8000
+    attempts = 0
 
     def load_reserved(self, stop):
         pass
@@ -83,6 +86,39 @@ class Engine:
         return bytes(1600)
 
     def stream_pcm(self, text, settings, stop):
+        gate = Path(os.environ["CYRANO_FIXTURE_LOG"]).with_suffix(".resume")
+        if text in {"Excess output.", "Recovered output.", "Near limit.", "Missing retry."}:
+            self.attempts += 1
+            if self.attempts == 2:
+                deadline = time.monotonic() + 8
+                while not gate.with_suffix(".retry-release").exists():
+                    if time.monotonic() >= deadline:
+                        sys.exit(8)
+                    if stop.wait(0.01):
+                        raise VoiceStopped()
+                if text == "Missing retry.":
+                    return
+                if text != "Excess output.":
+                    yield b"\\xd0\\x07" * (800 if text == "Recovered output." else 44000)
+                    return
+            amplitude = b"\\xe8\\x03" if self.attempts == 1 else b"\\xd0\\x07"
+            try:
+                for count in range(1, 165):
+                    yield amplitude * self.sample_rate
+                    if count == 1 and gate.with_suffix(".hold").exists():
+                        deadline = time.monotonic() + 8
+                        while not gate.exists():
+                            if time.monotonic() >= deadline:
+                                sys.exit(8)
+                            if stop.wait(0.01):
+                                raise VoiceStopped()
+            finally:
+                with gate.with_suffix(".closed").open("a") as receipt:
+                    receipt.write(f"{count}\\n")
+            return
+        if text == "Confirma un euro.":
+            yield bytes(1600)
+            return
         if text == "Next utterance.":
             yield b"\\xe8\\x03" * 800
             return
@@ -92,7 +128,6 @@ class Engine:
             return
         assert text == "Controlled audio."
         yield bytes(2560)
-        gate = Path(os.environ["CYRANO_FIXTURE_LOG"]).with_suffix(".resume")
         gate.with_suffix(".started").touch()
         deadline = time.monotonic() + 8
         while not gate.exists():
@@ -231,11 +266,11 @@ def voice_factory(tmp_path, monkeypatch):
 
     def reserve(**arguments):
         grants.append(arguments)
-        held = SimpleNamespace(via="hub", gpu=2, state="granted", lease_id="test-admission",
+        held = SimpleNamespace(via="hub", gpu=arguments["gpu"], state="granted", lease_id="test-admission",
                                release=lambda: releases.append("test-admission"))
         return SimpleNamespace(acquire=lambda: held)
 
-    def build(timeout=2.0, prewarm=False, engine_id="test-process", check_takes=False):
+    def build(timeout=2.0, prewarm=False, engine_id="test-process", check_takes=False, cache_transcriber=None):
         def factory():
             worker = streaming_script if engine_id == "qwen3-tts" else script
             engine = ProcessVoiceEngine(Path(sys.executable), engine_id=engine_id, sample_rate=8000,
@@ -245,7 +280,7 @@ def voice_factory(tmp_path, monkeypatch):
             return engine
         return ResidentVoice(tmp_path / "cache", factory=factory, engine_id=engine_id, sample_rate=8_000,
                              prewarm=prewarm, warmup="Confirma 1 €." if prewarm else None,
-                             check_takes=check_takes)
+                             check_takes=check_takes, cache_transcriber=cache_transcriber)
 
     def requests():
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
@@ -257,6 +292,7 @@ def voice_factory(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mask", ["2", "GPU-00112233-4455-6677-8899-aabbccddeeff"])
 def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_factory, tmp_path, monkeypatch, mask):
+    from cyrano_hoard import qwen_voice
     from test_voice_profiles import LINE, clip, create, delete, headers_for
 
     model = tmp_path / "model"
@@ -279,8 +315,13 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    monkeypatch.delenv("CYRANO_TTS_CUDA_DEVICE_UUID", raising=False)
+    lease_gpu = 2
     if mask.startswith("GPU-"):
         monkeypatch.setenv("CYRANO_TTS_EXPECTED_GPU_UUID", mask[4:])
+        lease_gpu = 0
+        monkeypatch.setattr(qwen_voice, "run_hidden",
+                            lambda *args, **kwargs: SimpleNamespace(stdout=f"{lease_gpu}, {mask}\n", stderr=""))
     else:
         monkeypatch.delenv("CYRANO_TTS_EXPECTED_GPU_UUID", raising=False)
 
@@ -307,6 +348,7 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
         assert reply.status_code == 200 and reply.json()["state"] == "succeeded", reply.text
         default_child = json.loads(report.read_text(encoding="utf-8"))
         assert default_child["cuda_mask"] == mask
+        assert voice_factory.grants[0]["gpu"] == lease_gpu
         profile = create(client, clips=[clip()])
         grant = profile["grants"][0]
         profile_dir = tmp_path / "app" / "voice-profiles" / grant["profile_id"]
@@ -317,14 +359,9 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
         assert job["state"] == "succeeded" and job["path"] is None
         assert job["timings_ms"]["first_audio"] is not None
         assert client.get(job["audio_url"]).status_code == 403
-        rendered_wav = client.get(job["audio_url"], headers=headers_for(grant)).content
-        detected = detect_wav(rendered_wav)
-        assert detected["detected"]
-        assert detected["metadata"] == job["provenance"] == provenance()
+        assert client.get(job["audio_url"], headers=headers_for(grant)).content.startswith(b"RIFF")
         stream = client.get(job["stream_url"], headers=headers_for(grant))
-        events = [json.loads(row) for row in stream.text.splitlines()]
-        assert events[0]["provenance"] == provenance()
-        assert any(row["type"] == "audio" for row in events)
+        assert any(json.loads(row)["type"] == "audio" for row in stream.text.splitlines())
         assert list((profile_dir / "cache").glob("*.wav"))
         assert client.post("/api/voice/profiles/test", json=sample).json()["job"]["cached"]
 
@@ -373,6 +410,26 @@ def test_pipe_keeps_one_resident_child_and_preserves_normalization_and_stream(vo
     assert len(fixture.grants) == len(fixture.releases) == 1
 
 
+def read_live_voice_events(app, job, on_event, *, headers=None):
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+             "http_version": "1.1", "method": "GET", "path": job["stream_url"], "root_path": "",
+             "query_string": b"", "headers": [(b"host", b"127.0.0.1:64891"), *[
+                 (key.lower().encode("ascii"), value.encode("ascii")) for key, value in (headers or {}).items()
+             ]],
+             "scheme": "http", "client": ("127.0.0.1", 55000), "server": ("127.0.0.1", 64891)}
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            assert message["status"] == 200
+        elif message.get("body"):
+            on_event(json.loads(message["body"]))
+
+    asyncio.run(asyncio.wait_for(app(scope, receive, send), 10))
+
+
 @pytest.mark.parametrize("cancel,slow", [(False, False), (True, False), (False, True)],
                          ids=["forward", "cancel", "slow-engine"])
 def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factory, tmp_path, cancel, slow):
@@ -390,21 +447,8 @@ def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factor
         assert reply.status_code == 200
         job = reply.json()
         events = []
-        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
-                 "http_version": "1.1", "method": "GET", "path": job["stream_url"], "root_path": "",
-                 "query_string": b"", "headers": [(b"host", b"127.0.0.1:64891")],
-                 "scheme": "http", "client": ("127.0.0.1", 55000), "server": ("127.0.0.1", 64891)}
 
-        async def receive():
-            return {"type": "http.request", "body": b""}
-
-        async def send(message):
-            if message["type"] == "http.response.start":
-                assert message["status"] == 200
-                return
-            if not message.get("body"):
-                return
-            row = json.loads(message["body"])
+        def on_event(row):
             if row["type"] == "audio" and len(events) == 1:
                 assert monotonic() - start <= 1.2
                 status = voice.view(voice.get(job["job_id"]))
@@ -417,7 +461,7 @@ def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factor
             events.append(row)
 
         try:
-            asyncio.run(asyncio.wait_for(app(scope, receive, send), 8))
+            read_live_voice_events(app, job, on_event)
         finally:
             voice_factory.resume.touch()
         assert events[0]["buffer_frames"] == 1280
@@ -439,6 +483,160 @@ def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factor
             assert events[-1]["state"] == "succeeded"
             repeated = client.post("/api/voice/speak", json={"text": "Controlled audio.", "lang": "en", "wait": True})
             assert repeated.json()["cached"] is True
+
+
+@pytest.mark.parametrize(("text", "speed", "retry_frames", "retry_cached", "transcript"), [
+    ("Excess output.", 1.0, 48000, False, None),
+    ("Excess output.", 0.8, 60000, False, None),
+    ("Recovered output.", 1.0, 800, True, None),
+    ("Near limit.", 1.0, 44000, False, None),
+    ("Recovered output.", 1.0, 800, True, "Recovered output."),
+    ("Recovered output.", 1.0, 800, False, "Different words."),
+    ("Excess output.", 1.0, 48000, False, "Excess output."),
+    ("Missing retry.", 1.0, 48000, False, "Missing retry."),
+])
+def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
+    voice_factory, tmp_path, text, speed, retry_frames, retry_cached, transcript,
+):
+    checked = transcript is not None
+    resident = voice_factory.build(engine_id="qwen3-tts", timeout=10, check_takes=checked,
+                                   cache_transcriber=lambda *_: transcript)
+    data = tmp_path / "app"
+    app = create_app(64891, data_dir=data, resident_voice=resident)
+    with TestClient(app, base_url=ORIGIN) as client:
+        auth = {"Authorization": "Bearer " + (data / "mcp-token").read_text().strip()}
+
+        def speak(text, wait=False):
+            return client.post("/api/agent/call", headers=auth, json={"name": "voice_speak", "arguments": {
+                "text": text, "wait": wait, "speed": speed,
+            }}).raise_for_status().json()
+
+        if speed == 1:
+            voice_factory.resume.with_suffix(".hold").touch()
+        job = speak(text + " [[pause:300ms]] Next utterance.")
+        rows = []
+
+        def on_event(row):
+            if row["type"] == "audio" and not voice_factory.resume.exists():
+                assert resident.view(resident.get(job["job_id"]))["state"] == "running"
+                voice_factory.resume.touch()
+            rows.append(row)
+
+        try:
+            read_live_voice_events(app, job, on_event)
+            end = rows[-1]
+            assert end["state"] == "succeeded" and not end["cached"]
+            assert end["truncated"] is True and end["reason"] == "duration_guard"
+            assert resident.view(resident.get(job["job_id"]))["state"] == "running"
+            assert sum(row["frames"] for row in rows if row["type"] == "audio") == round(6 * 8000 / speed)
+        finally:
+            voice_factory.resume.touch()
+            voice_factory.resume.with_suffix(".retry-release").touch()
+        final = resident.view(resident.get(job["job_id"]), wait_s=5)
+        assert final["state"] == "succeeded"
+        wav_frames = retry_frames + 2400 + round(800 / speed)
+        truncated = text in {"Excess output.", "Missing retry."}
+        assert final["duration_guard"] == {
+            "code": "voice_duration_limited", "retries": 1, "stream_truncated": True,
+            "wav_truncated": truncated, "wav_duration_s": wav_frames / 8000,
+        }
+        assert final.get("truncated", False) is truncated
+        assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == (["7", "7"] if text == "Excess output." else ["7"])
+        assert client.get(job["audio_url"]).raise_for_status().content.startswith(b"RIFF")
+        with wave.open(final["path"]) as audio:
+            assert audio.getnframes() == wav_frames
+            sample = b"\xe8\x03" if text == "Missing retry." else b"\xd0\x07"
+            pcm = sample * retry_frames
+            if checked:
+                from cyrano_hoard.voice_quality import LiveLeveler
+
+                pcm = LiveLeveler().apply(pcm)
+            assert audio.readframes(retry_frames) == pcm
+        if text == "Missing retry.":
+            assert "invalid_duration_retry" in final["quality_warnings"]
+        if transcript == "Different words.":
+            assert "transcript_mismatch" in final["quality_warnings"]
+        assert len(list((tmp_path / "cache").glob("*.wav"))) == int(not checked) + retry_cached
+        assert not list((tmp_path / "cache").glob("*.part"))
+        pid = resident.health()["child"]["pid"]
+        assert pid
+        following = speak("Next utterance.", wait=True)
+        assert following["state"] == "succeeded"
+        if retry_cached:
+            assert speak(text, wait=True)["cached"] is True
+        assert resident.health()["child"]["pid"] == pid
+        assert len(voice_factory.grants) == 1
+    assert len(voice_factory.releases) == 1
+
+
+def test_profile_marks_both_capped_stream_and_retried_wav(voice_factory, tmp_path):
+    from cyrano_hoard.voice_provenance import detect_pcm, detect_wav, provenance
+    from test_voice_profiles import create, headers_for
+
+    resident = voice_factory.build(engine_id="qwen3-tts", timeout=10, check_takes=True,
+                                   cache_transcriber=lambda *_: "Recovered output.")
+    data = tmp_path / "app"
+    app = create_app(64891, data_dir=data, resident_voice=resident)
+    with TestClient(app, base_url=ORIGIN) as client:
+        profile = create(client, allowed_apps=["hyde"])
+        grant = next(row for row in profile["grants"] if row["app_id"] == "hyde")
+        access = headers_for(grant)
+        auth = {"Authorization": "Bearer " + (data / "mcp-token").read_text().strip()}
+        voice_factory.resume.with_suffix(".hold").touch()
+        job = client.post("/api/agent/call", headers=auth, json={"name": "voice_speak", "arguments": {
+            "text": "Recovered output.", "profile": grant, "conversation_id": "profile-duration",
+            "require_watermark": True, "wait": False,
+        }}).raise_for_status().json()
+        rows = []
+
+        def on_event(row):
+            if row["type"] == "audio":
+                voice_factory.resume.touch()
+            rows.append(row)
+
+        try:
+            read_live_voice_events(app, job, on_event, headers=access)
+            assert rows[0]["provenance"] == provenance()
+            assert rows[-1]["state"] == "succeeded" and rows[-1]["truncated"] is True
+            assert rows[-1]["reason"] == "duration_guard"
+            assert rows[-1]["provenance"] == provenance()
+            live = b"".join(base64.b64decode(row["data_base64"]) for row in rows if row["type"] == "audio")
+            assert len(live) == 6 * 8000 * 2 and detect_pcm(live, sample_rate=8000)
+            assert client.get(job["audio_url"], headers=access).status_code == 409
+        finally:
+            voice_factory.resume.touch()
+            voice_factory.resume.with_suffix(".retry-release").touch()
+
+        final = resident.view(resident.get(job["job_id"]), wait_s=5)
+        assert final["state"] == "succeeded" and final["path"] is None
+        assert final["duration_guard"]["wav_truncated"] is False
+        wav = client.get(job["audio_url"], headers=access).raise_for_status().content
+        assert detect_wav(wav) == {"version": provenance()["version"], "metadata": provenance(), "detected": True}
+        with wave.open(io.BytesIO(wav)) as audio:
+            assert audio.getnframes() == 800
+        assert len(voice_factory.grants) == 1
+
+
+def test_buffered_vox_decode_honours_limit_before_producing_pcm():
+    from threading import Event
+    from cyrano_hoard.voice_worker import synthesis_blocks
+
+    closed = []
+
+    def native(text, stop, *, seed):
+        assert seed == 57
+        try:
+            yield bytes(6 * 8000 * 2 + 2)
+            pytest.fail("Native inference continued beyond its audio budget")
+        finally:
+            closed.append(True)
+
+    engine = SimpleNamespace(sample_rate=8000, pcm_chunks=native)
+    blocks = synthesis_blocks(engine, "voxcpm2", {"text": "Hola.", "engine_stream": False}, VoiceSettings("default", "es-ES", 1.0, seed=57), Event())
+    assert len(next(blocks)) == 6 * 8000 * 2
+    with pytest.raises(VoiceDurationExceeded):
+        next(blocks)
+    assert closed == [True]
 
 
 @pytest.mark.parametrize(("text", "cause"), [("Crash.", "worker_exited"), ("Hang.", "worker_timeout")])

@@ -106,10 +106,13 @@ class VoxVoiceEngine:
             prompt_text=self.config.reference_text, prompt_wav_path=reference, reference_wav_path=reference,
         )
 
-    def pcm_chunks(self, text: str, stop: Event, *, steps: int | None = None) -> Iterator[bytes]:
+    def pcm_chunks(self, text: str, stop: Event, *, steps: int | None = None,
+                   seed: int | None = None) -> Iterator[bytes]:
         if stop.is_set():
             raise VoiceStopped()
         assert self._model is not None and self._prompt is not None
+        if seed is not None:
+            self._torch.manual_seed(seed)
         audio = self._model.tts_model.generate_with_prompt_cache_streaming(
             target_text=text, prompt_cache=self._prompt, inference_timesteps=self.config.steps if steps is None else steps,
             cfg_value=2.0, retry_badcase=False,
@@ -125,11 +128,7 @@ class VoxVoiceEngine:
             audio.close()
 
     def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes:
-        if stop.is_set():
-            raise VoiceStopped()
-        if settings.seed is not None:
-            self._torch.manual_seed(settings.seed)
-        return resample_pcm16(b"".join(self.pcm_chunks(text, stop)), settings.speed)
+        return resample_pcm16(b"".join(self.pcm_chunks(text, stop, seed=settings.seed)), settings.speed)
 
     def close(self) -> None:
         self._prompt = self._model = None

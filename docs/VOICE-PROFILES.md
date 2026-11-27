@@ -42,6 +42,10 @@ The stream and the WAV carry the same marked PCM. The detector also checks short
 
 El flujo y el WAV contienen el mismo PCM marcado. El detector también examina tramos más cortos cuando un sonido fuerte puede ocultar la marca. Los controles de la toma completa determinan si se puede guardar en la caché reutilizable.
 
+When the duration guard ends a stream with `truncated: true` and `reason: duration_guard`, the live prefix is marked. The service can finish a separate, also marked WAV for the same job. Wait for the job to succeed before downloading it.
+
+Si el límite de duración cierra un flujo con `truncated: true` y `reason: duration_guard`, el fragmento emitido lleva la marca. El servicio puede completar un WAV distinto, también marcado, para la misma solicitud. Espera a que termine antes de descargarlo.
+
 ## HTTP y MCP / HTTP and MCP
 
 Every profile request and response uses `cyrano.voice-profile/v1`. The agent tools use the same request fields as the HTTP routes. The local voice service continues to use `cyrano.voice/v0` for synthesis jobs. Errors carry a stable `code`, an English `message` and `details.message_es`.

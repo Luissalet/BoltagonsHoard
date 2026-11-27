@@ -17,7 +17,7 @@ from threading import Event, Lock, Thread
 from time import monotonic
 
 from .hub_client import HubClient
-from .voice_engine import (MAX_VOICE_IPC_MESSAGE, VoiceHubUnavailable, VoiceSettings, VoiceStopped,
+from .voice_engine import (MAX_VOICE_IPC_MESSAGE, VoiceDurationExceeded, VoiceHubUnavailable, VoiceSettings, VoiceStopped,
                            VoiceWorkerUnavailable, reserve_voice_gpu)
 from .voice_job_object import VoiceJobObject
 
@@ -70,9 +70,9 @@ class ProcessVoiceEngine:
             raise VoiceStopped()
         if not self.hub_client.available:
             raise VoiceHubUnavailable("No Hub client configured for voice synthesis")
-        from .qwen_voice import GPU_UUID_MASK, cuda_ordinal
+        from .qwen_voice import GPU_UUID_MASK, cuda_ordinal, qwen_cuda_mask
 
-        visible = os.getenv("CUDA_VISIBLE_DEVICES")
+        visible = qwen_cuda_mask() if self.engine_id == "qwen3-tts" else os.getenv("CUDA_VISIBLE_DEVICES")
         cuda_ordinal(self.gpu, visible)
         mask = str(self.gpu)
         if visible and GPU_UUID_MASK.fullmatch(visible):
@@ -237,6 +237,8 @@ class ProcessVoiceEngine:
                 elif more:
                     raise ValueError("Missing PCM16 frame")
                 if not more:
+                    if reply.get("duration_limited") is True:
+                        raise VoiceDurationExceeded()
                     return
         except (VoiceStopped, GeneratorExit):
             if not terminal:

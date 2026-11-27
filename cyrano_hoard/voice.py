@@ -27,8 +27,9 @@ from .hoard_link.lease import LeaseError
 from .hub_client import NO_HUB, HubClient
 from .rules.pronunciation import InvalidSpeechMarkup
 from .rules.speech import SYNTHESIS_PROFILE, pause_spans, prepare_for_synthesis
-from .voice_engine import (ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceInvalidAudio,
-                           VoiceLeaseUnavailable, VoiceSettings, VoiceStopped, VoiceWorkerUnavailable)
+from .voice_engine import (ToneVoiceEngine, VoiceDurationExceeded, VoiceEngine, VoiceHubUnavailable,
+                           VoiceInvalidAudio, VoiceLeaseUnavailable, VoiceSettings, VoiceStopped,
+                           VoiceWorkerUnavailable, decode_frame_budget)
 from .voice_process import ProcessVoiceEngine, configured_timeout
 from .voice_provenance import (WATERMARK, add_wav_metadata, detect_pcm_reader, detect_wav, has_cached_metadata,
                                mark_pcm, period_frames, provenance)
@@ -42,6 +43,7 @@ TERMINAL = {"succeeded", "error", "cancelled"}
 NORMAL_CHARS = 180
 SLOW_CHARS = 80
 BUFFER_MARGIN_S = 0.025
+CACHE_RETRY_FRACTION = 0.8
 LOG = logging.getLogger(__name__)
 CacheTranscriber = Callable[[bytes, int, str], str | None]
 
@@ -158,6 +160,7 @@ class Clip:
     frames: int
     size: int
     offset_frames: int = 0
+    duration_limited: bool = False
 
     def pcm(self, offset: int = 0, frames: int | None = None) -> bytes:
         with wave.open(str(self.path), "rb") as audio:
@@ -186,12 +189,12 @@ class PhraseCache:
         self.generated = generated
 
     def path(self, text: str, settings: VoiceSettings) -> Path:
-        fields = [VERSION, self.namespace, self.sample_rate, text, settings.voice, settings.lang, settings.speed]
+        parts = [VERSION, self.namespace, self.sample_rate, text, settings.voice, settings.lang, settings.speed]
         if settings.seed is not None:
-            fields.append(settings.seed)
+            parts.append(settings.seed)
         if self.generated:
-            fields.append(WATERMARK)
-        key = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            parts.append(WATERMARK)
+        key = json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return self.folder / (hashlib.sha256(key).hexdigest() + ".wav")
 
     def lookup(self, path: Path) -> Clip | None:
@@ -214,24 +217,30 @@ class PhraseCache:
             pass
         return None
 
-    def write(self, path: Path, pieces: Iterator[bytes]) -> Clip:
+    def write(self, path: Path, pieces: Iterator[bytes], *, limited_path: Callable[[], Path] | None = None) -> Clip:
         self.folder.mkdir(parents=True, exist_ok=True)
         frames = 0
+        limited = False
         with NamedTemporaryFile(dir=self.folder, suffix=".part", delete=False) as pending:
             scratch = Path(pending.name)
         try:
             with wave.open(str(scratch), "wb") as audio:
                 audio.setparams((1, 2, self.sample_rate, 0, "NONE", ""))
-                for pcm in pieces:
-                    audio.writeframesraw(pcm)
-                    frames += len(pcm) // 2
+                try:
+                    for pcm in pieces:
+                        audio.writeframesraw(pcm)
+                        frames += len(pcm) // 2
+                except VoiceDurationExceeded:
+                    if limited_path is None:
+                        raise
+                    path, limited = limited_path(), True
             if self.generated:
                 add_wav_metadata(scratch)
             size = scratch.stat().st_size
             os.replace(scratch, path)
         finally:
             scratch.unlink(missing_ok=True)
-        return Clip(path, frames, size)
+        return Clip(path, frames, size, duration_limited=limited)
 
 
 @dataclass
@@ -260,6 +269,9 @@ class VoiceJob:
     profile_app: str | None = None
     revoked: bool = False
     output_folder: TemporaryDirectory | None = field(default=None, repr=False)
+    stream_cut_at: float | None = None
+    duration_retries: int = 0
+    wav_truncated: bool = False
 
 
 class ResidentVoice:
@@ -272,7 +284,7 @@ class ResidentVoice:
     ):
         if queue_limit < 1:
             raise ValueError("voice queue limit must be positive")
-        namespace = f"{engine_id}/{cache_revision}/{SYNTHESIS_PROFILE}"
+        namespace = f"{engine_id}/{cache_revision}/{SYNTHESIS_PROFILE}/duration-2"
         if check_takes:
             namespace += "/" + QUALITY_REVISION
         self._check_takes = check_takes
@@ -641,7 +653,13 @@ class ResidentVoice:
             engine.load(load_stop)
             if warmup is not None:
                 # Prepare native inference without updating playback RTF or the phrase cache.
-                synthesize_pcm(engine, warmup, warm_settings, load_stop)
+                for attempt in range(2):
+                    try:
+                        synthesize_pcm(engine, warmup, warm_settings, load_stop)
+                        break
+                    except VoiceDurationExceeded:
+                        if attempt:
+                            LOG.warning("Voice warmup reached its audio duration limit twice")
         except Exception as exc:
             if not self._release(engine):
                 with self._condition:
@@ -706,27 +724,38 @@ class ResidentVoice:
                     self._restart_pending = self._starting = True
                     self._condition.notify_all()
 
-    def _stream_take(self, text: str, settings: VoiceSettings, stop: Event, cache: PhraseCache,
-                     path: Path, publish: Callable[[PcmBlock], None] | None) -> tuple[Clip, str | None]:
-        for attempt in range(2):
+    def _take(self, text: str, settings: VoiceSettings, stop: Event, cache: PhraseCache,
+              path: Path, publish: Callable[[PcmBlock], None] | None, *, stream: bool,
+              limited_path: Callable[[], Path] | None, attempts: int = 1) -> tuple[Clip, str | None]:
+        for attempt in range(attempts):
             selected = settings if attempt == 0 else replace(settings, seed=(settings.seed or 0) ^ 1)
             engine = self._load(stop)
-            leveler = LiveLeveler()
+            if stop.is_set():
+                raise VoiceStopped()
+            leveler = LiveLeveler() if self._check_takes else None
             issue = None
+            publisher = publish if leveler is not None or isinstance(engine, ProcessVoiceEngine) else None
 
             def pieces() -> Iterator[bytes]:
                 nonlocal issue
                 produced = False
                 try:
-                    packets = (engine.stream_pcm(text, selected, stop) if isinstance(engine, ProcessVoiceEngine)
-                               else iter((engine.synthesize(text, selected, stop),)))
-                    with closing(packets) if isinstance(engine, ProcessVoiceEngine) else nullcontext(packets):
-                        for packet in packets:
+                    if stream and isinstance(engine, ProcessVoiceEngine):
+                        packets = engine.stream_pcm(text, selected, stop)
+                        context = closing(packets)
+                    else:
+                        packet = (engine.synthesize(text, selected, stop) if leveler is not None else
+                                  synthesize_pcm(engine, text, selected, stop))
+                        context = nullcontext(iter((packet,)))
+                    with context as blocks:
+                        for packet in blocks:
                             if stop.is_set():
                                 raise VoiceStopped()
-                            pcm = leveler.apply(packet)
+                            pcm = leveler.apply(packet) if leveler is not None else packet
                             produced = True
                             yield pcm
+                except VoiceDurationExceeded:
+                    raise
                 except VoiceStopped:
                     self._recover_cancelled_process(engine)
                     raise
@@ -734,93 +763,36 @@ class ResidentVoice:
                     cause = failure_cause(exc)
                     if isinstance(engine, ProcessVoiceEngine):
                         self._discard_process(engine)
-                    if cause not in {"VoiceInvalidAudio", "invalid_worker_audio"}:
+                    if leveler is None or cause not in {"VoiceInvalidAudio", "invalid_worker_audio"}:
                         raise VoiceError("voice_worker_unavailable", cause=cause, error=exc) from exc
                     issue = "invalid_audio"
-                except VoiceInvalidAudio:
-                    issue = "invalid_audio"
-                except TakeRejected as exc:
-                    issue = str(exc)
+                except (VoiceInvalidAudio, TakeRejected) as exc:
+                    if leveler is None:
+                        raise VoiceError("voice_synthesis_failed") from exc
+                    issue = str(exc) if isinstance(exc, TakeRejected) else "invalid_audio"
                 except Exception as exc:
                     LOG.exception("Voice synthesis failed")
                     raise VoiceError("voice_synthesis_failed") from exc
                 if stop.is_set():
                     raise VoiceStopped()
                 if not produced:
+                    if leveler is None:
+                        raise VoiceError("voice_synthesis_failed")
                     raise TakeRejected(issue or "empty_audio")
 
             try:
                 with closing(pieces()) as blocks:
-                    clip = cache.write(path, self._output_blocks(blocks, cache.generated, publish))
+                    clip = cache.write(path, self._output_blocks(blocks, cache.generated, publisher),
+                                       limited_path=limited_path)
             except TakeRejected as exc:
                 LOG.info("Synthesis take %d has no usable PCM: %s", attempt + 1, exc)
-                if attempt:
+                if attempt + 1 == attempts:
                     raise VoiceError("voice_quality_failed", cause=str(exc)) from exc
             else:
-                if cache.generated and leveler.gain is None and issue is None:
+                if cache.generated and leveler is not None and leveler.gain is None and issue is None:
                     issue = "silence"
-                return clip, issue or ("clipping" if leveler.clipped else None)
-        raise AssertionError("Two synthesis attempts must return or raise")
-
-    def _job_cache(self, job: VoiceJob, cache: PhraseCache) -> PhraseCache:
-        if job.output_folder is None:
-            cache.folder.mkdir(parents=True, exist_ok=True)
-            job.output_folder = TemporaryDirectory(prefix=".job-", dir=cache.folder, ignore_cleanup_errors=True)
-        return PhraseCache(Path(job.output_folder.name), cache.namespace, cache.sample_rate, generated=cache.generated)
-
-    def _render(self, text: str, settings: VoiceSettings, path: Path, *, stop: Event | None = None,
-                publish: Callable[[PcmBlock], None] | None = None, cache: PhraseCache | None = None,
-                job: VoiceJob | None = None) -> tuple[Clip, float, str | None]:
-        cache = self.cache if cache is None else cache
-        stop = self._stop if stop is None else stop
-        if stop.is_set():
-            raise VoiceStopped()
-        hit = cache.lookup(path)
-        if hit is not None:
-            return hit, 0.0, None
-        if self._check_takes:
-            assert job is not None
-            start = monotonic()
-            staging = self._job_cache(job, cache)
-            clip, issue = self._stream_take(text, settings, stop, staging, staging.folder / f"{uuid4().hex}.wav", publish)
-            return clip, self._rendered(clip, start), issue
-        engine = self._load(stop)
-        if stop.is_set():
-            raise VoiceStopped()
-        publisher = publish if isinstance(engine, ProcessVoiceEngine) else None
-
-        def pieces() -> Iterator[bytes]:
-            try:
-                if publisher is None:
-                    yield synthesize_pcm(engine, text, settings, stop)
-                else:
-                    produced = False
-                    child_blocks = engine.stream_pcm(text, settings, stop)
-                    try:
-                        for pcm in child_blocks:
-                            produced = True
-                            yield pcm
-                    finally:
-                        child_blocks.close()
-                    if not produced:
-                        raise ValueError("Expected nonempty PCM16 bytes")
-                if stop.is_set():
-                    raise VoiceStopped()
-            except VoiceStopped:
-                self._recover_cancelled_process(engine)
-                raise
-            except VoiceWorkerUnavailable as exc:
-                if isinstance(engine, ProcessVoiceEngine):
-                    self._discard_process(engine)
-                raise VoiceError("voice_worker_unavailable", cause=failure_cause(exc), error=exc) from exc
-            except Exception as exc:
-                LOG.exception("Voice synthesis failed")
-                raise VoiceError("voice_synthesis_failed") from exc
-
-        start = monotonic()
-        with closing(pieces()) as blocks:
-            clip = cache.write(path, self._output_blocks(blocks, cache.generated, publisher))
-        return clip, self._rendered(clip, start), None
+                return clip, issue or ("clipping" if leveler is not None and leveler.clipped else None)
+        raise AssertionError("Synthesis must return or raise")
 
     def _output_blocks(self, raw: Iterator[bytes], generated: bool,
                        publish: Callable[[PcmBlock], None] | None) -> Iterator[bytes]:
@@ -839,18 +811,84 @@ class ResidentVoice:
                 publish(PcmBlock(pcm))
             yield pcm
 
-    def _rendered(self, clip: Clip, start: float) -> float:
+    def _job_cache(self, job: VoiceJob, cache: PhraseCache) -> PhraseCache:
+        if job.output_folder is None:
+            cache.folder.mkdir(parents=True, exist_ok=True)
+            job.output_folder = TemporaryDirectory(prefix=".job-", dir=cache.folder, ignore_cleanup_errors=True)
+        return PhraseCache(Path(job.output_folder.name), cache.namespace, cache.sample_rate, generated=cache.generated)
+
+    def _render(self, text: str, settings: VoiceSettings, path: Path, *, stop: Event | None = None,
+                publish: Callable[[PcmBlock], None] | None = None, cache: PhraseCache | None = None,
+                job: VoiceJob | None = None) -> tuple[Clip, Clip, float, str | None]:
+        cache = self.cache if cache is None else cache
+        stop = self._stop if stop is None else stop
+        if stop.is_set():
+            raise VoiceStopped()
+        hit = cache.lookup(path)
+        if hit is not None:
+            return hit, hit, 0.0, None
+
+        start = monotonic()
+        first_published = len(job.clips) if job is not None else 0
+        if self._check_takes:
+            assert job is not None
+            staging = self._job_cache(job, cache)
+            destination = staging.folder / f"{uuid4().hex}.wav"
+            live, issue = self._take(text, settings, stop, staging, destination, publish, stream=True,
+                                     limited_path=lambda: destination, attempts=2)
+        else:
+            def live_path() -> Path:
+                return self._job_cache(job, cache).folder / f"live-{job.duration_retries}.wav"
+
+            live, issue = self._take(text, settings, stop, cache, path, publish, stream=job is not None,
+                                     limited_path=live_path if job is not None else None)
+
+        clip = live
+        if job is not None and live.duration_limited:
+            self._seal_blocks(job, first_published, live)
+            with self._condition:
+                if job.stream_cut_at is None:
+                    job.stream_cut_at = monotonic()
+                    self._condition.notify_all()
+            staging = self._job_cache(job, cache)
+            retry_path = staging.folder / f"retry-{job.duration_retries}.wav"
+            # A duration retry differs from both the first take and the invalid-PCM retry.
+            retry_settings = replace(settings, seed=(settings.seed or 0) ^ 2) if self._check_takes else settings
+            try:
+                clip, issue = self._take(text, retry_settings, stop, staging, retry_path, None, stream=True,
+                                         limited_path=lambda: retry_path)
+            except VoiceError as exc:
+                if exc.code != "voice_quality_failed":
+                    raise
+                # Keep the bounded first take available if the retry produced no usable PCM.
+                issue = "invalid_duration_retry"
+            if stop.is_set():
+                raise VoiceStopped()
+            with self._condition:
+                job.duration_retries += 1
+                job.wav_truncated |= clip.duration_limited
+            if not clip.duration_limited:
+                eligible = clip.frames * settings.speed <= CACHE_RETRY_FRACTION * decode_frame_budget(text, self.sample_rate)
+                if eligible and not self._check_takes:
+                    os.replace(clip.path, path)
+                    clip = replace(clip, path=path)
+                elif not eligible and self._check_takes:
+                    issue = issue or "near_duration_limit"
+
         elapsed = monotonic() - start
-        with self._condition:
-            sample_rtf = elapsed * self.sample_rate / clip.frames
-            self._rtf = max(sample_rtf, (self._rtf or 0) * 0.9)
-        return elapsed
+        if not live.duration_limited:
+            with self._condition:
+                sample_rtf = elapsed * self.sample_rate / clip.frames
+                self._rtf = max(sample_rtf, (self._rtf or 0) * 0.9)
+        return live, clip, elapsed, issue
 
     def _publish(self, job: VoiceJob, clip: Clip | PcmBlock, *, remaining_chars: int = 0,
                  max_next_chars: int = 0) -> None:
         now = monotonic()
         duration = clip.frames / self.sample_rate
         with self._condition:
+            if job.stream_cut_at is not None:
+                return
             if job.first_audio is not None and now - job.first_audio > job.buffered_s:
                 job.underruns += 1
             job.buffered_s += duration
@@ -897,6 +935,8 @@ class ResidentVoice:
                 continue
             if issue:
                 issues[issue] = None
+                continue
+            if clip.duration_limited:
                 continue
             if clip.frames > self.sample_rate * MAX_TAKE_S:
                 issues["audio_too_long"] = None
@@ -950,55 +990,60 @@ class ResidentVoice:
         pause_frames = 0
         mark_pauses = cache.generated and not max_chunk_chars
         marker_frames = period_frames(self.sample_rate)
-        speech = []
+        speech: list[tuple[str, Clip, str | None]] = []
+        final_clips: list[Clip | PcmBlock] = []
         while chunks:
             if job.stop.is_set():
                 raise VoiceStopped()
             text, consumed = chunks.popleft()
             remaining = remaining[consumed:]
             if isinstance(text, int):
-                # Join checks use only the neighboring synthesized samples.
                 frames = max(1, round(self.sample_rate * text / 1000))
                 silence = bytes(frames * 2)
                 if mark_pauses:
                     silence = mark_pcm(silence, pause_frames, sample_rate=self.sample_rate)
                     pause_frames += frames
-                self._publish(job, PcmBlock(silence), remaining_chars=len(remaining),
-                              max_next_chars=max_chunk_chars)
+                pause = PcmBlock(silence)
+                self._publish(job, pause, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
+                final_clips.append(pause)
                 clip = None
                 continue
             first = len(job.clips)
-            clip, elapsed, issue = self._render(
+            live, clip, elapsed, issue = self._render(
                 text, job.settings, cache.path(text, job.settings), stop=job.stop, cache=cache,
                 publish=partial(self._publish, job, remaining_chars=len(remaining), max_next_chars=max_chunk_chars),
                 job=job,
             )
+            final_clips.append(clip)
             with self._condition:
                 job.generation_s += elapsed
-                if elapsed:
+                if elapsed and not live.duration_limited:
                     job.rtf = max(job.rtf or 0.0, elapsed * self.sample_rate / clip.frames)
             if chunks and limit == NORMAL_CHARS and (self._rtf or 0.0) > 1:
                 limit = SLOW_CHARS
                 chunks = split_text(remaining, limit)
                 max_chunk_chars = max((len(text) for text, _ in chunks if isinstance(text, str)), default=0)
             if len(job.clips) == first:
-                self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
-            else:
-                self._seal_blocks(job, first, clip)
+                self._publish(job, live, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
+            elif not live.duration_limited:
+                self._seal_blocks(job, first, live)
             if self._check_takes:
                 speech.append((text, clip, issue))
         if mark_pauses and pause_frames < marker_frames:
             # A pause-only job still needs a complete detectable period.
-            remaining_mark = bytes((marker_frames - pause_frames) * 2)
-            self._publish(job, PcmBlock(mark_pcm(remaining_mark, pause_frames, sample_rate=self.sample_rate)))
-        # Authored pauses are output audio and stay outside the synthesized-speech checks.
-        if self._check_takes and not self._check_cache(job, cache, speech):
+            remaining = bytes((marker_frames - pause_frames) * 2)
+            padding = PcmBlock(mark_pcm(remaining, pause_frames, sample_rate=self.sample_rate))
+            self._publish(job, padding)
+            final_clips.append(padding)
+        # Authored pauses stay outside the synthesized-speech checks.
+        clean = not self._check_takes or self._check_cache(job, cache, speech)
+        if job.duration_retries or not clean:
             cache = self._job_cache(job, cache)
-            path = cache.path(job.text, job.settings)
+            path = cache.folder / "audio.wav"
         if job.stop.is_set():
             raise VoiceStopped()
         result = (clip if clip is not None and clip.path == path else
-                  cache.lookup(path) or cache.write(path, (part.pcm() for part in job.clips)))
+                  cache.lookup(path) or cache.write(path, (part.pcm() for part in final_clips)))
         with self._condition:
             job.result = result
 
@@ -1014,7 +1059,12 @@ class ResidentVoice:
                 settings = VoiceSettings("default", lang, 1.0)
                 body = self._speech_text(text, settings)
                 try:
-                    self._perform(VoiceJob(body, settings, stop=self._stop))
+                    if self._check_takes:
+                        self._perform(VoiceJob(body, settings, stop=self._stop))
+                    else:
+                        self._render(body, settings, self.cache.path(body, settings))
+                except VoiceDurationExceeded:
+                    LOG.warning("Voice preload reached its audio duration limit")
                 except VoiceError as exc:
                     if exc.code != "voice_quality_failed":
                         raise
@@ -1154,11 +1204,17 @@ class ResidentVoice:
         state = "cancelled" if revoked else job.state
         error = VoiceError("voice_cancelled", 409) if revoked else job.error
         result = job.result if state == "succeeded" else None
+        duration_guard = ({
+            "code": "voice_duration_limited", "retries": job.duration_retries, "stream_truncated": True,
+            "wav_truncated": job.wav_truncated, "wav_duration_s": result.frames / self.sample_rate,
+        } if result is not None and job.duration_retries else None)
         return {
             "version": VERSION, "job_id": job.id, "state": state,
             "ok": state not in {"error", "cancelled"}, "engine_id": self.engine_id,
             "cached": job.cached, "rtf": job.rtf, "duration_s": job.buffered_s,
             **({"provenance": provenance()} if job.profile_app is not None else {}),
+            **({"duration_guard": duration_guard} if duration_guard is not None else {}),
+            **({"truncated": True, "reason": "duration_guard"} if result is not None and job.wav_truncated else {}),
             "quality_warnings": list(job.quality_warnings),
             "path": str(result.path) if result and job.profile_app is None else None,
             "bytes": result.size if result else None,
@@ -1197,6 +1253,12 @@ class ResidentVoice:
                     return "start", job.start_buffer_s
                 if index < len(job.clips):
                     return "audio", job.clips[index]
+            if job.stream_cut_at is not None:
+                view = self._view_locked(job)
+                view.update(state="succeeded", ok=True, error=None, truncated=True, reason="duration_guard",
+                            undo_token=None, cancelling=False)
+                view["timings_ms"]["total"] = (job.stream_cut_at - job.submitted) * 1000
+                return "end", view
             if job.state in TERMINAL:
                 return "end", self._view_locked(job)
             return None
