@@ -38,6 +38,7 @@ from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
 from .hub_audit import HubAudit, env_enabled
 from .hub_client import NO_HUB, HubClient
+from .pronunciations import PronunciationDictionaries
 from .resident_stt import ResidentSpeech, ResidentUnavailable
 from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
 from .rules.end_turn import EndTurnRequest, EndTurnResult, end_turn
@@ -176,8 +177,9 @@ def create_app(
         transcriber = partial(hub_client.transcribe, token=token)
         cancel_common = partial(hub_client.cancel_transcription, token=token)
     profiles = VoiceProfiles(folder / "voice-profiles", APP_ID)
+    dictionaries = PronunciationDictionaries(folder / "pronunciations")
     speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common,
-                                 private_audio_root=profiles.folder)
+                                 private_audio_root=profiles.folder, pronunciations=dictionaries.words)
     store = sessions if sessions is not None else SessionStore()
     model = rewrite_model if rewrite_model is not None else HubRewriteModel(token, hub_address)
     understand_turn = partial(_understand, rewrite_model=model)
@@ -331,16 +333,19 @@ def create_app(
             result = understand_turn(args.text, options, perf_counter(), None, args.is_final)
         return store.turn(args.session_id, revision, result)
 
-    voice_router, voice_tools = voice_entry_points(voice, profiles, speech)
+    pronunciation_router, pronunciation_tools = dictionaries.entry_points()
+    voice_router, voice_tools = voice_entry_points(voice, profiles, speech, dictionaries)
     voice_speak = next(tool for tool in voice_tools if tool.name == "voice_speak")
     gateway = VoiceGateway(hub_client, token, resident=voice, voice_speak=voice_speak,
-                           private_audio_root=profiles.folder)
+                           private_audio_root=profiles.folder, pronunciations=dictionaries.words)
+    app.include_router(pronunciation_router)
     app.include_router(voice_router)
     app.include_router(gateway.routes())
     tools = (
         probar.PHRASE_BANK_TOOL,
         Tool("speech_normalize", "Prepare text for speech / Preparar texto para voz.",
-             SpeechNormalizeArguments, ann(read_only=True), lambda _, args: speech_normalize(args), capped=False),
+             SpeechNormalizeArguments, ann(read_only=True),
+             lambda _, args: speech_normalize(args, dictionaries.words(args.person_id)), capped=False),
         Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
         Tool("dictation_end_turn",
@@ -366,7 +371,7 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + voice_tools + gateway.tools()
+    ) + pronunciation_tools + voice_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "name": name, "dictation_version": VERSION, "transcription": "resident-then-family" if resident else "family",

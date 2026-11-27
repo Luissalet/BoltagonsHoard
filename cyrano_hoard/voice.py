@@ -10,9 +10,10 @@ import re
 import sys
 import wave
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Condition, Event, Lock, Thread
@@ -23,7 +24,8 @@ from uuid import uuid4
 from .hoard_link.atomic import write_json_atomic
 from .hoard_link.lease import LeaseError
 from .hub_client import NO_HUB, HubClient
-from .rules.speech import SYNTHESIS_PROFILE, prepare_for_synthesis
+from .rules.pronunciation import InvalidSpeechMarkup
+from .rules.speech import SYNTHESIS_PROFILE, pause_spans, prepare_for_synthesis
 from .voice_engine import (ToneVoiceEngine, VoiceEngine, VoiceHubUnavailable, VoiceLeaseUnavailable, VoiceSettings,
                            VoiceStopped, VoiceWorkerUnavailable)
 from .voice_process import ProcessVoiceEngine, configured_timeout
@@ -52,6 +54,7 @@ ERRORS = {
     "voice_config_invalid": ("The voice engine configuration is invalid.", "La configuración del motor de voz no es válida."),
     "voice_lease_unavailable": ("The GPU reservation is unavailable. Retry synthesis.", "La reserva de GPU no está disponible. Vuelve a intentar la síntesis."),
     "voice_synthesis_failed": ("The voice engine could not produce audio.", "El motor de voz no ha podido generar audio."),
+    "invalid_speech_markup": ("Check the inline pronunciation and pause duration.", "Revisa la pronunciación en línea y la duración de las pausas."),
     "voice_normalization_failed": ("The text could not be prepared for speech.", "No se ha podido preparar el texto para la voz."),
     "voice_cache_failed": ("The voice cache could not store audio.", "La caché de voz no ha podido guardar el audio."),
     "voice_queue_full": ("The voice queue is full.", "La cola de voz está llena."),
@@ -122,12 +125,21 @@ def take_chunk(text: str, limit: int) -> tuple[str, str]:
     return text[:end], text[end:].lstrip()
 
 
-def split_text(text: str, limit: int) -> deque[tuple[str, int]]:
+def split_text(text: str, limit: int) -> deque[tuple[str | int, int]]:
     chunks = deque()
-    while text:
-        chunk, tail = take_chunk(text, limit)
-        chunks.append((chunk, len(text) - len(tail)))
-        text = tail
+    position = 0
+    for start, end, milliseconds in chain(pause_spans(text), ((len(text), len(text), None),)):
+        pending = text[position:start].lstrip()
+        skipped = start - position - len(pending)
+        while pending:
+            chunk, tail = take_chunk(pending, limit)
+            chunks.append((chunk.rstrip(), skipped + len(pending) - len(tail)))
+            pending, skipped = tail, 0
+        if milliseconds is not None:
+            position = end
+            while position < len(text) and text[position].isspace():
+                position += 1
+            chunks.append((milliseconds, skipped + position - start))
     return chunks
 
 
@@ -368,11 +380,13 @@ class ResidentVoice:
             if self._starting and not self._closing:
                 self._start_locked()
 
-    def _speech_text(self, text: str, settings: VoiceSettings) -> str:
+    def _speech_text(self, text: str, settings: VoiceSettings, dictionary: Mapping[str, str] | None = None) -> str:
         body = normalize_text(text)
         if body:
             try:
-                body = normalize_text(prepare_for_synthesis(body, language=settings.lang))
+                body = normalize_text(prepare_for_synthesis(body, language=settings.lang, dictionary=dictionary))
+            except InvalidSpeechMarkup as exc:
+                raise VoiceError("invalid_speech_markup", 422) from exc
             except (KeyError, OSError, TypeError, ValueError) as exc:
                 LOG.exception("Voice text normalization failed")
                 raise VoiceError("voice_normalization_failed", cause="speech_rules_unavailable", error=exc) from exc
@@ -383,6 +397,7 @@ class ResidentVoice:
     def submit(
         self, text: str, settings: VoiceSettings, engine_id: str | None = None,
         *, conversation_id: str | None = None, profile_app: str | None = None,
+        dictionary: Mapping[str, str] | None = None,
     ) -> VoiceJob:
         with self._condition:
             if self._closing or self._closed:
@@ -411,7 +426,7 @@ class ResidentVoice:
                     raise VoiceError("voice_conversation_mismatch", 409)
             if len(self._queue) >= self.queue_limit:
                 raise VoiceError("voice_queue_full", 429)
-            body = self._speech_text(text, settings)
+            body = self._speech_text(text, settings, dictionary)
             completed = [key for key, job in self._jobs.items() if job.state in TERMINAL]
             for key in completed[:-63]:
                 del self._jobs[key]
@@ -741,12 +756,19 @@ class ResidentVoice:
         limit = SLOW_CHARS if (self._rtf or 0.0) > 1 else NORMAL_CHARS
         remaining = job.text
         chunks = split_text(remaining, limit)
-        max_chunk_chars = max(len(text) for text, _ in chunks)
+        max_chunk_chars = max((len(text) for text, _ in chunks if isinstance(text, str)), default=0)
+        clip = None
         while chunks:
             if job.stop.is_set():
                 raise VoiceStopped()
             text, consumed = chunks.popleft()
             remaining = remaining[consumed:]
+            if isinstance(text, int):
+                frames = max(1, round(self.sample_rate * text / 1000))
+                self._publish(job, PcmBlock(bytes(frames * 2)), remaining_chars=len(remaining),
+                              max_next_chars=max_chunk_chars)
+                clip = None
+                continue
             first = len(job.clips)
             clip, elapsed = self._render(text, job.settings, cache.path(text, job.settings),
                                          stop=job.stop, cache=cache, publish=partial(self._publish, job))
@@ -757,12 +779,12 @@ class ResidentVoice:
             if chunks and limit == NORMAL_CHARS and (self._rtf or 0.0) > 1:
                 limit = SLOW_CHARS
                 chunks = split_text(remaining, limit)
-                max_chunk_chars = max(len(text) for text, _ in chunks)
+                max_chunk_chars = max((len(text) for text, _ in chunks if isinstance(text, str)), default=0)
             if len(job.clips) == first:
                 self._publish(job, clip, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
             else:
                 self._seal_blocks(job, first, clip)
-        result = clip if clip.path == path else cache.write(path, (part.pcm() for part in job.clips))
+        result = clip if clip is not None and clip.path == path else cache.write(path, (part.pcm() for part in job.clips))
         with self._condition:
             job.result = result
 

@@ -120,6 +120,50 @@
       </section>
     </div>
 
+    <section class="panel" id="pronunciations" aria-labelledby="pronunciation-heading">
+      <div class="section-heading">
+        <h2 id="pronunciation-heading" data-pronunciation-copy="heading">Pronunciación por persona</h2>
+      </div>
+      <div class="profile-workspace">
+        <div>
+          <form id="pronunciation-select">
+            <label class="profile-field">
+              <span data-pronunciation-copy="person">Identificador de la persona</span>
+              <input id="pronunciation-person" type="text" required maxlength="64" pattern="[a-z0-9][a-z0-9_\-]{0,63}"
+                     aria-describedby="pronunciation-person-help" autocomplete="off" spellcheck="false">
+            </label>
+            <p class="meta" id="pronunciation-person-help" data-pronunciation-copy="personHelp">Usa letras minúsculas, números, guiones o guiones bajos.</p>
+            <div class="toolbar">
+              <button id="pronunciation-load" type="submit" data-pronunciation-copy="load">Cargar diccionario</button>
+              <button id="pronunciation-clear" type="button" data-pronunciation-copy="clear">Usar sin diccionario</button>
+            </div>
+          </form>
+          <label class="profile-field">
+            <span data-pronunciation-copy="words">Nombres y siglas</span>
+            <textarea id="pronunciation-words" rows="4" maxlength="11008" spellcheck="false"
+                      aria-describedby="pronunciation-words-help"></textarea>
+          </label>
+          <p id="pronunciation-words-help" class="meta" data-pronunciation-copy="wordsHelp">Una entrada por línea. Escribe la palabra y su pronunciación separadas por =.</p>
+          <div class="toolbar">
+            <button id="pronunciation-save" type="button" data-pronunciation-copy="save">Guardar diccionario</button>
+            <button id="pronunciation-undo" type="button" data-pronunciation-copy="undo">Deshacer guardado</button>
+          </div>
+        </div>
+        <form id="pronunciation-sample">
+          <p id="pronunciation-active" class="meta" role="status"></p>
+          <label class="profile-field">
+            <span data-pronunciation-copy="text">Texto para escuchar</span>
+            <textarea id="pronunciation-text" rows="4" maxlength="20000" required
+                      aria-describedby="pronunciation-text-help"></textarea>
+          </label>
+          <p id="pronunciation-text-help" class="meta" data-pronunciation-copy="textHelp">Usa [[ONU|o ene u]] para esta aparición y [[pause:350ms]] para una pausa.</p>
+          <button id="pronunciation-play" type="submit" data-pronunciation-copy="play">Generar muestra</button>
+          <audio id="pronunciation-audio" controls preload="metadata" hidden></audio>
+        </form>
+      </div>
+      <p id="pronunciation-status" class="meta" role="status"></p>
+    </section>
+
     <section class="panel" id="voice-profiles" aria-labelledby="profile-heading">
       <div class="section-heading">
         <h2 id="profile-heading" data-voice-copy="heading">Grabación guiada</h2>

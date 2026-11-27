@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -76,8 +76,21 @@ def _readable_file(path: str, private_audio_root: Path | None) -> Path:
     return file
 
 
-def _hints(options: SpeechOptions, initial_prompt: str) -> tuple[str, str]:
-    hints = [term.strip() for term in options.vocabulary]
+def add_pronunciation_hints(prompt: str, terms: Iterable[str]) -> str:
+    remaining = 1000 - len(prompt)
+    for term in dict.fromkeys(terms):
+        if not term or len(term) + (2 if prompt else 0) > remaining:
+            continue
+        if prompt:
+            prompt += ", "
+            remaining -= 2
+        prompt += term
+        remaining -= len(term)
+    return prompt
+
+
+def _hints(options: SpeechOptions, initial_prompt: str, words: dict[str, str]) -> tuple[str, str]:
+    hints = [*words, *(term.strip() for term in options.vocabulary)]
     for key in ("contacts", "accounts"):
         records = options.context.get(key)
         if isinstance(records, list):
@@ -87,7 +100,8 @@ def _hints(options: SpeechOptions, initial_prompt: str) -> tuple[str, str]:
             )
     hints.extend(term.strip() for term in initial_prompt.split(","))
     hotwords = ", ".join(dict.fromkeys(term for term in hints if term))[:1000]
-    return initial_prompt or hotwords, hotwords
+    prompt = add_pronunciation_hints(initial_prompt, words) if initial_prompt else hotwords
+    return prompt, hotwords
 
 
 def require_text(result: SpeechResult) -> str:
@@ -103,11 +117,13 @@ class SpeechTranscription:
     def __init__(
         self, resident: ResidentSpeech | None, common: Transcriber | None,
         *, cancel_common: Callable[[str], Any] | None = None, private_audio_root: Path | None = None,
+        pronunciations: Callable[[str | None], dict[str, str]] | None = None,
     ):
         self.resident = resident
         self.common = common
         self.cancel_common = cancel_common
         self.private_audio_root = private_audio_root
+        self.pronunciations = pronunciations
 
     def upload(self, audio: Audio, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()
@@ -130,7 +146,8 @@ class SpeechTranscription:
 
     def _recognize(self, source, suffix, options, *, start, initial_prompt="", vad=True, fallback=True, timeout_s=TIMEOUT_S):
         language = options.language.partition("-")[0].partition("_")[0].lower()
-        prompt, hotwords = _hints(options, initial_prompt)
+        words = self.pronunciations(options.person_id) if options.person_id and self.pronunciations else {}
+        prompt, hotwords = _hints(options, initial_prompt, words)
         cause = "resident_disabled"
         details = {}
         trace = SpeechTrace(route="unavailable", input_ms=(perf_counter() - start) * 1000)
