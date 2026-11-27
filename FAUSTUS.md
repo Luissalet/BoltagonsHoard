@@ -9,6 +9,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `voice_speak` | Queue text for speech or wait for the finished WAV |
 | `voice_status` | Read resident voice health or the status of a job |
 | `voice_cancel` | Cancel queued or running speech with its undo token |
+| `voice_power` | Pause voice and release its child, or resume it. The result supplies the reverse argument |
 | `dictation_understand` | Clean typed text and extract fields using the supplied schema |
 | `dictation_audio` | Transcribe an absolute path on the same machine and extract fields |
 | `dictation_session_open` / `dictation_session_get` | Open or inspect incremental dictation |
@@ -22,6 +23,6 @@ The resident engine obtains a renewable lease on GPU 1, loads at startup, and co
 
 `CYRANO_STT_MODEL` and `CYRANO_STT_FALLBACK_MODEL` select a cached model name or a local model path. `CYRANO_STT_MODEL_DIR` selects their cache directory, which defaults to `<data>/models/whisper`. Provision both weights in the app's data directory; server startup uses local files. The `speech` extra pins faster-whisper, CTranslate2, PyAV and the Windows CUDA libraries. The app registers CUDA wheel DLL directories before importing the recognizer and uses float16.
 
-Text to speech uses `cyrano.voice/v0`. Call `voice_speak` with `text`, `lang`, `voice` and `speed`, then poll `voice_status` with the returned `job_id` or use `stream_url` for buffered playback. A completed job returns a local WAV path. Qwen3-TTS 0.6B is the default and warms up at startup. Set `CYRANO_TTS_ENGINE=voxcpm2` for the alternative or `off` to disable synthesis. A conversation uses the configured reference voice for every utterance. Speech preparation is mandatory before chunking and caching. Set `CYRANO_TTS_PREWARM=1` to warm up VoxCPM2 at startup. With a GPU engine configured and no injected Hub client, `voice_status` reports `no_hub` and `voice_speak` returns HTTP 503. The CPU test double generates tones or silence in-process. See the [voice contract](docs/VOICE.md).
+Text to speech uses `cyrano.voice/v0`. Call `voice_speak` with `text`, `lang`, `voice` and `speed`, then poll `voice_status` with the returned `job_id` or use `stream_url` for buffered playback. A completed job returns a local WAV path. Qwen3-TTS 0.6B is the default and warms up at startup. Set `CYRANO_TTS_ENGINE=voxcpm2` for the alternative or `off` to disable synthesis. GPU inference runs in an owned child under `CYRANO_TTS_PYTHON` while dictation and transcription keep the service interpreter. `voice_status` exposes the child PID and sampled memory. `voice_power` with `{"paused":true}` releases that process and `{"paused":false}` restores the configured startup policy. A conversation uses its configured reference voice, and speech preparation precedes chunking and caching. With a GPU engine configured and no injected Hub client, voice reports `no_hub`. The CPU test double generates tones or silence in-process. See the [voice contract](docs/VOICE.md).
 
 See the [dictation contract](docs/CONTRACT.md) for the result, exact field validation and HTTP integration.
