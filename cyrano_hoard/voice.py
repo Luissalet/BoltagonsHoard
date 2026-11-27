@@ -272,6 +272,7 @@ class VoiceJob:
     stream_cut_at: float | None = None
     duration_retries: int = 0
     wav_truncated: bool = False
+    retry_duration_limit: bool = True
 
 
 class ResidentVoice:
@@ -440,7 +441,7 @@ class ResidentVoice:
     def submit(
         self, text: str, settings: VoiceSettings, engine_id: str | None = None,
         *, conversation_id: str | None = None, profile_app: str | None = None,
-        dictionary: Mapping[str, str] | None = None,
+        dictionary: Mapping[str, str] | None = None, retry_duration_limit: bool = True,
     ) -> VoiceJob:
         with self._condition:
             if self._closing or self._closed:
@@ -480,7 +481,7 @@ class ResidentVoice:
                 except OSError as exc:
                     raise VoiceError("voice_conversation_storage", error=exc) from exc
             self._start_locked()
-            job = VoiceJob(body, settings, profile_app=profile_app)
+            job = VoiceJob(body, settings, profile_app=profile_app, retry_duration_limit=retry_duration_limit)
             self._jobs[job.id] = job
             self._queue.append(job)
             self._condition.notify_all()
@@ -847,9 +848,13 @@ class ResidentVoice:
         if job is not None and live.duration_limited:
             self._seal_blocks(job, first_published, live)
             with self._condition:
+                if not job.retry_duration_limit:
+                    job.wav_truncated = True
                 if job.stream_cut_at is None:
                     job.stream_cut_at = monotonic()
                     self._condition.notify_all()
+            if not job.retry_duration_limit:
+                return live, live, monotonic() - start, issue
             staging = self._job_cache(job, cache)
             retry_path = staging.folder / f"retry-{job.duration_retries}.wav"
             # A duration retry differs from both the first take and the invalid-PCM retry.
@@ -1019,6 +1024,8 @@ class ResidentVoice:
                 job.generation_s += elapsed
                 if elapsed and not live.duration_limited:
                     job.rtf = max(job.rtf or 0.0, elapsed * self.sample_rate / clip.frames)
+            if live.duration_limited and not job.retry_duration_limit:
+                break
             if chunks and limit == NORMAL_CHARS and (self._rtf or 0.0) > 1:
                 limit = SLOW_CHARS
                 chunks = split_text(remaining, limit)
@@ -1035,9 +1042,10 @@ class ResidentVoice:
             padding = PcmBlock(mark_pcm(remaining, pause_frames, sample_rate=self.sample_rate))
             self._publish(job, padding)
             final_clips.append(padding)
-        # Authored pauses stay outside the synthesized-speech checks.
-        clean = not self._check_takes or self._check_cache(job, cache, speech)
-        if job.duration_retries or not clean:
+        # A cut live job finalizes the emitted prefix without cache verification.
+        live_cut = job.stream_cut_at is not None and not job.retry_duration_limit
+        clean = not live_cut and (not self._check_takes or self._check_cache(job, cache, speech))
+        if job.stream_cut_at is not None or not clean:
             cache = self._job_cache(job, cache)
             path = cache.folder / "audio.wav"
         if job.stop.is_set():
@@ -1207,7 +1215,7 @@ class ResidentVoice:
         duration_guard = ({
             "code": "voice_duration_limited", "retries": job.duration_retries, "stream_truncated": True,
             "wav_truncated": job.wav_truncated, "wav_duration_s": result.frames / self.sample_rate,
-        } if result is not None and job.duration_retries else None)
+        } if result is not None and job.stream_cut_at is not None else None)
         return {
             "version": VERSION, "job_id": job.id, "state": state,
             "ok": state not in {"error", "cancelled"}, "engine_id": self.engine_id,

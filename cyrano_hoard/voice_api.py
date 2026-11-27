@@ -177,14 +177,15 @@ def voice_entry_points(
                 if args.voice.startswith(PROFILE_PREFIX):
                     raise access_denied()
                 job = voice.submit(args.text, VoiceSettings(args.voice, args.lang, args.speed), args.engine,
-                                   conversation_id=args.conversation_id, dictionary=dictionary)
+                                   conversation_id=args.conversation_id, dictionary=dictionary,
+                                   retry_duration_limit=args.wait)
             else:
                 grant = args.profile
                 with profiles.lock:
                     reference = profiles.reference(grant.profile_id, grant)
                     settings = VoiceSettings(PROFILE_PREFIX + grant.profile_id, args.lang, args.speed, reference)
                     job = voice.submit(args.text, settings, args.engine, conversation_id=args.conversation_id,
-                                       profile_app=grant.app_id, dictionary=dictionary)
+                                       profile_app=grant.app_id, dictionary=dictionary, retry_duration_limit=args.wait)
         except VoiceError as exc:
             raise as_app_error(exc) from exc
         view = voice.view(job, wait_s=WAIT_S if args.wait else 0)

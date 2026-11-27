@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import wave
+from concurrent.futures import Future, ThreadPoolExecutor
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,7 @@ from cyrano_hoard.contract import VERSION as DICTATION_VERSION
 from cyrano_hoard.main import create_app
 from cyrano_hoard.hoard_link.proc import pid_alive
 from cyrano_hoard.voice import ResidentVoice
+from cyrano_hoard.voice_api import job_links
 from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceSettings
 from cyrano_hoard.voice_process import ProcessVoiceEngine
 
@@ -87,7 +89,7 @@ class Engine:
 
     def stream_pcm(self, text, settings, stop):
         gate = Path(os.environ["CYRANO_FIXTURE_LOG"]).with_suffix(".resume")
-        if text in {"Excess output.", "Recovered output.", "Near limit.", "Missing retry."}:
+        if text in {"Excess output.", "Recovered output.", "Near limit.", "Missing retry.", "Silent tail."}:
             self.attempts += 1
             if self.attempts == 2:
                 deadline = time.monotonic() + 8
@@ -99,12 +101,13 @@ class Engine:
                 if text == "Missing retry.":
                     return
                 if text != "Excess output.":
-                    yield b"\\xd0\\x07" * (800 if text == "Recovered output." else 44000)
+                    yield b"\\xd0\\x07" * (44000 if text == "Near limit." else 800)
                     return
             amplitude = b"\\xe8\\x03" if self.attempts == 1 else b"\\xd0\\x07"
             try:
                 for count in range(1, 165):
-                    yield amplitude * self.sample_rate
+                    sample = b"\\x00\\x00" if text == "Silent tail." and count > 1 else amplitude
+                    yield sample * self.sample_rate
                     if count == 1 and gate.with_suffix(".hold").exists():
                         deadline = time.monotonic() + 8
                         while not gate.exists():
@@ -120,7 +123,7 @@ class Engine:
             yield bytes(1600)
             return
         if text == "Next utterance.":
-            yield b"\\xe8\\x03" * 800
+            yield b"\\xb8\\x0b" * 640
             return
         if text == "Slow sample.":
             time.sleep(0.30)
@@ -485,35 +488,46 @@ def test_http_forwards_the_first_pcm_before_the_child_produces_more(voice_factor
             assert repeated.json()["cached"] is True
 
 
-@pytest.mark.parametrize(("text", "speed", "retry_frames", "retry_cached", "transcript"), [
-    ("Excess output.", 1.0, 48000, False, None),
-    ("Excess output.", 0.8, 60000, False, None),
-    ("Recovered output.", 1.0, 800, True, None),
-    ("Near limit.", 1.0, 44000, False, None),
-    ("Recovered output.", 1.0, 800, True, "Recovered output."),
-    ("Recovered output.", 1.0, 800, False, "Different words."),
-    ("Excess output.", 1.0, 48000, False, "Excess output."),
-    ("Missing retry.", 1.0, 48000, False, "Missing retry."),
+@pytest.mark.parametrize(("text", "speed", "cut_frames", "retry_frames", "retry_cached", "transcript"), [
+    ("Excess output.", 1.0, 48000, 48000, False, None),
+    ("Excess output.", 0.8, 48000, 60000, False, None),
+    ("Recovered output.", 1.0, 48000, 800, True, None),
+    ("Near limit.", 1.0, 48000, 44000, False, None),
+    ("Silent tail.", 1.0, 25600, 800, True, None),
+    ("Recovered output.", 1.0, 48000, 800, True, "Recovered output."),
+    ("Recovered output.", 1.0, 48000, 800, False, "Different words."),
+    ("Excess output.", 1.0, 48000, 48000, False, "Excess output."),
+    ("Missing retry.", 1.0, 48000, 48000, False, "Missing retry."),
 ])
 def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
-    voice_factory, tmp_path, text, speed, retry_frames, retry_cached, transcript,
+    voice_factory, tmp_path, monkeypatch, text, speed, cut_frames, retry_frames, retry_cached, transcript,
 ):
     checked = transcript is not None
     resident = voice_factory.build(engine_id="qwen3-tts", timeout=10, check_takes=checked,
                                    cache_transcriber=lambda *_: transcript)
+    submission = Future()
+    submit = resident.submit
+
+    def record_submission(*args, **kwargs):
+        created = submit(*args, **kwargs)
+        if not submission.done():
+            submission.set_result(created)
+        return created
+
+    monkeypatch.setattr(resident, "submit", record_submission)
     data = tmp_path / "app"
     app = create_app(64891, data_dir=data, resident_voice=resident)
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN) as client, ThreadPoolExecutor(max_workers=1) as executor:
         auth = {"Authorization": "Bearer " + (data / "mcp-token").read_text().strip()}
 
-        def speak(text, wait=False):
+        def speak(text, wait=True):
             return client.post("/api/agent/call", headers=auth, json={"name": "voice_speak", "arguments": {
                 "text": text, "wait": wait, "speed": speed,
             }}).raise_for_status().json()
 
         if speed == 1:
             voice_factory.resume.with_suffix(".hold").touch()
-        job = speak(text + " [[pause:300ms]] Next utterance.")
+        pending = executor.submit(speak, text + " [[pause:300ms]] Next utterance.")
         rows = []
 
         def on_event(row):
@@ -523,25 +537,28 @@ def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
             rows.append(row)
 
         try:
+            job = job_links(resident.view(submission.result(timeout=5)))
             read_live_voice_events(app, job, on_event)
             end = rows[-1]
             assert end["state"] == "succeeded" and not end["cached"]
             assert end["truncated"] is True and end["reason"] == "duration_guard"
             assert resident.view(resident.get(job["job_id"]))["state"] == "running"
-            assert sum(row["frames"] for row in rows if row["type"] == "audio") == round(6 * 8000 / speed)
+            assert sum(row["frames"] for row in rows if row["type"] == "audio") == round(cut_frames / speed)
         finally:
             voice_factory.resume.touch()
             voice_factory.resume.with_suffix(".retry-release").touch()
-        final = resident.view(resident.get(job["job_id"]), wait_s=5)
+        final = pending.result(timeout=6)
         assert final["state"] == "succeeded"
-        wav_frames = retry_frames + 2400 + round(800 / speed)
+        wav_frames = retry_frames + 2400 + round(640 / speed)
         truncated = text in {"Excess output.", "Missing retry."}
         assert final["duration_guard"] == {
             "code": "voice_duration_limited", "retries": 1, "stream_truncated": True,
             "wav_truncated": truncated, "wav_duration_s": wav_frames / 8000,
         }
         assert final.get("truncated", False) is truncated
-        assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == (["7", "7"] if text == "Excess output." else ["7"])
+        initial_pull = str(cut_frames // 8000 + 1)
+        pulls = [initial_pull, "7"] if text == "Excess output." else [initial_pull]
+        assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == pulls
         assert client.get(job["audio_url"]).raise_for_status().content.startswith(b"RIFF")
         with wave.open(final["path"]) as audio:
             assert audio.getnframes() == wav_frames
@@ -569,24 +586,39 @@ def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
     assert len(voice_factory.releases) == 1
 
 
-def test_profile_marks_both_capped_stream_and_retried_wav(voice_factory, tmp_path):
+@pytest.mark.parametrize("wait", [False, True])
+def test_profile_marks_early_cut_and_complete_wav(voice_factory, tmp_path, monkeypatch, wait):
     from cyrano_hoard.voice_provenance import detect_pcm, detect_wav, provenance
     from test_voice_profiles import create, headers_for
 
     resident = voice_factory.build(engine_id="qwen3-tts", timeout=10, check_takes=True,
-                                   cache_transcriber=lambda *_: "Recovered output.")
+                                   cache_transcriber=lambda *_: "Silent tail.")
+    submission = Future()
+    submit = resident.submit
+
+    def record_submission(*args, **kwargs):
+        created = submit(*args, **kwargs)
+        if not submission.done():
+            submission.set_result(created)
+        return created
+
+    monkeypatch.setattr(resident, "submit", record_submission)
     data = tmp_path / "app"
     app = create_app(64891, data_dir=data, resident_voice=resident)
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN) as client, ThreadPoolExecutor(max_workers=1) as executor:
         profile = create(client, allowed_apps=["hyde"])
         grant = next(row for row in profile["grants"] if row["app_id"] == "hyde")
         access = headers_for(grant)
         auth = {"Authorization": "Bearer " + (data / "mcp-token").read_text().strip()}
         voice_factory.resume.with_suffix(".hold").touch()
-        job = client.post("/api/agent/call", headers=auth, json={"name": "voice_speak", "arguments": {
-            "text": "Recovered output.", "profile": grant, "conversation_id": "profile-duration",
-            "require_watermark": True, "wait": False,
-        }}).raise_for_status().json()
+
+        def speak(text, conversation, *, wait):
+            return client.post("/api/agent/call", headers=auth, json={"name": "voice_speak", "arguments": {
+                "text": text, "profile": grant, "conversation_id": conversation,
+                "require_watermark": True, "wait": wait,
+            }}).raise_for_status().json()
+
+        pending = executor.submit(speak, "Silent tail.", "profile-duration", wait=wait)
         rows = []
 
         def on_event(row):
@@ -595,26 +627,104 @@ def test_profile_marks_both_capped_stream_and_retried_wav(voice_factory, tmp_pat
             rows.append(row)
 
         try:
+            job = job_links(resident.view(submission.result(timeout=5)))
             read_live_voice_events(app, job, on_event, headers=access)
             assert rows[0]["provenance"] == provenance()
             assert rows[-1]["state"] == "succeeded" and rows[-1]["truncated"] is True
             assert rows[-1]["reason"] == "duration_guard"
             assert rows[-1]["provenance"] == provenance()
             live = b"".join(base64.b64decode(row["data_base64"]) for row in rows if row["type"] == "audio")
-            assert len(live) == 6 * 8000 * 2 and detect_pcm(live, sample_rate=8000)
-            assert client.get(job["audio_url"], headers=access).status_code == 409
+            assert len(live) == 25600 * 2 and detect_pcm(live, sample_rate=8000)
+            if wait:
+                assert client.get(job["audio_url"], headers=access).status_code == 409
+            else:
+                pid = resident.health()["child"]["pid"]
+                followup = speak("Next utterance.", "profile-after-cut", wait=True)
+                assert followup["state"] == "succeeded"
+                followup_wav = client.get(followup["audio_url"], headers=access).raise_for_status().content
+                assert detect_wav(followup_wav)["detected"]
+                assert resident.health()["child"]["pid"] == pid
+                assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == ["4"]
         finally:
             voice_factory.resume.touch()
             voice_factory.resume.with_suffix(".retry-release").touch()
 
+        pending.result(timeout=6)
         final = resident.view(resident.get(job["job_id"]), wait_s=5)
         assert final["state"] == "succeeded" and final["path"] is None
-        assert final["duration_guard"]["wav_truncated"] is False
+        assert final["duration_guard"]["wav_truncated"] is (not wait)
+        assert final["duration_guard"]["retries"] == int(wait)
         wav = client.get(job["audio_url"], headers=access).raise_for_status().content
         assert detect_wav(wav) == {"version": provenance()["version"], "metadata": provenance(), "detected": True}
         with wave.open(io.BytesIO(wav)) as audio:
-            assert audio.getnframes() == 800
+            assert audio.getnframes() == (800 if wait else 25600)
+            if not wait:
+                assert audio.readframes(audio.getnframes()) == live
         assert len(voice_factory.grants) == 1
+
+
+@pytest.mark.parametrize(("text", "cut_frames"), [
+    ("Excess output.", 48000),
+    ("Silent tail.", 25600),
+])
+def test_live_cut_keeps_the_prefix_and_next_job_does_not_wait_for_retry(voice_factory, tmp_path, text, cut_frames):
+    voice = voice_factory.build(engine_id="qwen3-tts", timeout=10, prewarm=True)
+    app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
+    with TestClient(app, base_url=ORIGIN) as client:
+        eventually(lambda: voice.health()["state"] == "ready")
+        pid = voice.health()["child"]["pid"]
+
+        def speak(text):
+            return client.post("/api/voice/speak", json={"text": text, "wait": False, "lang": "en"}).raise_for_status().json()
+
+        clipped = speak(text + " [[pause:300ms]] Near limit.")
+        pcm = []
+        events = []
+        next_job, submitted = None, None
+
+        def on_cut(row):
+            nonlocal next_job, submitted
+            if row["type"] == "audio":
+                pcm.append(base64.b64decode(row["data_base64"]))
+            elif row["type"] == "end":
+                assert row["state"] == "succeeded"
+                assert row["truncated"] is True and row["reason"] == "duration_guard"
+                submitted = monotonic()
+                next_job = speak("Next utterance.")
+
+        def on_next(row):
+            events.append(row["type"])
+            if row["type"] == "audio":
+                assert monotonic() - submitted <= 1.2
+                assert base64.b64decode(row["data_base64"]) == b"\xb8\x0b" * 640
+            elif row["type"] == "end":
+                assert row["state"] == "succeeded" and not row["cached"]
+
+        try:
+            read_live_voice_events(app, clipped, on_cut)
+            assert next_job is not None
+            read_live_voice_events(app, next_job, on_next)
+            assert events == ["start", "audio", "end"]
+        finally:
+            voice_factory.resume.with_suffix(".retry-release").touch()
+
+        final = voice.view(voice.get(clipped["job_id"]), wait_s=2)
+        assert final["truncated"] is True and not final["cached"]
+        assert final["duration_guard"] == {
+            "code": "voice_duration_limited", "retries": 0, "stream_truncated": True,
+            "wav_truncated": True, "wav_duration_s": cut_frames / 8000,
+        }
+        assert client.get(clipped["audio_url"]).raise_for_status().content.startswith(b"RIFF")
+        if text == "Silent tail.":
+            prefix = b"\xe8\x03" * 8000 + bytes(2 * (cut_frames - 8000))
+        else:
+            prefix = b"\xe8\x03" * cut_frames
+        with wave.open(final["path"]) as audio:
+            assert audio.getnframes() == cut_frames
+            assert audio.readframes(cut_frames) == b"".join(pcm) == prefix
+        assert voice_factory.resume.with_suffix(".closed").read_text().splitlines() == [str(cut_frames // 8000 + 1)]
+        assert len(list((tmp_path / "cache").glob("*.wav"))) == 1
+        assert voice.health()["child"]["pid"] == pid
 
 
 def test_buffered_vox_decode_honours_limit_before_producing_pcm():
@@ -626,7 +736,7 @@ def test_buffered_vox_decode_honours_limit_before_producing_pcm():
     def native(text, stop, *, seed):
         assert seed == 57
         try:
-            yield bytes(6 * 8000 * 2 + 2)
+            yield b"\xd0\x07" * (6 * 8000 + 1)
             pytest.fail("Native inference continued beyond its audio budget")
         finally:
             closed.append(True)
