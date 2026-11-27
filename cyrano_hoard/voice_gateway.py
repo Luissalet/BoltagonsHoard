@@ -16,8 +16,9 @@ from .contract import PersonId
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool
 from .hoard_link.tokens import check_bearer
 from .hub_client import HubClient
-from .rules.speech import pause_spans
-from .speech_api import SpeechNormalizeArguments, speech_normalize
+from .rules.pronunciation import InvalidSpeechMarkup
+from .rules.speech import apply_pronunciations, pause_spans
+from .speech_api import invalid_markup
 from .transcription import add_pronunciation_hints, reject_private_audio
 from .voice import ResidentVoice
 from .voice_api import LANGUAGES
@@ -154,8 +155,10 @@ class VoiceGateway:
             arguments = {**args.model_dump(exclude={"person_id"}), "reason": "Synthesize the requested text as a WAV file"}
             dictionary = self.pronunciations(args.person_id)
             if dictionary or "[[" in args.text:
-                locale = LANGUAGES.get(language.lower(), "es-ES")
-                normalized = speech_normalize(SpeechNormalizeArguments(text=args.text, language=locale), dictionary).text
+                try:
+                    normalized = apply_pronunciations(args.text, dictionary)
+                except InvalidSpeechMarkup as exc:
+                    raise invalid_markup(exc) from exc
                 if next(pause_spans(normalized), None) is not None:
                     raise AppError("voice_pause_unsupported", "Explicit pauses require a resident voice.",
                                    status=422, details={"details": {"message_es": "Las pausas requieren una voz local."}})

@@ -714,11 +714,12 @@ def _annotation_tokens(spellings: tuple[str, ...] = ()) -> re.Pattern[str]:
     return re.compile(rf"(?P<opaque>{_OPAQUE})|{MARKER}{aliases}")
 
 
-def _annotated(
-    text: str, locale: Language, dictionary: Mapping[str, str] | None, normalize_part: Callable[[str, Language], str],
+def apply_pronunciations(
+    text: str, dictionary: Mapping[str, str] | None, normalize_part: Callable[[str], str] = str,
 ) -> str:
+    """Apply explicit controls while allowing the caller to prepare ordinary spans."""
     if not dictionary and "[[" not in text:
-        return normalize_part(text, locale)
+        return normalize_part(text)
     pronunciations = {word.casefold(): spoken for word, spoken in (dictionary or {}).items()}
     if pronunciations:
         text = normalize("NFC", text)
@@ -741,9 +742,9 @@ def _annotated(
                 value = f"[[pause:{value}ms]]"
             elif value is None:
                 value = match[0]
-        parts.extend((normalize_part(text[start:match.start()], locale), value))
+        parts.extend((normalize_part(text[start:match.start()]), value))
         start = match.end()
-    parts.append(normalize_part(text[start:], locale))
+    parts.append(normalize_part(text[start:]))
     return "".join(parts)
 
 
@@ -762,11 +763,13 @@ def normalize_for_speech(
     text: str, *, language: str = "es-ES", dictionary: Mapping[str, str] | None = None,
 ) -> str:
     """Expand recognized spans and preserve pauses for the audio renderer."""
-    return _annotated(text, _canonical_language(language), dictionary, _normalize_plain)
+    locale = _canonical_language(language)
+    return apply_pronunciations(text, dictionary, lambda part: _normalize_plain(part, locale))
 
 
 def prepare_for_synthesis(
     text: str, *, language: str = "es-ES", dictionary: Mapping[str, str] | None = None,
 ) -> str:
     """Expand remaining decimal digits before the small model sees the text."""
-    return _annotated(text, _canonical_language(language), dictionary, _prepare_plain)
+    locale = _canonical_language(language)
+    return apply_pronunciations(text, dictionary, lambda part: _prepare_plain(part, locale))

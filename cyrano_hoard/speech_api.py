@@ -30,13 +30,17 @@ class SpeechNormalizeResult(WireModel):
     changed: bool
 
 
+def invalid_markup(exc: InvalidSpeechMarkup) -> AppError:
+    return AppError("invalid_speech_markup", str(exc), status=422, details={"details": {
+        "message_es": "Revisa la pronunciación en línea y la duración de las pausas.",
+    }})
+
+
 def speech_normalize(
     args: SpeechNormalizeArguments, dictionary: Mapping[str, str] | None = None,
 ) -> SpeechNormalizeResult:
     try:
         normalized = normalize_for_speech(args.text, language=args.language, dictionary=dictionary)
     except InvalidSpeechMarkup as exc:
-        raise AppError("invalid_speech_markup", str(exc), status=422, details={"details": {
-            "message_es": "Revisa la pronunciación en línea y la duración de las pausas.",
-        }}) from exc
+        raise invalid_markup(exc) from exc
     return SpeechNormalizeResult(language=args.language, text=normalized, changed=normalized != args.text)
