@@ -136,10 +136,15 @@ def read_requests(source, requests: Queue, stops: dict[int, Event], lock: Lock, 
 
 
 def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Event):
-    from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceStopped, decode_frame_budget, resample_pcm16
+    from cyrano_hoard.voice_engine import (DECODE_SECONDS_PER_CHARACTER, VoiceDurationExceeded, VoiceStopped,
+                                           decode_frame_budget, resample_pcm16)
+    from cyrano_hoard.voice_runaway import EarlyRunawayDetector
 
     text = message["text"]
-    byte_budget = decode_frame_budget(text, engine.sample_rate) * 2
+    rate = engine.sample_rate
+    byte_budget = decode_frame_budget(text, rate) * 2
+    expected_frames = round(rate * max(2.0, len(text) * DECODE_SECONDS_PER_CHARACTER))
+    early_guard = EarlyRunawayDetector(rate, expected_frames)
     native = (
         engine.stream_pcm(text, replace(settings, speed=1.0), stop)
         if engine_id == "qwen3-tts"
@@ -155,6 +160,9 @@ def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Even
             limited = len(pcm) > byte_budget
             if limited:
                 pcm = pcm[:byte_budget]
+            if (cutoff := early_guard.cutoff(pcm)) is not None:
+                pcm = pcm[:cutoff]
+                limited = True
             byte_budget -= len(pcm)
             if not forward:
                 buffered.extend(pcm)

@@ -608,7 +608,7 @@ def test_buffered_vox_decode_honours_limit_before_producing_pcm():
 
     def native(text, stop):
         try:
-            yield bytes(6 * 8000 * 2 + 2)
+            yield b"\xd0\x07" * (6 * 8000 + 1)
             pytest.fail("Native inference continued beyond its audio budget")
         finally:
             closed.append(True)
