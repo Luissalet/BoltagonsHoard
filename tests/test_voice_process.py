@@ -54,8 +54,9 @@ for raw in sys.stdin:
             sys.exit(7)
         if request["text"] == "Hang.":
             time.sleep(60)
+        pcm = b"\\xe8\\x03" * 800 if request["text"] in {"Nueva voz.", "Tras reanudar."} else bytes(1600)
         reply = {"ok": True, "request_id": request["request_id"],
-                 "pcm": base64.b64encode(bytes(1600)).decode("ascii")}
+                 "pcm": base64.b64encode(pcm).decode("ascii")}
     print(json.dumps({**reply, "memory": {"rss_bytes": 321, "cuda_reserved_bytes": 123}}), flush=True)
 """
 
@@ -82,7 +83,7 @@ class Engine:
 
     def stream_pcm(self, text, settings, stop):
         if text == "Next utterance.":
-            yield bytes(1280)
+            yield b"\\xe8\\x03" * 800
             return
         if text == "Slow sample.":
             time.sleep(0.30)
@@ -91,6 +92,7 @@ class Engine:
         assert text == "Controlled audio."
         yield bytes(2560)
         gate = Path(os.environ["CYRANO_FIXTURE_LOG"]).with_suffix(".resume")
+        gate.with_suffix(".started").touch()
         deadline = time.monotonic() + 8
         while not gate.exists():
             if time.monotonic() > deadline:
@@ -118,6 +120,7 @@ from types import SimpleNamespace
 sys.path.insert(0, REPO_ROOT)
 
 inferences = []
+seeds = []
 prompts = {}
 if os.environ.get("CYRANO_TEST_VOICE_DOUBLE") == "1":
     def generate(**args):
@@ -126,7 +129,7 @@ if os.environ.get("CYRANO_TEST_VOICE_DOUBLE") == "1":
         inferences.append({"text": args["text"], "wav": wav, "transcript": transcript})
         yield [0.1] * 3840, 24000, {}
     cuda = SimpleNamespace(device_count=lambda: 1, set_device=lambda _: None, is_initialized=lambda: False)
-    sys.modules["torch"] = SimpleNamespace(cuda=cuda, bfloat16=object())
+    sys.modules["torch"] = SimpleNamespace(cuda=cuda, bfloat16=object(), manual_seed=seeds.append)
     runtime = SimpleNamespace(from_pretrained=lambda *a, **k: SimpleNamespace(
         generate_voice_clone_streaming=generate, _voice_prompt_cache=prompts,
     ))
@@ -140,6 +143,7 @@ def record_modules(engine):
     report = Path(os.environ["CYRANO_TEST_VOICE_MODULES"])
     report.write_text(json.dumps({"pid": os.getpid(),
                                   "inferences": inferences, "prompt_refs": [key[0] for key in prompts],
+                                  "seeds": seeds,
                                   "modules": sorted(name for name, module in sys.modules.copy().items()
                                                     if module is not None)}), encoding="utf-8")
     return original_memory(engine)
@@ -229,7 +233,7 @@ def voice_factory(tmp_path, monkeypatch):
                                release=lambda: releases.append("test-admission"))
         return SimpleNamespace(acquire=lambda: held)
 
-    def build(timeout=2.0, prewarm=False, engine_id="test-process"):
+    def build(timeout=2.0, prewarm=False, engine_id="test-process", check_takes=False):
         def factory():
             worker = streaming_script if engine_id == "qwen3-tts" else script
             engine = ProcessVoiceEngine(Path(sys.executable), engine_id=engine_id, sample_rate=8000,
@@ -238,7 +242,8 @@ def voice_factory(tmp_path, monkeypatch):
             instances.append(engine)
             return engine
         return ResidentVoice(tmp_path / "cache", factory=factory, engine_id=engine_id, sample_rate=8_000,
-                             prewarm=prewarm, warmup="Confirma 1 €." if prewarm else None)
+                             prewarm=prewarm, warmup="Confirma 1 €." if prewarm else None,
+                             check_takes=check_takes)
 
     def requests():
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
@@ -277,8 +282,19 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
             super().__init__(*args, worker=script, **kwargs)
 
     monkeypatch.setattr(voice_service, "ProcessVoiceEngine", ReportingChild)
+    class Recognizer:
+        enabled, gpu = True, None
+
+        def recognize(self, content, *, language, prompt, hotwords, **_):
+            assert content.startswith(b"RIFF") and not prompt and not hotwords
+            heard = "Process check." if language == "en" else "Confirma 25 €."
+            return heard, language, 0.16
+
+        def close(self):
+            pass
+
     app = create_app(64891, data_dir=tmp_path / "app", hub_client=voice_factory.hub_client,
-                     transcriber=lambda *args, **kwargs: None)
+                     transcriber=lambda *args, **kwargs: None, resident_stt=Recognizer())
     with TestClient(app, base_url=ORIGIN) as client:
         reply = client.post("/api/voice/speak", json={"text": "Process check.", "lang": "en", "wait": True})
         assert reply.status_code == 200 and reply.json()["state"] == "succeeded", reply.text
@@ -306,6 +322,7 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
             "text": "Confirma veinticinco euros.", "wav": str(profile_dir / "reference.wav"), "transcript": LINE,
         }]
         assert child["prompt_refs"] == [str(wav)]
+        assert len(child["seeds"]) == 1 and isinstance(child["seeds"][0], int)
         assert delete(client, profile).status_code == 200
         assert not profile_dir.exists()
         status = client.get("/api/voice/status").json()
@@ -451,10 +468,32 @@ def test_worker_start_failure_keeps_service_and_allows_retry(voice_factory, monk
     assert len(fixture.grants) == len(fixture.releases) == 2
 
 
-def test_stuck_cancellation_restarts_without_demand_and_power_releases_voice(voice_factory, tmp_path, monkeypatch):
+def test_quality_checked_cancellation_keeps_the_worker_warm(voice_factory):
+    voice = voice_factory.build(timeout=7, engine_id="qwen3-tts", check_takes=True)
+    settings = VoiceSettings("default", "en", 1.0)
+    try:
+        active = voice.submit("Controlled audio.", settings)
+        eventually(voice_factory.resume.with_suffix(".started").exists)
+        original_pid = voice.health()["child"]["pid"]
+        assert original_pid is not None and not active.clips
+        voice.cancel(active.id)
+        assert voice.view(active, wait_s=8)["state"] == "cancelled"
+        assert not active.clips
+        following = voice.submit("Next utterance.", settings)
+        assert voice.view(following, wait_s=8)["state"] == "succeeded"
+        assert voice.health()["child"]["pid"] == original_pid
+        assert len(voice_factory.grants) == 1
+    finally:
+        voice.close()
+
+
+@pytest.mark.parametrize("check_takes", [False, True], ids=["unchecked", "checked"])
+def test_stuck_cancellation_restarts_without_demand_and_power_releases_voice(
+    voice_factory, tmp_path, monkeypatch, check_takes,
+):
     monkeypatch.setattr(voice_process, "CANCEL_GRACE_S", 0.15)
     fixture = voice_factory
-    voice = fixture.build()
+    voice = fixture.build(check_takes=check_takes)
     app = create_app(64891, data_dir=tmp_path / "app", resident_voice=voice)
     with TestClient(app, base_url=ORIGIN) as client:
         active = voice.submit("Hang.", ES)
