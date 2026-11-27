@@ -181,15 +181,20 @@ def test_only_cli_wires_the_resolved_hub_and_its_common_fallback(tmp_path, monke
         calls.append("reserve")
         raise RuntimeError("test lease denied")
 
-    def common(path, **options):
-        assert family.status()["hub_url"] == resolved
-        assert options["local_fallback"] is False
-        calls.append("transcribe")
-        return {"ok": False, "kind": "timeout", "job_id": "fixture-job"}
-
-    def cancel(job_id):
-        assert job_id == "fixture-job"
-        calls.append("cancel")
+    def call_provider(url, body, *, headers, timeout):
+        assert url == f"{resolved}/api/apps/funes/call"
+        assert headers == {"Authorization": "Bearer " + (tmp_path / "mcp-token").read_text().strip()}
+        tool = body["tool"]
+        calls.append(tool)
+        args = body["arguments"]
+        if tool == "transcribe_file":
+            assert args["wait_s"] == 0 and args["word_timestamps"] is False
+            return 200, {"ok": True, "result": {"job_id": "fixture-job", "status": "running"}}, ""
+        assert args["job_id"] == "fixture-job"
+        if tool == "transcribe_status":
+            return None, None, "timeout"
+        assert tool == "transcribe_cancel"
+        return 200, {"ok": True, "result": {"job_id": "fixture-job", "status": "cancelled"}}, ""
 
     def run_main(*, app_factory, **_options):
         assert calls == []
@@ -199,17 +204,22 @@ def test_only_cli_wires_the_resolved_hub_and_its_common_fallback(tmp_path, monke
             assert client.get("/api/health").json()["stt"]["state"] == "cold"
             audio = client.post("/api/speech/transcribe", json={"audio": AUDIO})
         assert audio.status_code == 503
-        assert audio.json()["detail"]["cause"] == "timeout"
+        error = audio.json()["detail"]
+        assert error["cause"] == error["kind"] == "timeout"
+        assert error["provider"] == "funes" and error["job_id"] == "fixture-job"
+        assert error["trace"]["route"] == "unavailable"
+        assert error["trace"]["family_ms"] >= 0
+        assert error["details"]["trace"] == error["trace"]
+        assert error["details"]["job_id"] == "fixture-job"
         return 0
 
     monkeypatch.setattr(cli, "hub_url", resolve)
     monkeypatch.setattr(cli, "run_main", run_main)
     monkeypatch.setattr(hub_client, "lease", reserve)
-    monkeypatch.setattr(hub_client.fam_media, "transcribe", common)
-    monkeypatch.setattr(hub_client.fam_media, "transcribe_cancel", cancel)
+    monkeypatch.setattr(hub_client, "fetch_detailed", call_provider)
 
     assert cli.main() == 0
-    assert calls == ["resolve", "reserve", "reserve", "transcribe", "cancel"]
+    assert calls == ["resolve", "reserve", "reserve", "transcribe_file", "transcribe_status", "transcribe_cancel"]
 
 
 @pytest.mark.parametrize("setting,priority", [(None, 0x8000), ("normal", 0x0020), ("inherit", None), ("wrong", None)])

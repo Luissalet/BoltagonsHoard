@@ -191,7 +191,11 @@ class ProcessVoiceEngine:
     def _synthesis(self, text: str, settings: VoiceSettings, stop: Event, *, stream: bool) -> Iterator[bytes]:
         if stop.is_set():
             raise VoiceStopped()
-        self._send({"op": "synthesize", "text": text, "settings": asdict(settings), "engine_stream": stream})
+        wire_settings = asdict(settings)
+        if settings.reference is not None:
+            wire_settings["reference"]["wav"] = str(settings.reference.wav)
+            wire_settings["reference"]["cache_dir"] = str(settings.reference.cache_dir)
+        self._send({"op": "synthesize", "text": text, "settings": wire_settings, "engine_stream": stream})
         deadline = monotonic() + self.call_timeout
         try:
             while True:

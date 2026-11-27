@@ -59,7 +59,7 @@ The reference is encoded once per load and reused by every utterance. Set `CYRAN
 
 ## Versioned API
 
-Requests and replies use `cyrano.voice/v0`. `voice_speak` shares the family TTS fields `text`, `voice`, `lang`, `speed` and optional `engine`. `text` has a 20,000-character limit, `voice` defaults to `default`, `lang` defaults to Spanish (Spain) and accepts `es`, `es-ES`, `en`, `en-GB` and `en-US`. `speed` ranges from 0.5 to 2.0 with 1.0 as the default. Both local adapters use the configured reference as `default` throughout a conversation. The optional `engine` field asserts the active engine. Model or reference changes take effect on restart.
+Requests and replies use `cyrano.voice/v0`. `voice_speak` shares the family TTS fields `text`, `voice`, `lang`, `speed` and optional `engine`. `text` has a 20,000-character limit, `voice` defaults to `default`, `lang` defaults to Spanish (Spain) and accepts `es`, `es-ES`, `en`, `en-GB` and `en-US`. `speed` ranges from 0.5 to 2.0 with 1.0 as the default. Both local adapters use the configured reference as `default`. Qwen also accepts the per-app grants documented in [Voice profiles](VOICE-PROFILES.md). Send `conversation_id` on every turn to pin the voice from the first accepted request. The optional `engine` field asserts the active engine. Model or reference changes take effect on restart.
 
 | Agent tool | HTTP | Use |
 |---|---|---|
@@ -70,7 +70,7 @@ Requests and replies use `cyrano.voice/v0`. `voice_speak` shares the family TTS 
 |  | `GET /api/voice/jobs/{job_id}/stream` | Read buffered PCM as line-delimited JSON |
 |  | `GET /api/voice/jobs/{job_id}/audio` | Read the completed WAV |
 
-For example, send `{"version":"cyrano.voice/v0","text":"Vale. Un momento.","lang":"es-ES"}` to `voice_speak`. Use the returned `stream_url` for playback during synthesis, or poll `status_url` for the final WAV. `wait: true` still returns a job receipt if the wait expires. Completed replies contain the family file fields `ok`, `path`, `bytes`, `engine_id` and `via`, plus `audio_url`. The URLs are relative to the service. The path points to its local cache and can be shared by several jobs. Read it or copy the audio for long-term use.
+For example, send `{"version":"cyrano.voice/v0","text":"Vale. Un momento.","lang":"es-ES"}` to `voice_speak`. Use the returned `stream_url` for playback during synthesis, or poll `status_url` for the final WAV. `wait: true` still returns a job receipt if the wait expires. Completed default replies contain the family file fields `ok`, `path`, `bytes`, `engine_id` and `via`, plus `audio_url`. The URLs are relative to the service. The path points to its local cache and can be shared by several jobs. Read it or copy the audio for long-term use.
 
 Jobs report `queued`, `running`, `succeeded`, `error` or `cancelled`, with queue wait, time to streaming readiness, synthesis time, total elapsed time, audio duration, measured RTF and estimated server underruns. Playback diagnostics include the estimated startup target (`buffer_target_ms`), the RTF used for that estimate (`buffer_rtf`) and the audio actually available at startup (`start_buffer_ms`). The undo token is available while a job is queued or running. Running jobs report `cancelling: true` until the engine reaches a cancellation point. Native inference can finish its current block and a shared model load can finish for the next job. Cancelling a finished job returns HTTP 409.
 

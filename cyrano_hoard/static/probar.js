@@ -1,3 +1,4 @@
+import { mountVoiceProfiles } from "./voice-profiles.js";
 import { DictationClient } from "/cyrano-client.js";
 
 const copy = {
@@ -91,6 +92,7 @@ const json = value => JSON.stringify(value, null, 2);
 const preferred = new URLSearchParams(location.search).get("lang");
 let locale = ["es", "en"].includes(preferred) ? preferred : navigator.language.startsWith("es") ? "es" : "en";
 const t = () => copy[locale];
+const setProfileLocale = mountVoiceProfiles(locale);
 const audioTypes = new Map(Object.entries({
   wav: "audio/wav", webm: "audio/webm", ogg: "audio/ogg", mp3: "audio/mpeg",
   m4a: "audio/m4a", mp4: "audio/mp4", aac: "audio/aac", flac: "audio/flac",
@@ -402,6 +404,7 @@ function renderLocale() {
   el("home").href = "/?lang=" + locale;
   el("text").placeholder = t().example;
   el("case-filter").placeholder = t().filter;
+  setProfileLocale(locale);
   renderHealth();
   renderInput();
   renderResult();

@@ -109,12 +109,19 @@ from types import SimpleNamespace
 
 sys.path.insert(0, REPO_ROOT)
 
+inferences = []
+prompts = {}
 if os.environ.get("CYRANO_TEST_VOICE_DOUBLE") == "1":
-    def generate(**_):
+    def generate(**args):
+        wav, transcript = args["ref_audio"], args["ref_text"]
+        prompts[wav, transcript, args["xvec_only"], args["append_silence"]] = object()
+        inferences.append({"text": args["text"], "wav": wav, "transcript": transcript})
         yield [0.1] * 3840, 24000, {}
     cuda = SimpleNamespace(device_count=lambda: 1, set_device=lambda _: None, is_initialized=lambda: False)
     sys.modules["torch"] = SimpleNamespace(cuda=cuda, bfloat16=object())
-    runtime = SimpleNamespace(from_pretrained=lambda *a, **k: SimpleNamespace(generate_voice_clone_streaming=generate))
+    runtime = SimpleNamespace(from_pretrained=lambda *a, **k: SimpleNamespace(
+        generate_voice_clone_streaming=generate, _voice_prompt_cache=prompts,
+    ))
     sys.modules["faster_qwen3_tts"] = SimpleNamespace(FasterQwen3TTS=runtime)
 
 from cyrano_hoard import voice_worker
@@ -124,6 +131,7 @@ original_memory = voice_worker.resident_memory
 def record_modules(engine):
     report = Path(os.environ["CYRANO_TEST_VOICE_MODULES"])
     report.write_text(json.dumps({"pid": os.getpid(),
+                                  "inferences": inferences, "prompt_refs": [key[0] for key in prompts],
                                   "modules": sorted(name for name, module in sys.modules.copy().items()
                                                     if module is not None)}), encoding="utf-8")
     return original_memory(engine)
@@ -233,6 +241,8 @@ def voice_factory(tmp_path, monkeypatch):
 
 
 def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_factory, tmp_path, monkeypatch):
+    from test_voice_profiles import LINE, clip, create, delete, headers_for
+
     model = tmp_path / "model"
     tokenizer = model / "speech_tokenizer"
     tokenizer.mkdir(parents=True)
@@ -264,7 +274,32 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
     with TestClient(app, base_url=ORIGIN) as client:
         reply = client.post("/api/voice/speak", json={"text": "Process check.", "lang": "en", "wait": True})
         assert reply.status_code == 200 and reply.json()["state"] == "succeeded", reply.text
+        default_child = json.loads(report.read_text(encoding="utf-8"))
+        profile = create(client, clips=[clip()])
+        grant = profile["grants"][0]
+        profile_dir = tmp_path / "app" / "voice-profiles" / grant["profile_id"]
+        sample = {"profile": grant, "conversation_id": "isolation-profile", "text": "Confirma 25 €.", "wait": True}
+        rendered = client.post("/api/voice/profiles/test", json=sample)
+        assert rendered.status_code == 200, rendered.text
+        job = rendered.json()["job"]
+        assert job["state"] == "succeeded" and job["path"] is None
+        assert job["timings_ms"]["first_audio"] is not None
+        assert client.get(job["audio_url"]).status_code == 403
+        assert client.get(job["audio_url"], headers=headers_for(grant)).content.startswith(b"RIFF")
+        stream = client.get(job["stream_url"], headers=headers_for(grant))
+        assert any(json.loads(row)["type"] == "audio" for row in stream.text.splitlines())
+        assert list((profile_dir / "cache").glob("*.wav"))
+        assert client.post("/api/voice/profiles/test", json=sample).json()["job"]["cached"]
+
         child = json.loads(report.read_text(encoding="utf-8"))
+        assert child["pid"] == default_child["pid"]
+        assert default_child["inferences"][-1] == {"text": "Process check.", "wav": str(wav), "transcript": "Fixture."}
+        assert child["inferences"] == [*default_child["inferences"], {
+            "text": "Confirma veinticinco euros.", "wav": str(profile_dir / "reference.wav"), "transcript": LINE,
+        }]
+        assert child["prompt_refs"] == [str(wav)]
+        assert delete(client, profile).status_code == 200
+        assert not profile_dir.exists()
         status = client.get("/api/voice/status").json()
         assert child["pid"] == status["child"]["pid"]
         assert "torch" in child["modules"], "The fixture must reach the Qwen loader"

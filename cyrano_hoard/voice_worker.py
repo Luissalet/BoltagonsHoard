@@ -89,7 +89,7 @@ def main(job_name: str, parent_pid: int) -> int:
     # Framework and native diagnostics must never be mistaken for IPC frames.
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     hide_windows_helpers()
-    from cyrano_hoard.voice_engine import MAX_VOICE_IPC_MESSAGE, VoiceSettings
+    from cyrano_hoard.voice_engine import MAX_VOICE_IPC_MESSAGE, VoiceReference, VoiceSettings
 
     def reply(message: dict) -> None:
         out.write(json.dumps(message, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n")
@@ -117,7 +117,12 @@ def main(job_name: str, parent_pid: int) -> int:
                     reply({"ok": True, "pid": os.getpid(), "sample_rate": engine.sample_rate,
                            "memory": resident_memory(engine)})
                 elif operation == "synthesize" and engine is not None:
-                    settings = VoiceSettings(**message["settings"])
+                    wire_settings = message["settings"]
+                    if reference := wire_settings.get("reference"):
+                        reference["wav"] = Path(reference["wav"])
+                        reference["cache_dir"] = Path(reference["cache_dir"])
+                        wire_settings["reference"] = VoiceReference(**reference)
+                    settings = VoiceSettings(**wire_settings)
                     if message["engine_stream"]:
                         text = message["text"]
                         blocks = (engine.stream_pcm(text, settings, stop) if request_engine == "qwen3-tts"

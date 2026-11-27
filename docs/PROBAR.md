@@ -21,10 +21,16 @@ la página te permite continuar con una frase escrita.
   selecciónalas en bloque y usa el identificador de la frase como nombre de fichero
   (por ejemplo, `initial_fillers.wav`). Solo se ejecutan los casos con fichero asociado.
   Abre cada fila para ver la salida esperada, el contrato devuelto y las claves que difieren.
+- **Grabación guiada** muestra tres lecturas en castellano. Carga un WAV de una voz sintética
+  por lectura. Los medidores muestran el nivel y el ruido. **Comprobar toma** detecta
+  saturación, silencio, ruido o palabras distintas del guion. Con las tres tomas aceptadas,
+  indica quién autoriza el perfil, para qué y qué aplicaciones podrán usarlo.
 - El estado de transcripción y voz se consulta al abrir la página y con **Actualizar estado**.
   La síntesis muestra el estado del motor cuando la ruta local de voz está disponible.
 
 ## English
+
+**Guided recording** displays a three-part Spanish script. Load one synthetic WAV per reading and use **Check take** to check the audio and local transcript. Once all three takes pass, record who grants consent, its purpose and any additional authorised apps. Saved profiles can be tested or deleted in the same section.
 
 Open **Try it** from the Hoard home page or visit `/probar` on its local server. Select
 **Text** to enter a phrase or **Audio** to upload a recording up to 12 MiB. Either source

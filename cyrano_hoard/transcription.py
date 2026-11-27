@@ -12,7 +12,7 @@ from typing import Any
 
 from .contract import Audio, SpeechOptions, SpeechResult, SpeechTrace
 from .hoard_link.agentkit import AppError
-from .hoard_link.paths import unsafe_file
+from .hoard_link.paths import is_inside, unsafe_file
 from .resident_stt import ResidentAttempt, ResidentSpeech, ResidentUnavailable
 
 MAX_AUDIO_BYTES = 12 * 1024 * 1024
@@ -47,17 +47,34 @@ def _upload_suffix(mime_type: str) -> str:
     return suffix
 
 
-def _decode_upload(encoded: str) -> bytes:
+def _validate_upload(content: bytes) -> bytes:
+    if not 0 < len(content) <= MAX_AUDIO_BYTES:
+        raise _invalid_audio("Audio must contain between 1 byte and 12 MiB.")
+    return content
+
+
+def _decode_upload(audio: Audio) -> tuple[bytes, str]:
+    suffix = _upload_suffix(audio.mime_type)
     try:
-        return base64.b64decode(encoded, validate=True)
+        content = base64.b64decode(audio.data_base64, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise _invalid_audio("Audio must be plain base64.") from exc
+    return _validate_upload(content), suffix
 
 
-def _readable_file(path: str) -> Path:
+def reject_private_audio(path: str | Path, private_audio_root: Path | None) -> None:
+    if private_audio_root is not None and is_inside(path, private_audio_root):
+        raise AppError(
+            "profile_private_audio", "Local transcription cannot read private voice profile files.", status=403,
+            details={"details": {"message_es": "La transcripción local no puede leer ficheros privados de perfiles de voz."}},
+        )
+
+
+def _readable_file(path: str, private_audio_root: Path | None) -> Path:
     file = Path(path)
     if not file.is_absolute() or file.suffix.lower() not in MIME_SUFFIX.values():
         raise _invalid_audio("Provide an absolute path to a supported audio file.")
+    reject_private_audio(file, private_audio_root)
     if unsafe_file(file, lang="en"):
         raise _invalid_audio("The audio file must be a readable file outside protected directories.")
     try:
@@ -94,35 +111,34 @@ def require_text(result: SpeechResult) -> str:
 class SpeechTranscription:
     def __init__(
         self, resident: ResidentSpeech | None, common: Transcriber | None,
-        *, cancel_common: Callable[[str], Any] | None = None,
+        *, cancel_common: Callable[[str], Any] | None = None, private_audio_root: Path | None = None,
     ):
         self.resident = resident
         self.common = common
         self.cancel_common = cancel_common
+        self.private_audio_root = private_audio_root
 
     def upload(self, audio: Audio, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()
-        suffix = _upload_suffix(audio.mime_type)
-        return self._upload_content(_decode_upload(audio.data_base64), suffix, options, start=start, **settings)
+        content, suffix = _decode_upload(audio)
+        return self._recognize(content, suffix, options, start=start, **settings)
 
     def upload_bytes(self, content: bytes, mime_type: str, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()
-        return self._upload_content(content, _upload_suffix(mime_type), options, start=start, **settings)
-
-    def _upload_content(self, content: bytes, suffix: str, options: SpeechOptions, **settings) -> SpeechResult:
-        if not 0 < len(content) <= MAX_AUDIO_BYTES:
-            raise _invalid_audio("Audio must contain between 1 byte and 12 MiB.")
-        return self._recognize(content, suffix, options, **settings)
+        suffix = _upload_suffix(mime_type)
+        return self._recognize(_validate_upload(content), suffix, options, start=start, **settings)
 
     def file(self, path: str, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()
-        file = _readable_file(path)
+        file = _readable_file(path, self.private_audio_root)
         return self._recognize(file, file.suffix, options, start=start, **settings)
 
     def _common(self, path, arguments):
         assert self.common is not None
         result = self.common(str(path), **arguments)
-        if self.cancel_common and result.get("job_id") and (result.get("kind") == "timeout" or result.get("still_running")):
+        if self.cancel_common and result.get("job_id") and (
+            result.get("still_running") or (result.get("kind") == "timeout" and not result.get("outcome_unknown"))
+        ):
             self.cancel_common(result["job_id"])
         return result
 
@@ -130,6 +146,7 @@ class SpeechTranscription:
         language = options.language.partition("-")[0].partition("_")[0].lower()
         prompt, hotwords = _hints(options, initial_prompt)
         cause = "resident_disabled"
+        details = {}
         trace = SpeechTrace(route="unavailable", input_ms=(perf_counter() - start) * 1000)
         if self.resident is not None and self.resident.enabled:
             try:
@@ -188,6 +205,10 @@ class SpeechTranscription:
                 return SpeechResult(text=result.get("text") or "", language=result.get("language") or language,
                                     duration_s=result.get("duration_s"), ms=(end - start) * 1000,
                                     engine="family", trace=trace)
-            cause = result.get("kind", "unknown")
+            cause = result.get("cause", result.get("kind", "unknown"))
+            details = {key: result[key] for key in (
+                "kind", "provider", "outcome_unknown", "job_id", "request_id", "tool", "reconcile_action",
+            ) if result.get(key) is not None}
+        diagnostics = {"cause": cause, **details, "trace": trace.model_dump()}
         raise AppError("transcription_unavailable", "Transcription is unavailable. Type your dictation.",
-                       status=503, details={"cause": cause, "trace": trace.model_dump()})
+                       status=503, details={**diagnostics, "details": diagnostics})

@@ -13,7 +13,7 @@ from cyrano_hoard.hub_client import HubClient
 from cyrano_hoard.main import create_app
 from cyrano_hoard.qwen_voice import QwenConfig, QwenVoiceEngine, WARM_TEXT, cuda_ordinal
 from cyrano_hoard.voice import ResidentVoice
-from cyrano_hoard.voice_engine import VoiceSettings
+from cyrano_hoard.voice_engine import VoiceReference, VoiceSettings
 
 
 @pytest.fixture
@@ -176,6 +176,26 @@ def test_default_prewarm_executes_one_request_and_shared_routes_serve_qwen_pcm(p
         "device": "cuda:0", "dtype": "bf16", "attn_implementation": "sdpa", "local_files_only": True,
     })
     assert events[-2:] == [("empty",), ("release",)]
+
+
+def test_profile_generation_removes_its_prompt_after_decoding(profile, tmp_path, monkeypatch):
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    reference = VoiceReference("synthetic", tmp_path / "profile.wav", "Synthetic reference.", tmp_path / "cache")
+    profile_key = (str(reference.wav), reference.transcript, False, True)
+    prompts = {default_key: object()}
+
+    def infer(**kwargs):
+        assert kwargs["language"] == "English"
+        assert kwargs["ref_audio"] == str(reference.wav)
+        assert kwargs["ref_text"] == reference.transcript
+        prompts[profile_key] = object()
+        yield [0.1], 24_000, {}
+
+    engine = QwenVoiceEngine(profile)
+    engine._model = SimpleNamespace(generate_voice_clone_streaming=infer, _voice_prompt_cache=prompts)
+    monkeypatch.setattr("cyrano_hoard.qwen_voice.pcm16le", lambda samples: b"\x34\x12")
+    assert engine.synthesize("Hello.", VoiceSettings("profile:synthetic", "en", 1.0, reference), Event()) == b"\x34\x12"
+    assert set(prompts) == {default_key}
 
 
 def test_prompt_and_tokenizer_changes_invalidate_cached_audio(profile):
