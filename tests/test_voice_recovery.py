@@ -194,9 +194,9 @@ def test_speech_is_normalized_once_before_chunking_and_cache(
     rendered = []
     original = voice_service.prepare_for_synthesis
 
-    def normalize(text, *, language):
+    def normalize(text, *, language, dictionary=None):
         normalized.append((text, language))
-        return original(text, language=language)
+        return original(text, language=language, dictionary=dictionary)
 
     def synthesize(text, settings, stop):
         rendered.append(text)

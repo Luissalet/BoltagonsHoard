@@ -521,3 +521,34 @@ def test_legacy_tts_keeps_uncertain_outcome_without_retrying_either_provider(ope
     assert body["code"] == "outcome_unknown" and body["details"]["outcome_unknown"] is True
     assert body["details"]["provider"] == "prospero"
     assert calls == [(f"{HUB}/api/apps/prospero/call", "voice_tts")]
+
+
+def test_person_dictionary_reaches_shared_transcription_and_legacy_voice(open_gateway, tmp_path):
+    wav = wave_file(tmp_path / "legacy-output.wav")
+    seen = []
+
+    def provider(_url, tool, args):
+        seen.append((tool, args))
+        if tool == "transcribe_file":
+            return answer({"job_id": JOB, "status": "done", "text": "Sena"})
+        return answer({"ok": True, "path": wav, "engine_id": "piper"})
+
+    with open_gateway(provider) as client:
+        args = {"person_id": "casa", "expected_revision": None, "entries": [
+            {"written": "cena", "spoken": "cena"}, {"written": "ONU", "spoken": "ónu"},
+        ]}
+        assert client.post("/api/speech/pronunciations/replace", json=args).status_code == 200
+        results = call(client, tmp_path, "transcribe_file", {
+            "path": wav, "person_id": "casa", "initial_prompt": "Una transferencia",
+        })
+        assert results.json()["text"] == "Sena"
+        assert seen[-1][1]["initial_prompt"] == "Una transferencia, cena, ONU"
+        assert "person_id" not in seen[-1][1]
+        args = {"person_id": "casa", "lang": "fr", "text": "ONU et 1,50 EUR, [[ONU|o nu]].",
+                "reason": "Verify the local dictionary on a delegated voice"}
+        assert call(client, tmp_path, "voice_tts", args).status_code == 200
+        assert seen[-1][1]["text"] == "ónu et 1,50 EUR, o nu."
+        assert seen[-1][1]["lang"] == "fr" and "person_id" not in seen[-1][1]
+        blocked = call(client, tmp_path, "voice_tts", {**args, "text": "ONU [[pause:350ms]]"})
+        assert blocked.status_code == 422 and blocked.json()["code"] == "voice_pause_unsupported"
+        assert len(seen) == 2
