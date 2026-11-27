@@ -4,6 +4,12 @@ El WebSocket `/api/speech/stream` acepta audio binario según se graba. Devuelve
 
 The `/api/speech/stream` WebSocket accepts binary audio as it is recorded. It yields utterance partials so clients can begin interpreting while the person speaks. The client decides where an utterance ends. The usual Boltagon host and origin restrictions apply.
 
+## Entorno del servicio / Service environment
+
+Instala el paquete y sus dependencias en el mismo entorno de Python que ejecuta el servicio. Si actualizas una copia que ya tiene un entorno, actualiza también las dependencias del paquete. Uvicorn usa la dependencia obligatoria `websockets` para atender esta ruta. Antes de cambiar la instancia que usa el Hub, comprueba las dependencias y abre la conexión en una instancia aislada. El mensaje `ready` confirma que el servidor admite la conexión.
+
+Install the package and its dependencies in the Python environment that runs the service. When updating a checkout with an existing environment, update the package dependencies there as well. Uvicorn uses the required `websockets` dependency to serve this route. Check the dependencies and open the connection on an isolated instance before switching the instance used by the Hub. A `ready` message confirms the server can accept the connection.
+
 ## Mensajes del cliente / Client messages
 
 1. Envía / Send `{"type":"start","version":"cyrano.speech.stream/v0","encoding":"pcm_s16le","language":"es-ES"}`. Wait for / Espera `{"type":"ready","version":"cyrano.speech.stream/v0"}`.
