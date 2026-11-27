@@ -143,7 +143,7 @@ def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Even
     native = (
         engine.stream_pcm(text, replace(settings, speed=1.0), stop)
         if engine_id == "qwen3-tts"
-        else engine.pcm_chunks(text, stop)
+        else engine.pcm_chunks(text, stop, seed=settings.seed)
     )
     forward = message["engine_stream"] and engine_id == "qwen3-tts" and settings.speed == 1.0
     buffered = bytearray()
