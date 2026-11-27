@@ -363,6 +363,8 @@ def test_direct_family_voice_routes_keep_token_and_legacy_error_envelopes(open_g
 @pytest.mark.parametrize("failure,tool", [
     ("disconnect", "transcribe_file"), ("disconnect", "speech_transcribe"),
     ("receipt", "transcribe_file"), ("receipt", "speech_transcribe"),
+    ("truncated", "transcribe_file"), ("truncated", "speech_transcribe"),
+    ("truncated_utf8", "transcribe_file"), ("partial_id", "transcribe_file"),
     ("refused", "transcribe_file"),
 ])
 def test_hub_reply_loss_after_forwarding_keeps_submission_uncertain(tmp_path, monkeypatch, failure, tool):
@@ -382,7 +384,18 @@ def test_hub_reply_loss_after_forwarding_keeps_submission_uncertain(tmp_path, mo
 
         def read(self):
             receipt = {"ok": True, "request_id": "hub-request", "result": {"job_id": JOB, "status": "queued"}}
-            raise IncompleteRead(json.dumps(receipt).encode(), expected=1)
+            body = json.dumps(receipt).encode()
+            if failure == "truncated":
+                body = body.split(b'"status": "queued"', 1)[0] + b'"status": "'
+            elif failure == "truncated_utf8":
+                # Here result is complete and precedes the request ID.
+                body = json.dumps({"result": receipt["result"], "request_id": "hub-request"}).encode()
+                body = body[:-1] + b', "note": "\xc3'
+            elif failure == "partial_id":
+                # Field-like text and IDs below unrelated objects are not part of the receipt.
+                body = json.dumps({"note": '"job_id": "text-decoy"', "metadata": {"job_id": "nested-decoy"}}).encode()
+                body = body[:-1] + b', "request_id": "hub-request", "result": {"job_id": "unfinished'
+            raise IncompleteRead(body, expected=1)
 
     class FakeOpener:
         def open(self, request, *, timeout):
@@ -415,10 +428,11 @@ def test_hub_reply_loss_after_forwarding_keeps_submission_uncertain(tmp_path, mo
     assert data["details"]["outcome_unknown"] is True
     assert data["details"]["provider"] == "funes" and data["details"]["tool"] == "transcribe_file"
     assert data["details"]["reconcile_action"] == "read_current_state_before_retry"
-    if failure == "receipt":
+    if failure in {"receipt", "truncated", "truncated_utf8"}:
         assert data["details"]["job_id"] == JOB and data["details"]["request_id"] == "hub-request"
     else:
         assert "job_id" not in data["details"]
+        assert data["details"].get("request_id") == ("hub-request" if failure == "partial_id" else None)
 
 
 @pytest.mark.parametrize("overrides", [
