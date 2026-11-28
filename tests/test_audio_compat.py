@@ -51,6 +51,7 @@ def test_discovery_matches_routes_and_does_not_start_either_engine(audio_service
     assert transcription["models"] == ["whisper-1"]
     assert set(transcription["response_formats"]) == {"text", "json"}
     assert transcription["limits"]["audio_bytes"] == 12 * 1024 * 1024
+    assert transcription["limits"]["duration_s"] == 30
     speech = capabilities["speech"]
     assert speech["engine"] == {"id": "tone-double", "state": "cold"}
     assert speech["voices"] == ["default"]

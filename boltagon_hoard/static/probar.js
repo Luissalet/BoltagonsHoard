@@ -43,6 +43,7 @@ const copy = {
     emptyText: "Escribe una frase.", emptyAudio: "Elige un fichero de audio.",
     badAudio: "Elige un fichero de audio compatible de hasta 12 MiB.", noSpeech: "No se ha detectado voz.",
     transcriptionUnavailable: "La transcripción no está disponible. Puedes escribir el dictado.",
+    audioTooLong: "La transcripción rápida admite hasta 30 segundos. Para grabaciones largas, usa transcribe_file y consulta transcribe_status mediante tu agente.",
     invalidRequest: "El servicio ha rechazado la entrada. Revisa el esquema y el contexto.",
     badJson: title => `${title} debe ser un objeto JSON válido.`, example: "Eh, quiero revisar los movimientos",
     result: "Resultado", noResult: "Aquí aparecerá el contrato al procesar una entrada.",
@@ -100,6 +101,7 @@ const copy = {
     emptyText: "Enter a phrase.", emptyAudio: "Choose an audio file.",
     badAudio: "Choose a supported audio file up to 12 MiB.", noSpeech: "No speech detected.",
     transcriptionUnavailable: serverMessage => serverMessage,
+    audioTooLong: "Quick transcription accepts up to 30 seconds. For long recordings, use transcribe_file and check transcribe_status through your agent.",
     invalidRequest: "The service rejected the input. Check the schema and context.",
     badJson: title => `${title} must be a valid JSON object.`, example: "Um, I'd like to review the transactions",
     result: "Result", noResult: "The contract will appear here after you process an input.",
@@ -322,6 +324,7 @@ function errorNotice(error) {
   const translated = {
     invalid_audio: "badAudio", no_speech: "noSpeech", invalid_arguments: "invalidRequest",
     service_unavailable: "unavailable", transcription_unavailable: "transcriptionUnavailable",
+    audio_too_long: "audioTooLong",
   }[error.code];
   return [translated ?? error.message, error.message];
 }

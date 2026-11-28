@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import tempfile
+import wave
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from time import perf_counter
@@ -16,6 +18,7 @@ from .hoard_link.paths import is_inside, unsafe_file
 from .resident_stt import ResidentAttempt, ResidentSpeech, ResidentUnavailable
 
 MAX_AUDIO_BYTES = 12 * 1024 * 1024
+MAX_SHORT_AUDIO_SECONDS = 30
 TIMEOUT_S = 45.0
 RESIDENT_WAIT_S = 6.0
 MIME_SUFFIX = {
@@ -60,6 +63,66 @@ def _decode_upload(audio: Audio) -> tuple[bytes, str]:
     except (ValueError, binascii.Error) as exc:
         raise _invalid_audio("Audio must be plain base64.") from exc
     return _validate_upload(content), suffix
+
+
+def _audio_duration(source: bytes | Path, suffix: str) -> float | None:
+    if suffix.lower() == ".wav":
+        try:
+            with wave.open(str(source) if isinstance(source, Path) else io.BytesIO(source)) as audio:
+                return audio.getnframes() / audio.getframerate()
+        except (wave.Error, EOFError, OSError):
+            # Non-PCM WAV may still be readable by the media decoder.
+            pass
+    try:
+        import av
+    except ImportError:
+        return None
+
+    try:
+        with av.open(str(source) if isinstance(source, Path) else io.BytesIO(source)) as media:
+            if not media.streams.audio:
+                return None
+            stream = media.streams.audio[0]
+            if stream.duration is not None and stream.time_base:
+                return float(stream.duration * stream.time_base)
+            # Live recorders can omit duration metadata in a saved WebM.
+            # Read timestamps without decoding or waiting for the resident.
+            first = None
+            duration = None
+            for packet in media.demux(stream):
+                stamp = packet.pts if packet.pts is not None else packet.dts
+                if stamp is None or not packet.time_base:
+                    continue
+                start = stamp * packet.time_base
+                if first is None:
+                    first = start
+                end = start + (packet.duration or 0) * packet.time_base
+                duration = max(duration or 0.0, float(end - first))
+                if duration > MAX_SHORT_AUDIO_SECONDS:
+                    break
+            return duration
+    except (av.error.FFmpegError, OSError, ValueError):
+        # Preserve the recognizer's existing handling of malformed audio.
+        return None
+
+
+def _check_short_audio(source: bytes | Path, suffix: str) -> None:
+    duration = _audio_duration(source, suffix)
+    if duration is not None and duration > MAX_SHORT_AUDIO_SECONDS:
+        limit = MAX_SHORT_AUDIO_SECONDS
+        raise AppError(
+            "audio_too_long",
+            f"Short transcription accepts up to {limit} seconds. "
+            "Use transcribe_file (POST /api/agent/transcribe_file) and poll transcribe_status.",
+            status=413,
+            details={
+                "param": "file", "max_duration_s": limit,
+                "details": {
+                    "message_es": f"La transcripción rápida admite hasta {limit} segundos. "
+                    "Usa transcribe_file (POST /api/agent/transcribe_file) y consulta transcribe_status.",
+                },
+            },
+        )
 
 
 def reject_private_audio(path: str | Path, private_audio_root: Path | None) -> None:
@@ -165,6 +228,8 @@ class SpeechTranscription:
         self, source, suffix, options, *, start, initial_prompt="", vad=True,
         fallback=True, timeout_s=TIMEOUT_S, streaming=False, stop=None, live_phases=None,
     ):
+        if not streaming:
+            _check_short_audio(source, suffix)
         language = options.language.partition("-")[0].partition("_")[0].lower()
         words = self.pronunciations(options.person_id) if options.person_id and self.pronunciations else {}
         prompt, hotwords = _hints(options, initial_prompt, words)

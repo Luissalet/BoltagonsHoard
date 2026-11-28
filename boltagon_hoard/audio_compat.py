@@ -18,7 +18,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .contract import SpeechOptions, WireModel
 from .hoard_link.agentkit import AppError
-from .transcription import MAX_AUDIO_BYTES, MIME_SUFFIX, TIMEOUT_S, SpeechTranscription
+from .transcription import MAX_AUDIO_BYTES, MAX_SHORT_AUDIO_SECONDS, MIME_SUFFIX, TIMEOUT_S, SpeechTranscription
 from .voice import ResidentVoice, VoiceError
 from .voice_api import LANGUAGES, MAX_VOICE_TEXT_CHARS, MAX_VOICE_SPEED, MIN_VOICE_SPEED, WAIT_S, as_app_error
 from .voice_engine import VoiceSettings
@@ -221,7 +221,7 @@ def audio_capabilities(name: str, speech: SpeechTranscription, voice: ResidentVo
             "input_media_types": sorted(MIME_SUFFIX), "input_extensions": sorted(SUFFIX_MIME),
             "response_formats": list(TRANSCRIPTION_FORMATS), "default_response_format": "json",
             "limits": {"audio_bytes": MAX_AUDIO_BYTES, "request_bytes": MAX_MULTIPART_BYTES,
-                       "prompt_chars": 1000, "timeout_s": TIMEOUT_S},
+                       "duration_s": MAX_SHORT_AUDIO_SECONDS, "prompt_chars": 1000, "timeout_s": TIMEOUT_S},
         },
         "speech": {
             "request_type": "application/json", "models": [SPEECH_MODEL, engine] if engine else [SPEECH_MODEL],

@@ -1,9 +1,13 @@
 import base64
+import io
+import wave
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from boltagon_hoard import VERSION, main
+from boltagon_hoard.resident_stt import ResidentSpeech, ResidentUnavailable
 
 BASE_URL = "http://127.0.0.1:5253"
 
@@ -70,3 +74,89 @@ def test_agent_audio_preserves_original_file(tmp_path):
     assert result.status_code == 200, result.json()
     assert result.json()["raw_transcript"] == "Simulado"
     assert audio.read_bytes() == b"RIFF"
+
+
+def _wav(frames):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", ""))
+        audio.writeframes(b"\0\0" * frames)
+    return output.getvalue()
+
+
+def _upload(content, mime_type="audio/wav"):
+    return {"mime_type": mime_type, "data_base64": base64.b64encode(content).decode("ascii")}
+
+
+def test_overlong_audio_is_rejected_without_changing_resident_health(tmp_path, monkeypatch):
+    resident = ResidentSpeech("small", tmp_path)
+    resident._state = "ready"
+    recognized = []
+    family_calls = []
+
+    def recognize(content, *, attempt, **_options):
+        recognized.append(content)
+        if len(content) > len(boundary):
+            resident._record_request(0, "resident_timeout")
+            raise ResidentUnavailable("resident_timeout")
+        attempt.model = "small"
+        return "Hasta el límite", "es", 30.0
+
+    def family(path, **_options):
+        family_calls.append(path)
+        return {"ok": True, "text": "Fallback"}
+
+    monkeypatch.setattr(resident, "recognize", recognize)
+    app = main.create_app(data_dir=tmp_path, resident_stt=resident, transcriber=family)
+    boundary = _wav(30 * 8000)
+    longer = _wav(30 * 8000 + 8)
+    path = tmp_path / "long.wav"
+    path.write_bytes(longer)
+    with TestClient(app, base_url=BASE_URL) as client:
+        before = client.get("/api/health").json()["stt"]
+        assert before["state"] == "ready"
+        token = (tmp_path / "mcp-token").read_text().strip()
+        endpoints = (
+            client.post("/api/speech/transcribe", json={"audio": _upload(longer), "fallback": False}),
+            client.post("/api/speech/transcribe", json={"path": str(path)},
+                        headers={"Authorization": f"Bearer {token}"}),
+            client.post("/api/dictation/understand", json={"audio": _upload(longer), "version": VERSION}),
+            client.post("/v1/audio/transcriptions", data={"model": "whisper-1"},
+                        files={"file": ("long.wav", longer, "audio/wav")}),
+        )
+        assert [reply.status_code for reply in endpoints] == [413] * 4
+        for reply in endpoints:
+            error = reply.json().get("detail") or reply.json()["error"]
+            assert error["code"] == "audio_too_long"
+            assert "transcribe_file" in error["message"] and "transcribe_status" in error["message"]
+        assert endpoints[0].json()["detail"]["max_duration_s"] == 30
+        assert client.get("/api/health").json()["stt"] == before
+        assert recognized == family_calls == []
+        control = client.post("/api/speech/transcribe", json={"audio": _upload(boundary), "fallback": False})
+        assert control.status_code == 200
+        assert control.json()["text"] == "Hasta el límite"
+    assert recognized == [boundary] and family_calls == []
+
+
+def test_overlong_webm_without_stream_duration_is_rejected(tmp_path):
+    av = pytest.importorskip("av")
+    content = io.BytesIO()
+    with av.open(content, "w", format="webm") as media:
+        stream = media.add_stream("libopus", rate=48000)
+        stream.layout = "mono"
+        frame = av.AudioFrame(format="s16", layout="mono", samples=960)
+        frame.sample_rate = 48000
+        frame.planes[0].update(bytes(frame.planes[0].buffer_size))
+        for index in range(1550):
+            frame.pts = index * frame.samples
+            media.mux(stream.encode(frame))
+        media.mux(stream.encode(None))
+    recording = content.getvalue()
+    with av.open(io.BytesIO(recording)) as media:
+        assert media.streams.audio[0].duration is None
+
+    client = TestClient(main.create_app(data_dir=tmp_path), base_url=BASE_URL)
+    result = client.post("/v1/audio/transcriptions", data={"model": "whisper-1"},
+                         files={"file": ("long.webm", recording, "audio/webm")})
+    assert result.status_code == 413
+    assert result.json()["error"]["code"] == "audio_too_long"
