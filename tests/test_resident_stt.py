@@ -1,6 +1,8 @@
 import base64
+import io
 import os
 import sys
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, get_ident
@@ -96,6 +98,51 @@ def test_one_resident_model_drives_http_dictation_and_agent_audio(tmp_path, monk
     assert [args["initial_prompt"] for _, args in decodes] == [None] * 3
     assert [args["hotwords"] for _, args in decodes] == [expected] * 3
     assert [args["vad_filter"] for _, args in decodes] == [True, True, False]
+
+
+def test_compatible_transcription_and_dictation_share_unprompted_resident_input(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("CYRANO_STT_PREWARM", "0")
+    with io.BytesIO() as buffer:
+        with wave.open(buffer, "wb") as wav:
+            wav.setparams((1, 2, 16_000, 0, "NONE", ""))
+            wav.writeframes(bytes(2 * 135_680))
+        content = buffer.getvalue()
+
+    decoded = []
+    transcript = "El número es cero cero cero uno."
+
+    def transcribe(audio, **options):
+        decoded.append((audio.read(), options))
+        return (SimpleNamespace(text=transcript),), SimpleNamespace(language="es", duration=8.48)
+
+    lease = LeaseDouble()
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_args: SimpleNamespace(transcribe=transcribe),
+        hub_client=hub_double(lambda **_options: lease),
+    )
+    app = main.create_app(59452, data_dir=tmp_path, resident_stt=resident)
+    with TestClient(app, base_url=ORIGIN) as client:
+        compatible = client.post(
+            "/v1/audio/transcriptions", data={"model": "whisper-1", "language": "es"},
+            files={"file": ("synthetic.wav", content, "audio/wav")},
+        )
+        dictation = client.post("/api/dictation/understand", json={
+            "version": VERSION, "language": "es-ES",
+            "audio": {"mime_type": "audio/wav", "data_base64": base64.b64encode(content).decode("ascii")},
+        })
+
+    assert compatible.status_code == dictation.status_code == 200
+    assert compatible.json()["text"] == dictation.json()["raw_transcript"] == transcript
+    assert dictation.json()["transcription_trace"]["route"] == "resident"
+    assert len(decoded) == 2
+    assert decoded[0] == decoded[1]
+    audio, options = decoded[0]
+    assert audio == content
+    assert options["language"] == "es"
+    assert options["initial_prompt"] is options["hotwords"] is None
+    assert options["vad_filter"] is True
+    assert options["vad_parameters"] == {"min_silence_duration_ms": 500}
 
 
 @pytest.mark.parametrize(("utterance", "text"), [
