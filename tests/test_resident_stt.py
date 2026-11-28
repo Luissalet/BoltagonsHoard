@@ -141,6 +141,7 @@ def test_compatible_transcription_and_dictation_share_unprompted_resident_input(
     assert audio == content
     assert options["language"] == "es"
     assert options["initial_prompt"] is options["hotwords"] is None
+    assert options["no_repeat_ngram_size"] == 64
     assert options["vad_filter"] is True
     assert options["vad_parameters"] == {"min_silence_duration_ms": 500}
 
