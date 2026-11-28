@@ -21,6 +21,9 @@ log = logging.getLogger(__name__)
 GPU_INDEX = 1
 DEFAULT_MODEL = "large-v3-turbo"
 DEFAULT_FALLBACK_MODEL = "small"
+SPANISH_DIGIT_BEAM_SIZE = 2
+SPANISH_DIGIT_REPETITION_PENALTY = 1.043
+SPANISH_DIGIT_LANGUAGE_CONFIDENCE = 0.9
 _DLL_HANDLES = {}
 _DLL_LOCK = Lock()
 
@@ -214,6 +217,10 @@ class ResidentSpeech:
         hotwords = (hotwords or "").strip()
         # Hotwords also reach later windows, so use them when the first-window hints match.
         initial_prompt = prompt if prompt and prompt != hotwords else None
+        spanish_digit_policy = (
+            not streaming and self._active_name == "large-v3-turbo"
+            and beam_size == 5 and not (prompt or hotwords)
+        )
         source = io.BytesIO(audio)
         window = nullcontext()
         options = {}
@@ -229,13 +236,9 @@ class ResidentSpeech:
                         pcm = wav.readframes(wav.getnframes())
                     source = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
                     window = live_window(len(source), check=check, phases=live_phases)
-            elif (
-                self._active_name == "large-v3-turbo" and language == "es"
-                and beam_size == 5 and not (prompt or hotwords)
-            ):
-                # A smaller beam and mild repetition penalty improve long spoken digit runs.
-                beam_size = 2
-                options = {"repetition_penalty": 1.043}
+            elif spanish_digit_policy and language == "es":
+                beam_size = SPANISH_DIGIT_BEAM_SIZE
+                options = {"repetition_penalty": SPANISH_DIGIT_REPETITION_PENALTY}
             with window:
                 segments, info = self._model.transcribe(
                     source, language=None if language == "auto" else language, beam_size=beam_size,
@@ -245,6 +248,15 @@ class ResidentSpeech:
                     word_timestamps=False, condition_on_previous_text=False,
                     initial_prompt=initial_prompt, hotwords=hotwords or None, **options,
                 )
+                if (
+                    spanish_digit_policy and language == "auto" and info.language == "es"
+                    and getattr(info, "language_probability", 0.0) >= SPANISH_DIGIT_LANGUAGE_CONFIDENCE
+                ):
+                    decoder_options = getattr(info, "transcription_options", None)
+                    if decoder_options is not None:
+                        # Language detection has run, but the segments still share these lazy decode options.
+                        decoder_options.beam_size = SPANISH_DIGIT_BEAM_SIZE
+                        decoder_options.repetition_penalty = SPANISH_DIGIT_REPETITION_PENALTY
                 if live_phases is not None:
                     # Automatic language detection may have already run an encoder pass.
                     encoder_ms = (live_phases.encoder_ms or 0.0) - encoder_before

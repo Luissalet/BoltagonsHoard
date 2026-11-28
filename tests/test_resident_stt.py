@@ -152,6 +152,78 @@ def test_compatible_transcription_and_dictation_share_unprompted_resident_input(
     assert options["vad_parameters"] == {"min_silence_duration_ms": 500}
 
 
+@pytest.mark.parametrize(("fields", "detected", "confidence", "expected_beam", "detections"), [
+    ({}, "es", 0.90, 2, 1),
+    ({}, "es", 0.89, 5, 1),
+    ({}, "en", 0.99, 5, 1),
+    ({"language": "es"}, "en", 0.99, 2, 0),
+    ({"language": "en"}, "es", 0.99, 5, 0),
+    ({"prompt": "Contexto previo"}, "es", 0.99, 5, 1),
+])
+def test_compatible_transcription_uses_native_language_detection_before_decoding(
+    tmp_path, monkeypatch, fields, detected, confidence, expected_beam, detections,
+):
+    whisper = pytest.importorskip("faster_whisper.transcribe")
+    from cyrano_hoard.live_whisper import LiveWhisperModel
+
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("CYRANO_STT_PREWARM", "0")
+
+    with io.BytesIO() as buffer:
+        with wave.open(buffer, "wb") as wav:
+            wav.setparams((1, 2, 16_000, 0, "NONE", ""))
+            wav.writeframes(bytes(32_000))
+        content = buffer.getvalue()
+
+    class Features:
+        sampling_rate = 16_000
+
+        def __call__(self, _audio, **_options):
+            return whisper.np.zeros((80, 101))
+
+    selected = []
+    calls = []
+
+    def detect(**_options):
+        calls.append(detected)
+        return detected, confidence, [(detected, confidence)]
+
+    def generate(_features, tokenizer, options, *_args):
+        # The real transcribe() has already reported its language but has not consumed segments.
+        selected.append((tokenizer.language, options.beam_size, options.repetition_penalty,
+                         options.no_repeat_ngram_size, options.temperatures))
+        yield SimpleNamespace(text="Dictado de prueba.")
+
+    monkeypatch.setattr(whisper, "get_speech_timestamps", lambda *_args: [])
+    monkeypatch.setattr(whisper, "collect_chunks", lambda audio, _chunks: ([audio], []))
+    monkeypatch.setattr(whisper, "Tokenizer", lambda *_a, language, **_kw: SimpleNamespace(language=language))
+    monkeypatch.setattr(whisper, "get_suppressed_tokens", lambda _tokenizer, tokens: tokens)
+
+    decoder = LiveWhisperModel.__new__(LiveWhisperModel)
+    decoder.model = SimpleNamespace(is_multilingual=True)
+    decoder.logger = SimpleNamespace(info=lambda *_a: None, isEnabledFor=lambda _level: False)
+    decoder.feature_extractor = Features()
+    decoder.frames_per_second = 100
+    decoder.hf_tokenizer = None
+    decoder.detect_language = detect
+    decoder.generate_segments = generate
+
+    resident = resident_stt.ResidentSpeech(
+        "large-v3-turbo", tmp_path, loader=lambda *_args: decoder,
+        hub_client=hub_double(lambda **_options: LeaseDouble()),
+    )
+    with TestClient(main.create_app(59452, data_dir=tmp_path, resident_stt=resident), base_url=ORIGIN) as client:
+        response = client.post("/v1/audio/transcriptions", data={"model": "whisper-1", **fields},
+                               files={"file": ("synthetic.wav", content, "audio/wav")})
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "Dictado de prueba."
+    assert calls == [detected] * detections
+    penalty = 1.043 if expected_beam == 2 else 1.0
+    assert selected == [(fields.get("language", detected), expected_beam, penalty, 64,
+                         [0.0, 0.2, 0.4, 0.6, 0.8, 1.0])]
+
+
 @pytest.mark.parametrize(("utterance", "text"), [
     ("dos mil veinte", "2020"),
     ("mil novecientos noventa y ocho", "1998"),
