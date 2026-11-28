@@ -116,9 +116,7 @@ class ResidentSpeech:
 
     def _warmup(self) -> None:
         audio = _warmup_audio()
-        # Bypass VAD once to actually run the decoder, then initialize normal VAD and prompt handling.
-        self._infer(audio, "es", "Confirmación", "Confirmación", False, None)
-        self._infer(audio, "es", "Confirmación", "Confirmación", True, None)
+        self._infer(audio, "auto", "Confirmación", "Confirmación", True, None, prewarm=True)
 
     def recognize(self, audio: bytes, *, language, prompt, hotwords, vad, timeout, attempt: ResidentAttempt | None = None):
         if self._state == "disabled":
@@ -214,7 +212,7 @@ class ResidentSpeech:
                 raise ResidentUnavailable("resident_invalid_audio") from exc
             raise
 
-    def _infer(self, audio, language, prompt, hotwords, vad, deadline, *, attempt=None):
+    def _infer(self, audio, language, prompt, hotwords, vad, deadline, *, attempt=None, prewarm=False):
         if self._retry_at:
             if monotonic() < self._retry_at:
                 raise ResidentUnavailable(self._candidate_failure or "resident_unavailable")
@@ -233,6 +231,9 @@ class ResidentSpeech:
             try:
                 if self._model is None:
                     self._load(name)
+                if prewarm:
+                    # VAD can discard the entire sample before it reaches the decoder.
+                    self._decode(audio, language, prompt, hotwords, False, deadline)
                 result = self._decode(audio, language, prompt, hotwords, vad, deadline)
             except ResidentUnavailable as exc:
                 if str(exc) in ("resident_timeout", "resident_invalid_audio"):

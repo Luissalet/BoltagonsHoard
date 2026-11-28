@@ -361,15 +361,16 @@ def test_startup_runs_a_complete_decode_before_reporting_warm(tmp_path, monkeypa
     held = LeaseDouble()
 
     def transcribe(audio, **options):
-        if audio.getvalue() != b"synthetic":
+        warming = audio.getvalue() != b"synthetic"
+        if warming:
             with wave.open(audio, "rb") as wav:
                 assert (wav.getnchannels(), wav.getframerate(), wav.getnframes()) == (1, 16_000, 16_000)
-            assert options["language"] == "es" and options["hotwords"]
-            decodes.append(options["vad_filter"])
+            decodes.append((options["language"], options["vad_filter"], options["hotwords"]))
 
         def segments():
-            entered.set()
-            assert release.wait(5)
+            if warming and options["vad_filter"]:
+                entered.set()
+                assert release.wait(5)
             yield SimpleNamespace(text="fixture")
 
         return segments(), SimpleNamespace(language="es", duration=1.0)
@@ -384,7 +385,7 @@ def test_startup_runs_a_complete_decode_before_reporting_warm(tmp_path, monkeypa
         with TestClient(app, base_url=ORIGIN) as client:
             ready.set()
             assert client.get("/api/health").json()["stt"]["warm"] is True
-            assert decodes == [False, True]
+            assert decodes == [(None, False, "Confirmación"), (None, True, "Confirmación")]
             assert client.post("/api/speech/transcribe", json={"audio": AUDIO}).json()["text"] == "fixture"
 
     with ThreadPoolExecutor(max_workers=1) as caller:
@@ -398,6 +399,43 @@ def test_startup_runs_a_complete_decode_before_reporting_warm(tmp_path, monkeypa
         turn.result(timeout=5)
     assert loads == [("large-v3-turbo", tmp_path, 1)]
     assert held.state == "released"
+
+
+def test_startup_warms_both_paths_on_the_fallback_model(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    decodes, leases = [], []
+
+    def reserve(**_options):
+        if leases:
+            assert leases[-1].state == "released"
+        held = LeaseDouble()
+        leases.append(held)
+        return held
+
+    def load(name, _path, _gpu):
+        def transcribe(_audio, *, language, vad_filter, **_options):
+            decodes.append((name, language, vad_filter))
+            if name == "large-v3-turbo" and vad_filter:
+                raise RuntimeError("VAD startup failure")
+            return iter(()), SimpleNamespace(language="es", duration=1.0)
+
+        return SimpleNamespace(transcribe=transcribe)
+
+    resident = resident_stt.ResidentSpeech(
+        "large-v3-turbo", tmp_path, fallback_model="small", loader=load, hub_client=hub_double(reserve),
+    )
+    try:
+        resident.warm().result(timeout=5)
+        assert resident.health()["warm"] is True
+        assert resident.health()["model"] == "small"
+        assert decodes == [
+            ("large-v3-turbo", None, False), ("large-v3-turbo", None, True),
+            ("small", None, False), ("small", None, True),
+        ]
+    finally:
+        resident.close()
+    assert len(leases) == 2
+    assert all(held.state == "released" for held in leases)
 
 
 def test_default_model_fallthrough_uses_small_before_common(tmp_path, monkeypatch):
