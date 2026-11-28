@@ -30,8 +30,18 @@
     </div>
     <section class="health" aria-label="Estado de los motores" data-aria="engineStatus">
       <dl class="health-list" aria-live="polite">
-        <div><dt data-copy="speech">Transcripción</dt><dd id="speech-state">Consultando…</dd><dd id="speech-engine" class="meta"></dd></div>
-        <div><dt data-copy="voice">Voz</dt><dd id="voice-state">Consultando…</dd><dd id="voice-engine" class="meta"></dd></div>
+        <div>
+          <dt data-copy="speech">Transcripción</dt>
+          <dd id="speech-state">Consultando…</dd>
+          <dd id="speech-warning" class="meta health-warning" hidden></dd>
+          <dd id="speech-engine" class="meta"></dd>
+        </div>
+        <div>
+          <dt data-copy="voice">Voz</dt>
+          <dd id="voice-state">Consultando…</dd>
+          <dd id="voice-warning" class="meta health-warning" hidden></dd>
+          <dd id="voice-engine" class="meta"></dd>
+        </div>
         <div><dt data-copy="contract">Contrato</dt><dd id="service-version">Consultando…</dd><dd id="rules-state" class="meta"></dd></div>
       </dl>
       <button type="button" id="refresh" data-copy="refresh">Actualizar estado</button>

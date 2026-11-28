@@ -7,6 +7,22 @@ const copy = {
     try: "Probar", intro: "Procesa texto o audio y revisa el contrato de dictado.",
     engineStatus: "Estado de los motores", speech: "Transcripción", voice: "Voz", contract: "Contrato",
     refresh: "Actualizar estado", checking: "Consultando…", ready: "Disponible", unavailable: "No disponible",
+    degraded: "Rendimiento reducido", no_hub: "Sin conexión con el Hub", unknownEngineState: "Estado desconocido",
+    unknownEngineReason: "El motor no ha indicado la causa.",
+    speechStatusError: "No se pudo consultar el estado de la transcripción.",
+    voiceStatusError: "No se pudo consultar el estado de la voz.",
+    voiceSlow: "La síntesis tarda más que el audio.",
+    speechReasons: {
+      resident_timeout: "La transcripción superó el tiempo de espera.",
+      resident_queue_timeout: "La transcripción agotó el tiempo de espera en la cola.",
+      resident_gpu_unavailable: "La GPU de transcripción no está disponible.",
+      resident_model_load_failed: "No se ha podido cargar el modelo de transcripción.",
+      resident_inference_failed: "El motor no ha podido transcribir el audio.",
+      resident_lease_timeout: "Se agotó el tiempo de espera para reservar la GPU de transcripción.",
+      resident_lease_rejected: "Se rechazó la reserva de la GPU de transcripción.",
+      resident_lease_error: "No se pudo reservar la GPU de transcripción.",
+      resident_lease_not_granted: "No se concedió la reserva de la GPU de transcripción.",
+    },
     family: "Servicio común", cold: "Por cargar", loading: "Cargando", warming: "Calentando",
     busy: "En uso", disabled: "Desactivado", error: "Error del motor", closed: "Cerrado", stopping: "Cerrando",
     paused: "En pausa", releaseVoice: "Liberar VRAM de voz", resumeVoice: "Reanudar voz",
@@ -48,6 +64,22 @@ const copy = {
     try: "Try it", intro: "Process text or audio and inspect the dictation contract.",
     engineStatus: "Engine status", speech: "Transcription", voice: "Voice", contract: "Contract",
     refresh: "Refresh status", checking: "Checking…", ready: "Available", unavailable: "Unavailable",
+    degraded: "Reduced performance", no_hub: "No Hub connection", unknownEngineState: "Unknown status",
+    unknownEngineReason: "The engine did not report a reason.",
+    speechStatusError: "Could not check transcription status.",
+    voiceStatusError: "Could not check voice status.",
+    voiceSlow: "Synthesis is slower than real time.",
+    speechReasons: {
+      resident_timeout: "Transcription timed out.",
+      resident_queue_timeout: "Transcription timed out while waiting in the queue.",
+      resident_gpu_unavailable: "The speech recognition GPU is unavailable.",
+      resident_model_load_failed: "The transcription model could not load.",
+      resident_inference_failed: "The engine could not transcribe the audio.",
+      resident_lease_timeout: "The request to reserve the speech recognition GPU timed out.",
+      resident_lease_rejected: "The reservation for the speech recognition GPU was rejected.",
+      resident_lease_error: "The speech recognition GPU could not be reserved.",
+      resident_lease_not_granted: "The reservation for the speech recognition GPU was not granted.",
+    },
     family: "Shared service", cold: "Not yet loaded", loading: "Loading", warming: "Warming up",
     busy: "In use", disabled: "Disabled", error: "Engine error", closed: "Closed", stopping: "Closing",
     paused: "Paused", releaseVoice: "Release voice VRAM", resumeVoice: "Resume voice",
@@ -118,16 +150,52 @@ function renderMessage(id, message, error = false) {
   el(id).dataset.error = String(error);
 }
 
+const engineStates = new Set([
+  "checking", "family", "cold", "loading", "warming", "ready", "busy", "paused",
+  "closed", "stopping", "disabled", "no_hub", "degraded", "unavailable", "error", "voiceAbsent",
+]);
+const diagnosticStates = new Set(["degraded", "unavailable", "error"]);
+
+function localizedDiagnostic(detail) {
+  const message = locale === "es" ? detail?.message_es : detail?.message;
+  return typeof message === "string" ? message.trim() : "";
+}
+
+function renderEngine(id, stateKey, diagnostic = "") {
+  const key = engineStates.has(stateKey) ? stateKey : "unknownEngineState";
+  const warning = el(id + "-warning");
+  warning.textContent = diagnostic || (diagnosticStates.has(key) ? t().unknownEngineReason : "");
+  warning.hidden = !warning.textContent;
+  renderMessage(id + "-state", [key]);
+  el(id + "-state").dataset.tone = warning.hidden ? tone(key) : "problem";
+}
+
 function renderHealth() {
   const { health, voice } = state;
   const stt = health?.stt;
   const voiceKey = voice === undefined ? "checking" : voice?.missing ? "voiceAbsent" : voice?.state ?? "unavailable";
   const speechKey = health === undefined ? "checking"
     : health?.transcription === "family" ? "family" : stt?.state ?? "unavailable";
-  renderMessage("speech-state", [speechKey]);
-  renderMessage("voice-state", [voiceKey]);
-  el("speech-state").dataset.tone = tone(speechKey);
-  el("voice-state").dataset.tone = tone(voiceKey);
+  let speechDiagnostic = "";
+  if (health === null) {
+    speechDiagnostic = t().speechStatusError;
+  } else if (diagnosticStates.has(speechKey)) {
+    const reasons = t().speechReasons;
+    speechDiagnostic = localizedDiagnostic(stt) || (Object.hasOwn(reasons, stt?.reason) ? reasons[stt.reason] : "");
+  }
+
+  let voiceDiagnostic = "";
+  if (voice === null) {
+    voiceDiagnostic = t().voiceStatusError;
+  } else if (diagnosticStates.has(voiceKey)) {
+    voiceDiagnostic = localizedDiagnostic(voice?.error) || localizedDiagnostic(voice);
+  } else if (voice?.degraded && (voiceKey === "ready" || voiceKey === "busy")) {
+    const warning = voice.warnings?.find(detail => detail.code === "voice_slower_than_realtime");
+    voiceDiagnostic = localizedDiagnostic(warning) || t().voiceSlow;
+  }
+
+  renderEngine("speech", speechKey, speechDiagnostic);
+  renderEngine("voice", voiceKey, voiceDiagnostic);
   el("speech-engine").textContent = stt?.engine === "family" ? "" :
     [stt?.engine, stt?.model, stt?.gpu == null ? "" : `GPU ${stt.gpu}`].filter(Boolean).join(" · ");
   el("voice-engine").textContent = voice?.engine_id ?? "";
@@ -145,7 +213,7 @@ function renderHealth() {
 
 function tone(key) {
   if (["ready", "busy"].includes(key)) return "ready";
-  if (["error", "unavailable", "voiceAbsent", "disabled"].includes(key)) return "problem";
+  if (["no_hub", "voiceAbsent", "disabled"].includes(key)) return "problem";
   return "";
 }
 
