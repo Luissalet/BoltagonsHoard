@@ -24,6 +24,28 @@ Qwen3-TTS 0.6B conditions on a single joined reference and its transcript, made 
 
 The profile store is private, including references and cached WAVs. Generic file transcription and dictation refuse these paths with `profile_private_audio`. Retrieve generated audio from the voice job API with the grant. Profile synthesis uses the Qwen child process, which receives the reference WAV and transcript for inference.
 
+## Procedencia del audio generado / Generated audio provenance
+
+El audio sintetizado con un perfil lleva una marca en las muestras PCM y un comentario RIFF `LIST/INFO/ICMT` en el WAV. El trabajo y los eventos `start` y `end` del stream incluyen `provenance` con `version: "cyrano.voice-provenance/v1"`, `generated: true`, `source: "voice_profile"` y `watermark: "pcm-spectrum/v2"`. El WAV se entrega con `X-Voice-Generated: true` y `X-Voice-Watermark: pcm-spectrum/v2`. La marca y los metadatos carecen de datos de la persona, el perfil o el texto. La primera solicitud tras actualizar regenera las locuciones de una caché anterior.
+
+Hyde debe enviar `require_watermark: true` en `voice_speak` junto con su permiso de perfil y el identificador de conversación. Sin perfil, la solicitud devuelve `voice_profile_required`. Hyde debe comprobar `provenance` antes de reproducir el stream y exigir `detected: true` y `metadata.generated: true` al verificar un WAV recibido. Si falla la síntesis o la verificación, conserva la respuesta escrita y descarta el audio. La ruta de perfiles marca el audio aunque otra aplicación omita el indicador.
+
+Profile synthesis marks the PCM samples and adds a RIFF `LIST/INFO/ICMT` comment to the WAV. The job and the stream's `start` and `end` events include the versioned `provenance` object. Hyde must set `require_watermark: true` with its own profile grant and conversation ID. Check `provenance` before playing the stream. For WAV delivery, use the detector and require both `detected: true` and `metadata.generated: true`. If synthesis or verification fails, keep the text and discard the audio.
+
+Use `voice_detect_provenance` or `POST /api/voice/provenance/detect` with `{"version":"cyrano.voice-provenance/v1","data_base64":"…"}` for a mono PCM16 WAV of up to 12 MiB. `detected` reports the signal and `metadata` reports the recognised RIFF declaration separately. The public spectral mark repeats every 40 ms. Tests cover cropping, gain between 0.5× and 2× without clipping, and FLAC, MP3 and AAC round-trips to PCM16 at the original rate. The lossy tests use 96 kb/s. A negative result gives no assurance that an arbitrary recording is human.
+
+`detected` indica si la señal conserva la marca y `metadata` recoge la declaración RIFF reconocida. La marca espectral pública se repite cada 40 ms. Las pruebas cubren recortes, ganancias de 0,5× a 2× sin saturación y vueltas a PCM16 a la frecuencia original desde FLAC, MP3 y AAC. Las pruebas con pérdida usan 96 kb/s. Un negativo deja sin confirmar el origen de una grabación.
+
+La caché busca la marca en todo el WAV para conservar también las locuciones que empiezan con una pausa. / The cache searches the whole WAV for the mark, including utterances that start with a pause.
+
+The stream and the WAV carry the same marked PCM. The detector also checks shorter sections where a loud sound would otherwise hide the mark. Quality checks on the completed take determine whether it can go into the reusable cache.
+
+El flujo y el WAV contienen el mismo PCM marcado. El detector también examina tramos más cortos cuando un sonido fuerte puede ocultar la marca. Los controles de la toma completa determinan si se puede guardar en la caché reutilizable.
+
+When the duration guard ends a stream with `truncated: true` and `reason: duration_guard`, the emitted prefix carries the mark. With `wait: false`, the WAV contains that exact PCM. With `wait: true`, the service can finish a different, also marked WAV for the same job. Wait for the job to succeed before downloading it.
+
+Si el límite de duración cierra un flujo con `truncated: true` y `reason: duration_guard`, el fragmento emitido lleva la marca. Con `wait: false`, el WAV contiene ese mismo PCM. Con `wait: true`, el servicio puede completar un WAV distinto, también marcado, para la misma solicitud. Espera a que termine antes de descargarlo.
+
 ## HTTP y MCP / HTTP and MCP
 
 Every profile request and response uses `cyrano.voice-profile/v1`. The agent tools use the same request fields as the HTTP routes. The local voice service continues to use `cyrano.voice/v0` for synthesis jobs. Errors carry a stable `code`, an English `message` and `details.message_es`.
@@ -36,6 +58,7 @@ Every profile request and response uses `cyrano.voice-profile/v1`. The agent too
 | `voice_profile_delete` | `POST /api/voice/profiles/delete` | `profile_id` and the creation `undo_token` |
 | | `GET /api/voice/profiles/guide` | Versioned guide, with Spanish text and ES/EN labels |
 | `voice_profile_check_take` | `POST /api/voice/profiles/takes/check` | `clip` and optional `language` and `preview` |
+| `voice_detect_provenance` | `POST /api/voice/provenance/detect` | `data_base64`, optional `version` |
 
 Each `clip` is `{"audio":{"mime_type":"audio/wav","data_base64":"…"},"transcript":"…"}`. Use PCM16 at 16–48 kHz and at most 25 seconds per uploaded clip. The combined prepared reference is limited to 60 seconds. The reference `language` is `es-ES` or `en`. Enter `consent` as `{"confirmed":true,"source":"synthetic","who":"…","purpose":"…"}`. Check the language and clip text before submitting. Set `guided: true` to require local transcript validation at creation, as the Probar screen does. Acoustic checks always run.
 

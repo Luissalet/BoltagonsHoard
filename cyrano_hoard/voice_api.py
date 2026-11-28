@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from collections.abc import AsyncIterator
 from pathlib import Path as FilePath
 from typing import Annotated, Literal
@@ -25,6 +25,7 @@ from .voice_profiles import (
     GUIDED_SCRIPT_VERSION, PROFILE_PREFIX, PROFILE_VERSION, GuidedTake, ProfileAccess, ProfileCreate,
     ProfileDelete, ProfileGrant, ProfileList, ProfileRequest, VoiceProfiles, access_denied, validate_take,
 )
+from .voice_provenance import VERSION as PROVENANCE_VERSION, WATERMARK, detect_wav, provenance
 
 JobID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 ConversationId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,128}$")]
@@ -47,6 +48,7 @@ class VoiceArguments(WireModel):
     conversation_id: ConversationId | None = None
     person_id: PersonId | None = None
     profile: ProfileGrant | None = None
+    require_watermark: bool = Field(False, description="Require marked profile audio / Exigir audio de perfil marcado.")
 
     @model_validator(mode="after")
     def profile_selection(self):
@@ -97,6 +99,12 @@ class VoicePowerArguments(WireModel):
     paused: bool
 
 
+class VoiceDetectionArguments(WireModel):
+    version: Literal["cyrano.voice-provenance/v1"] = PROVENANCE_VERSION
+    data_base64: str = Field(min_length=4, max_length=16_777_216,
+                             description="Mono PCM16 WAV in base64 / WAV PCM16 mono en base64.")
+
+
 def as_app_error(error: VoiceError) -> AppError:
     wire = error.wire()
     details = {"version": VERSION, "message_es": wire["message_es"]}
@@ -132,6 +140,7 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
             assert isinstance(value, float) and job.buffer_target_s is not None
             yield line({
                 "type": "start", "version": VERSION, "job_id": job.id, "encoding": "pcm_s16le",
+                **({"provenance": provenance()} if job.profile_app is not None else {}),
                 "sample_rate": voice.sample_rate, "channels": 1, "buffer_ms": value * 1000,
                 "buffer_frames": round(value * voice.sample_rate),
                 "buffer_target_ms": job.buffer_target_s * 1000, "buffer_rtf": job.buffer_rtf,
@@ -163,6 +172,8 @@ def voice_entry_points(
         dictionary = dictionaries.words(args.person_id)
         try:
             if args.profile is None:
+                if args.require_watermark:
+                    raise VoiceError("voice_profile_required", 422)
                 if args.voice.startswith(PROFILE_PREFIX):
                     raise access_denied()
                 job = voice.submit(args.text, VoiceSettings(args.voice, args.lang, args.speed), args.engine,
@@ -220,6 +231,15 @@ def voice_entry_points(
         except VoiceError as exc:
             raise as_app_error(exc) from exc
 
+    @router.post("/provenance/detect")
+    def detect(args: VoiceDetectionArguments) -> dict:
+        try:
+            return detect_wav(b64decode(args.data_base64, validate=True))
+        except ValueError as exc:
+            raise AppError("invalid_audio", "Provide a valid mono PCM16 WAV in base64.", status=422,
+                           details={"details": {"version": PROVENANCE_VERSION,
+                                                "message_es": "Envía un WAV PCM16 mono válido en base64."}}) from exc
+
     def cancel(job_id: str, access: ProfileAccess | None) -> dict:
         get(job_id, access)
         try:
@@ -234,6 +254,11 @@ def voice_entry_points(
     @router.get("/jobs/{job_id}/stream")
     async def stream(request: Request, job_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]) -> StreamingResponse:
         job = await run_in_threadpool(get, job_id, header_access(request))
+        if job.profile_app is not None and job.state == "succeeded":
+            try:
+                await run_in_threadpool(voice.read_profile_wav, job)
+            except VoiceError as exc:
+                raise as_app_error(exc) from exc
         return StreamingResponse(
             voice_events(voice, job), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"},
         )
@@ -243,7 +268,9 @@ def voice_entry_points(
         job = get(job_id, header_access(request))
         if job.profile_app is not None:
             try:
-                return Response(voice.read_profile_wav(job), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+                return Response(voice.read_profile_wav(job), media_type="audio/wav", headers={
+                    "Cache-Control": "no-store", "X-Voice-Generated": "true", "X-Voice-Watermark": WATERMARK,
+                })
             except VoiceError as exc:
                 raise as_app_error(exc) from exc
         view = voice.view(job)
@@ -298,6 +325,8 @@ def voice_entry_points(
 
     router.include_router(profile_router)
     return router, (
+        Tool("voice_detect_provenance", "Detect the mark in a WAV / Detectar la marca en un WAV.",
+             VoiceDetectionArguments, ann(read_only=True), lambda _, args: detect(args)),
         Tool("voice_profile_check_take", "Check and optionally preview a take / Comprobar y previsualizar una toma.",
              GuidedTake, ann(read_only=True), lambda _, args: check_take(args), timeout_s=65, capped=False),
         Tool("voice_profile_create", "Save synthetic clips and consent / Guardar muestras sintéticas y consentimiento.",

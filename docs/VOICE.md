@@ -119,6 +119,10 @@ With `wait: false`, the job's temporary WAV contains exactly the emitted prefix.
 
 Con `wait: false`, el WAV temporal del trabajo contiene exactamente el prefijo emitido. El estado final indica `retries: 0` y `wav_truncated: true`. El motor puede atender al siguiente trabajo en cuanto guarda ese prefijo. La toma recortada queda fuera de la comprobación y la reutilización en caché. Las solicitudes de WAV completo, entre ellas `wait: true`, reintentan una vez el fragmento acotado y continúan con los fragmentos y las pausas restantes. Mientras tanto, la URL de estado puede indicar que el trabajo sigue en curso. Si el reintento llega al límite, se recorta y el WAV final lleva la marca. Un fragmento reintentado y completo puede entrar en la caché reutilizable si ocupa como máximo el 80 % de su presupuesto nativo y supera los controles acústicos y de transcripción. Si el reintento carece de PCM16 utilizable, el WAV conserva el prefijo acotado y se indica `invalid_duration_retry`. El estado final incluye `duration_guard` con el número de reintentos, las marcas de recorte y la duración del WAV. El campo habitual `duration_s` mide el flujo.
 
+Voice profiles keep the detectable mark in the emitted PCM and generated-audio metadata in the WAV after a live cutoff or complete-WAV retry. The caller can require a granted profile and a detectable mark with `require_watermark: true`.
+
+Los perfiles de voz conservan la marca detectable en el PCM emitido y los metadatos de audio generado en el WAV tras un corte en directo o un reintento para completar el WAV. La aplicación puede exigir un perfil autorizado y una marca detectable con `require_watermark: true`.
+
 The stream emits one JSON object per line in this order.
 
 1. `start` identifies the job, declares signed little-endian mono PCM16 and provides `sample_rate`, `buffer_frames` and `buffer_ms` for the initial PCM. Optional `buffer_target_ms` and `buffer_rtf` are playback guidance. A zero target means no clause-based estimate.
