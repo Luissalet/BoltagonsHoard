@@ -100,7 +100,10 @@ def test_one_resident_model_drives_http_dictation_and_agent_audio(tmp_path, monk
     assert [args["vad_filter"] for _, args in decodes] == [True, True, False]
 
 
-def test_compatible_transcription_and_dictation_share_unprompted_resident_input(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("model", "expected_beam"), [("large-v3-turbo", 2), ("small", 5)])
+def test_compatible_transcription_and_dictation_share_unprompted_resident_input(
+    tmp_path, monkeypatch, model, expected_beam,
+):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setenv("CYRANO_STT_PREWARM", "0")
     with io.BytesIO() as buffer:
@@ -118,7 +121,7 @@ def test_compatible_transcription_and_dictation_share_unprompted_resident_input(
 
     lease = LeaseDouble()
     resident = resident_stt.ResidentSpeech(
-        "small", tmp_path, loader=lambda *_args: SimpleNamespace(transcribe=transcribe),
+        model, tmp_path, loader=lambda *_args: SimpleNamespace(transcribe=transcribe),
         hub_client=hub_double(lambda **_options: lease),
     )
     app = main.create_app(59452, data_dir=tmp_path, resident_stt=resident)
@@ -141,6 +144,9 @@ def test_compatible_transcription_and_dictation_share_unprompted_resident_input(
     assert audio == content
     assert options["language"] == "es"
     assert options["initial_prompt"] is options["hotwords"] is None
+    assert options["beam_size"] == expected_beam
+    assert options.get("repetition_penalty") == (1.043 if expected_beam == 2 else None)
+    assert "temperature" not in options
     assert options["no_repeat_ngram_size"] == 64
     assert options["vad_filter"] is True
     assert options["vad_parameters"] == {"min_silence_duration_ms": 500}
@@ -192,7 +198,8 @@ def test_distinct_prompt_and_hotwords_both_reach_the_decoder(tmp_path):
         captured.append(kwargs)
         return (), SimpleNamespace(language="es", duration=0.0)
 
-    worker = resident_stt.ResidentSpeech("small", tmp_path)
+    worker = resident_stt.ResidentSpeech("large-v3-turbo", tmp_path)
+    worker._active_name = "large-v3-turbo"
     worker._model = SimpleNamespace(transcribe=transcribe)
     try:
         worker._decode(b"", "es", "Contexto de la visita", "Álvaro, reunión", True, None)
@@ -201,6 +208,8 @@ def test_distinct_prompt_and_hotwords_both_reach_the_decoder(tmp_path):
 
     assert captured[0]["initial_prompt"] == "Contexto de la visita"
     assert captured[0]["hotwords"] == "Álvaro, reunión"
+    assert captured[0]["beam_size"] == 5
+    assert "repetition_penalty" not in captured[0]
 
 
 def test_real_decoder_keeps_one_spoken_year_with_duplicated_hints(tmp_path, monkeypatch):

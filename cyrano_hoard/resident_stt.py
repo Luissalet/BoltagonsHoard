@@ -229,6 +229,13 @@ class ResidentSpeech:
                         pcm = wav.readframes(wav.getnframes())
                     source = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
                     window = live_window(len(source), check=check, phases=live_phases)
+            elif (
+                self._active_name == "large-v3-turbo" and language == "es"
+                and beam_size == 5 and not (prompt or hotwords)
+            ):
+                # A smaller beam and mild repetition penalty improve long spoken digit runs.
+                beam_size = 2
+                options = {"repetition_penalty": 1.043}
             with window:
                 segments, info = self._model.transcribe(
                     source, language=None if language == "auto" else language, beam_size=beam_size,
