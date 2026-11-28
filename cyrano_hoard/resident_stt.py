@@ -232,6 +232,8 @@ class ResidentSpeech:
             with window:
                 segments, info = self._model.transcribe(
                     source, language=None if language == "auto" else language, beam_size=beam_size,
+                    # Interrupt long decoder loops while allowing short repeated sequences.
+                    no_repeat_ngram_size=64,
                     vad_filter=vad, vad_parameters={"min_silence_duration_ms": 500} if vad else None,
                     word_timestamps=False, condition_on_previous_text=False,
                     initial_prompt=initial_prompt, hotwords=hotwords or None, **options,
