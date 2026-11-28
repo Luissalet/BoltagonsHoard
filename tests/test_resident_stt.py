@@ -164,7 +164,7 @@ def test_compatible_transcription_uses_native_language_detection_before_decoding
     tmp_path, monkeypatch, fields, detected, confidence, expected_beam, detections,
 ):
     whisper = pytest.importorskip("faster_whisper.transcribe")
-    from cyrano_hoard.live_whisper import LiveWhisperModel
+    from boltagon_hoard.live_whisper import LiveWhisperModel
 
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setenv("CYRANO_STT_PREWARM", "0")
