@@ -705,13 +705,26 @@ def test_expired_partial_stops_consumption_after_first_native_segment(tmp_path, 
     assert continued == []
 
 
-def test_route_distinguishes_lease_timeout_from_failed_inference(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("queue_note", "health_reason"),
+    [("", "gpu_busy"), ("GPU memory could not be verified", "resident_lease_timeout"),
+     (None, "resident_lease_timeout")],
+)
+def test_route_distinguishes_lease_timeout_from_failed_inference(tmp_path, monkeypatch, queue_note, health_reason):
     from boltagon_hoard.hoard_link.lease import LeaseTimeout
 
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
 
+    class WaitingLease:
+        info = {"state": "queued", "lease": {"note": queue_note}}
+
+        def acquire(self):
+            raise LeaseTimeout("Synthetic queued lease", position=1)
+
     def reserve(**_options):
-        raise LeaseTimeout("Synthetic lease contention")
+        if queue_note is None:
+            raise TimeoutError("Synthetic transport timeout")
+        return WaitingLease()
 
     def load(*_args):
         pytest.fail("No model may load without a lease")
@@ -724,6 +737,60 @@ def test_route_distinguishes_lease_timeout_from_failed_inference(tmp_path, monke
             result = client.post("/api/speech/transcribe", json={"audio": AUDIO}).json()
             assert result["engine"] == "family"
             assert result["trace"]["fallback_reason"] == "resident_lease_timeout"
+        status = client.get("/api/health").json()["stt"]
+        assert status["state"] == "unavailable" and not status["warm"]
+        assert status["reason"] == health_reason
+        if health_reason == "gpu_busy":
+            assert "GPU" in status["message"] and "GPU" in status["message_es"]
+
+
+@pytest.mark.parametrize(
+    ("error", "state", "reason", "route_cause"),
+    [
+        (RuntimeError("CUDA failed with error out of memory"), "unavailable",
+         "gpu_memory_pressure", "resident_inference_failed"),
+        (resident_stt.ResidentUnavailable("resident_timeout"), "degraded", "resident_timeout", "resident_timeout"),
+    ],
+)
+def test_health_recovers_after_resident_failure(tmp_path, monkeypatch, error, state, reason, route_cause):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("BOLTAGON_TTS_ENGINE", "off")
+    now = 10.0
+    monkeypatch.setattr(resident_stt, "monotonic", lambda: now)
+    failure = None
+
+    def transcribe(*_args, **_options):
+        if failure is not None:
+            raise failure
+        return [SimpleNamespace(text="fixture")], SimpleNamespace(language="es", duration=1.0)
+
+    resident = resident_stt.ResidentSpeech(
+        "small", tmp_path, loader=lambda *_: SimpleNamespace(transcribe=transcribe),
+        hub_client=hub_double(lambda **_: LeaseDouble()),
+    )
+    app = main.create_app(59452, data_dir=tmp_path, resident_stt=resident)
+    request = {"audio": AUDIO, "fallback": False}
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.post("/api/speech/transcribe", json=request).status_code == 200
+        ready = client.get("/api/health").json()
+        assert ready["stt"]["state"] == "ready" and ready["stt"]["warm"]
+
+        now += 1
+        failure = error
+        unavailable = client.post("/api/speech/transcribe", json=request)
+        assert unavailable.status_code == 503
+        assert unavailable.json()["detail"]["cause"] == route_cause
+        response = client.get("/api/health")
+        assert response.status_code == 200
+        status = response.json()
+        assert status["stt"]["state"] == state and not status["stt"]["warm"]
+        assert status["stt"]["reason"] == reason
+        assert status["tts"] == ready["tts"]
+
+        failure = None
+        now += 31  # Give the resident retry window time to elapse.
+        assert client.post("/api/speech/transcribe", json=request).status_code == 200
+        assert client.get("/api/health").json()["stt"] == ready["stt"]
 
 
 def test_elapsed_trace_separates_input_queue_decode_and_outer_delay(tmp_path, monkeypatch):

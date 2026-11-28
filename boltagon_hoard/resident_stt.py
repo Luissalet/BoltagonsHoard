@@ -28,10 +28,23 @@ SPANISH_DIGIT_REPETITION_PENALTY = 1.043
 SPANISH_DIGIT_LANGUAGE_CONFIDENCE = 0.9
 _DLL_HANDLES = {}
 _DLL_LOCK = Lock()
+_REQUEST_TIMEOUTS = {"resident_timeout", "resident_queue_timeout"}
+_GPU_HEALTH_MESSAGES = {
+    "gpu_busy": (
+        "The speech recognition GPU is busy or reserved.",
+        "La GPU de transcripción está ocupada o reservada.",
+    ),
+    "gpu_memory_pressure": (
+        "The speech recognition GPU has insufficient available memory.",
+        "La GPU de transcripción no tiene suficiente memoria disponible.",
+    ),
+}
 
 
 class ResidentUnavailable(Exception):
-    pass
+    def __init__(self, code: str, *, health_reason: str | None = None):
+        super().__init__(code)
+        self.health_reason = health_reason or code
 
 
 @dataclass
@@ -84,6 +97,16 @@ def _check_deadline(deadline: float | None) -> None:
         raise ResidentUnavailable("resident_timeout")
 
 
+def _gpu_memory_error(exc: Exception) -> bool:
+    if not isinstance(exc, RuntimeError):
+        return False
+    detail = str(exc).casefold()
+    return (
+        "cublas_status_alloc_failed" in detail or "cudaerrormemoryallocation" in detail
+        or ("cuda" in detail and "out of memory" in detail)
+    )
+
+
 class ResidentSpeech:
     def __init__(
         self, model, models_dir, gpu=GPU_INDEX, *, fallback_model=None, enabled=True,
@@ -103,6 +126,9 @@ class ResidentSpeech:
         self._retry_at = 0.0
         self._candidate_index = 0
         self._candidate_failure = None
+        self._failure_reason: str | None = None
+        self._health_lock = Lock()
+        self._last_request: tuple[float, str | None] = (float("-inf"), None)
         self._state = "cold" if self.enabled else "disabled"
         if self.enabled and not self.hub_client.available:
             self._state = "no_hub"
@@ -120,8 +146,25 @@ class ResidentSpeech:
         )
 
     def health(self):
-        return {"engine": "faster-whisper", "model": self._active_name or self.models[0], "gpu": self.gpu,
-                "warm": self._state == "ready", "state": self._state}
+        state = self._state
+        reason = self._failure_reason if state == "unavailable" else None
+        _, request_reason = self._last_request
+        if state == "ready" and request_reason is not None:
+            state = "degraded"
+            reason = request_reason
+        status = {"engine": "faster-whisper", "model": self._active_name or self.models[0], "gpu": self.gpu,
+                  "warm": state == "ready", "state": state}
+        if reason is not None:
+            status["reason"] = reason
+            if messages := _GPU_HEALTH_MESSAGES.get(reason):
+                status["message"], status["message_es"] = messages
+        return status
+
+    def _record_request(self, queued_at: float, reason: str | None) -> None:
+        # An older caller can return after a newer one has already reported its outcome.
+        with self._health_lock:
+            if queued_at >= self._last_request[0]:
+                self._last_request = queued_at, reason
 
     def warm(self) -> Future | None:
         if self._warmup_future is None and self._state not in ("disabled", "no_hub"):
@@ -145,8 +188,8 @@ class ResidentSpeech:
         if self._warmup_future is not None and not self._warmup_future.done():
             raise ResidentUnavailable("resident_prewarming")
         attempt = attempt if attempt is not None else ResidentAttempt()
-        attempt.queued_at = monotonic()
-        deadline = attempt.queued_at + timeout
+        queued_at = attempt.queued_at = monotonic()
+        deadline = queued_at + timeout
 
         def run():
             attempt.started_at = monotonic()
@@ -159,10 +202,17 @@ class ResidentSpeech:
 
         future = self.executor.submit(run)
         try:
-            return future.result(timeout=max(0.0, deadline - monotonic()))
+            result = future.result(timeout=max(0.0, deadline - monotonic()))
         except TimeoutError as exc:
             code = "resident_queue_timeout" if future.cancel() else "resident_timeout"
+            self._record_request(queued_at, code)
             raise ResidentUnavailable(code) from exc
+        except ResidentUnavailable as exc:
+            if str(exc) in _REQUEST_TIMEOUTS:
+                self._record_request(queued_at, str(exc))
+            raise
+        self._record_request(queued_at, None)
+        return result
 
     def close(self):
         self.executor.shutdown(wait=True, cancel_futures=True)
@@ -186,12 +236,20 @@ class ResidentSpeech:
 
     def _load(self, name):
         self._state = "loading"
+        reservation = None
         try:
-            self._lease = self.hub_client.reserve(
+            reservation = self.hub_client.reserve(
                 vram_mb=whisper_vram_mb(name), owner=APP_ID, purpose="resident speech recognition",
                 gpu=GPU_INDEX, autostart=False, timeout_s=2,
-            ).acquire()
-        except (LeaseTimeout, TimeoutError) as exc:
+            )
+            self._lease = reservation.acquire()
+        except LeaseTimeout as exc:
+            reply = getattr(reservation, "info", {})
+            detail = reply.get("lease")
+            # The Hub adds a note when its GPU inventory cannot be verified.
+            busy = reply.get("state") == "queued" and isinstance(detail, dict) and detail.get("note") == ""
+            raise ResidentUnavailable("resident_lease_timeout", health_reason="gpu_busy" if busy else None) from exc
+        except TimeoutError as exc:
             raise ResidentUnavailable("resident_lease_timeout") from exc
         except LeaseError as exc:
             raise ResidentUnavailable("resident_lease_rejected") from exc
@@ -293,6 +351,7 @@ class ResidentSpeech:
         visible = os.getenv("CUDA_VISIBLE_DEVICES")
         if not self.enabled or (visible is not None and visible.split(",")[:2] != ["0", "1"]):
             self._release()
+            self._failure_reason = "resident_gpu_unavailable"
             self._state = "unavailable"
             raise ResidentUnavailable("resident_gpu_unavailable")
         failure = None
@@ -316,10 +375,13 @@ class ResidentSpeech:
                     raise
                 failure = exc
                 self._candidate_failure = str(exc)
+                self._failure_reason = exc.health_reason
             except Exception as exc:
                 failure = exc
                 self._candidate_failure = "resident_inference_failed" if self._model is not None else "resident_model_load_failed"
+                self._failure_reason = "gpu_memory_pressure" if _gpu_memory_error(exc) else self._candidate_failure
             else:
+                self._failure_reason = None
                 self._state = "ready"
                 if attempt is not None:
                     attempt.model = name
