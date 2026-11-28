@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "id": "boltagon",
+  "id": "cyrano",
   "name": "Boltagon's Hoard",
   "purpose": "Local voice input with natural dictation and structured extraction.",
   "capabilities": [
@@ -12,6 +12,7 @@
   ],
   "x-family": {
     "copilot": true,
+    "canonical_id": "boltagon",
     "stream_routes": [
       {"route": "voice/speak", "method": "POST", "path": "/api/voice/speak", "body": "json"},
       {"route": "voice/jobs/{job_id}/stream", "method": "GET", "path": "/api/voice/jobs/{job_id}/stream", "response": "ndjson", "cancel": "voice/jobs/{job_id}/cancel"},
@@ -20,6 +21,7 @@
     ]
   },
   "placeholders": [
+    "CYRANO_DIR",
     "BOLTAGON_DIR",
     "APP_URL",
     "TOKEN_FILE",
@@ -27,8 +29,8 @@
   ],
   "defaults": {
     "APP_URL": "http://127.0.0.1:5253",
-    "TOKEN_FILE": "{BOLTAGON_DIR}/data/mcp-token",
-    "PYTHON": "{BOLTAGON_DIR}/.venv/Scripts/python.exe"
+    "TOKEN_FILE": "{CYRANO_DIR}/data/mcp-token",
+    "PYTHON": "{CYRANO_DIR}/.venv/Scripts/python.exe"
   },
   "app": {
     "url_default": "http://127.0.0.1:5253",
@@ -52,7 +54,7 @@
         "boltagon_hoard",
         "--no-browser"
       ],
-      "cwd": "{BOLTAGON_DIR}",
+      "cwd": "{CYRANO_DIR}",
       "env": {
         "PORT_STRICT": "1",
         "BOLTAGON_PORT": "5253"
@@ -67,7 +69,7 @@
     "transport": "stdio",
     "command": "{PYTHON}",
     "args": [
-      "{BOLTAGON_DIR}/mcp_server.py"
+      "{CYRANO_DIR}/mcp_server.py"
     ],
     "env": {
       "BOLTAGON_URL": "{APP_URL}"
