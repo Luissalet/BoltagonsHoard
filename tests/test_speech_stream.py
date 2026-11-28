@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from cyrano_hoard import speech_stream
 from cyrano_hoard.main import create_app
 from cyrano_hoard.resident_stt import LiveSpeechPhases, ResidentUnavailable
 from cyrano_hoard.speech_stream import VERSION
@@ -117,6 +118,52 @@ def test_final_recognizes_audio_added_after_partial(service):
         assert ws.receive_json()["text"] == "text 19200"
         assert ws.receive_json()["text"] == "text 19200"
     assert len(service.resident.calls) == 2
+
+
+def test_slow_partial_leaves_room_for_the_final(service, monkeypatch):
+    from threading import Event
+
+    clock = 0.0
+    recognize = service.resident.recognize
+    second_snapshot = Event()
+
+    def slow_first(audio, **options):
+        nonlocal clock
+        if not service.resident.calls:
+            clock += 0.8
+        return recognize(audio, **options)
+
+    partial_checks = []
+    due = speech_stream.SpeechConnection._partial_due
+
+    def capture_due(connection, size, previous_size, previous_time):
+        decision = due(connection, size, previous_size, previous_time)
+        partial_checks.append((size, previous_size, decision))
+        if size == len(PCM) * 2:
+            second_snapshot.set()
+        return decision
+
+    monkeypatch.setattr(speech_stream, "monotonic", lambda: clock)
+    monkeypatch.setattr(speech_stream.SpeechConnection, "_partial_due", capture_due)
+    monkeypatch.setattr(service.resident, "recognize", slow_first)
+    with service.client.websocket_connect(URL) as ws:
+        start(ws)
+        ws.send_bytes(PCM)
+        assert ws.receive_json()["type"] == "partial"
+        ws.send_bytes(PCM)
+        assert second_snapshot.wait(3)
+        ws.send_json({"type": "end_utterance"})
+        final = ws.receive_json()
+        assert (final["type"], final["text"]) == ("final", "text 32000")
+        assert not final["stream_timing"]["reused_partial"]
+        assert service.resident.calls[-1].get("stop") is None
+        assert (len(PCM) * 2, len(PCM), False) in partial_checks
+
+        ws.send_bytes(PCM)
+        assert ws.receive_json()["type"] == "partial"
+        ws.send_json({"type": "end_input"})
+        assert ws.receive_json()["type"] == "final"
+        assert ws.receive_json()["scope"] == "session"
 
 
 def test_only_final_can_use_family_fallback(service):

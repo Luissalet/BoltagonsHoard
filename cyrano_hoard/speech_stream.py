@@ -156,6 +156,7 @@ class SpeechConnection:
         self.boundary: Boundary | None = None
         self.boundary_at: float | None = None
         self.partial_drain_ms: float | None = None
+        self.partial_interval = PARTIAL_SECONDS
         self.ended = False
         self.changed = asyncio.Event()
         self.texts: list[str] = []
@@ -209,8 +210,8 @@ class SpeechConnection:
 
     def _partial_due(self, size: int, previous_size: int, previous_time: float) -> bool:
         if self.options.encoding == "pcm_s16le":
-            return size - previous_size >= PCM_BYTES_PER_SECOND * PARTIAL_SECONDS
-        return size > previous_size and monotonic() - previous_time >= PARTIAL_SECONDS
+            return size - previous_size >= PCM_BYTES_PER_SECOND * self.partial_interval
+        return size > previous_size and monotonic() - previous_time >= self.partial_interval
 
     async def _write(self) -> None:
         attempted_size = 0
@@ -268,6 +269,10 @@ class SpeechConnection:
                         self.decoder.partial = None
                         if stop.is_set() and self.boundary_at is not None:
                             self.partial_drain_ms = (monotonic() - self.boundary_at) * 1000
+                        elif not stop.is_set():
+                            # Leave time for finals when speculative native work starts to run behind.
+                            elapsed = monotonic() - timing.dispatched_at
+                            self.partial_interval = max(PARTIAL_SECONDS, 2 * elapsed)
             recognized_size, result, result_timing = len(snapshot), decoded, timing
             if self.boundary is not None and recognized_size == len(self.audio):
                 await self._finish(result, result_timing)
@@ -299,6 +304,7 @@ class SpeechConnection:
         self.audio.clear()
         self.boundary = None
         self.boundary_at = self.partial_drain_ms = None
+        self.partial_interval = PARTIAL_SECONDS
         self.decoder.finals.discard(self)
         self.utterance += 1
         self.ended = closing
