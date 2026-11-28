@@ -29,6 +29,7 @@ class VoiceSettings:
     lang: str
     speed: float
     reference: VoiceReference | None = None
+    seed: int | None = None
 
 
 class VoiceStopped(Exception):
@@ -41,6 +42,10 @@ class VoiceHubUnavailable(RuntimeError):
 
 class VoiceLeaseUnavailable(RuntimeError):
     """A transient GPU admission failure. The next voice job can retry."""
+
+
+class VoiceInvalidAudio(ValueError):
+    """An inference produced samples outside the audio contract."""
 
 
 class VoiceWorkerUnavailable(RuntimeError):
@@ -96,6 +101,8 @@ def pcm16le(samples) -> bytes:
     import numpy as np
 
     wave = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if not np.isfinite(wave).all():
+        raise VoiceInvalidAudio("nonfinite_audio")
     return np.clip(np.rint(wave * 32768.0), -32768, 32767).astype("<i2").tobytes()
 
 

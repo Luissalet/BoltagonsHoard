@@ -60,7 +60,11 @@ def test_worker_cuts_sustained_artifacts_before_hard_cap(tail, observed_windows)
 def test_worker_leaves_non_sustained_ending_unchanged(tail):
     early_pattern = windows(LOOP * 8)
     pcm = early_pattern + windows([1500] * 4) + tail
-    engine = SimpleNamespace(sample_rate=RATE, pcm_chunks=lambda *_: as_fragments(pcm))
+    def native(_text, _stop, *, seed):
+        assert seed == SETTINGS.seed
+        return as_fragments(pcm)
+
+    engine = SimpleNamespace(sample_rate=RATE, pcm_chunks=native)
     output = list(synthesis_blocks(
         engine, "voxcpm2", {"text": TEXT, "engine_stream": False}, SETTINGS, Event(),
     ))
