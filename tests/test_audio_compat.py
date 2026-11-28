@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import audio_compat, display_name
-from cyrano_hoard.main import create_app
-from cyrano_hoard.voice import ResidentVoice
-from cyrano_hoard.voice_engine import ToneVoiceEngine
+from boltagon_hoard import audio_compat, display_name
+from boltagon_hoard.main import create_app
+from boltagon_hoard.voice import ResidentVoice
+from boltagon_hoard.voice_engine import ToneVoiceEngine
 
 PORT = 59441
 ORIGIN = f"http://127.0.0.1:{PORT}"

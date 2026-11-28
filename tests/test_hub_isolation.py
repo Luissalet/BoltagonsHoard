@@ -4,7 +4,7 @@ from contextlib import ExitStack
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import hub_client, main
+from boltagon_hoard import hub_client, main
 
 AUDIO = {"mime_type": "audio/wav", "data_base64": base64.b64encode(b"synthetic").decode()}
 
@@ -57,7 +57,7 @@ def test_fallback_submission_status_and_cancel_keep_app_credentials(tmp_path, mo
 
         second = open_app("b", 59483, second_hub)
         if offline_third:
-            monkeypatch.setenv("CYRANO_STT_ENABLED", "1")
+            monkeypatch.setenv("BOLTAGON_STT_ENABLED", "1")
             offline = open_app("offline", 59484, hub_client.NO_HUB)
             before = list(calls)
             rejected = transcribe(offline)

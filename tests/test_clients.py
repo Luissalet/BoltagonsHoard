@@ -3,8 +3,29 @@ import json
 import httpx
 import pytest
 
-from cyrano_hoard import VERSION
-from cyrano_hoard.client import DictationClient, DictationError
+from boltagon_hoard import VERSION
+from boltagon_hoard.client import DictationClient, DictationError
+
+
+@pytest.mark.parametrize("app_id", [None, "boltagon", "cyrano", "other"])
+def test_health_accepts_the_transition_alias(app_id, caplog):
+    health = {"service": "cyrano-hoard", "dictation_version": VERSION}
+    if app_id is not None:
+        health["id"] = app_id
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=health))
+    with DictationClient(transport=transport) as client:
+        if app_id == "other":
+            with pytest.raises(DictationError, match="does not support dictation"):
+                client.health()
+        else:
+            assert client.health() == health
+    assert ("still identifies as cyrano" in caplog.text) == (app_id in (None, "cyrano"))
+
+
+def test_previous_python_client_import_uses_the_same_class():
+    from cyrano_hoard.client import DictationClient as LegacyClient
+
+    assert LegacyClient is DictationClient
 
 
 def test_python_client_encodes_audio_and_translates_errors():

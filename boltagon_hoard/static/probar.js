@@ -1,6 +1,6 @@
 import { mountPronunciations } from "./pronunciations.js";
 import { mountVoiceProfiles } from "./voice-profiles.js";
-import { DictationClient } from "/cyrano-client.js";
+import { DictationClient } from "/boltagon-client.js";
 
 const copy = {
   es: {

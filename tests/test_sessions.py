@@ -1,8 +1,8 @@
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import VERSION, main
-from cyrano_hoard.contract import RulesResult
-from cyrano_hoard.sessions import SessionStore
+from boltagon_hoard import VERSION, main
+from boltagon_hoard.contract import RulesResult
+from boltagon_hoard.sessions import SessionStore
 
 
 def test_incremental_fields_revisions_manual_override_and_undo(client, monkeypatch):

@@ -6,7 +6,7 @@ from array import array
 
 import pytest
 
-from cyrano_hoard.voice_samples import InvalidSelection, fade_intervals, reduce_background, select_samples
+from boltagon_hoard.voice_samples import InvalidSelection, fade_intervals, reduce_background, select_samples
 
 
 def rms(values):

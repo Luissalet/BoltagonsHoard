@@ -16,15 +16,15 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import voice as voice_service, voice_process
-from cyrano_hoard.contract import VERSION as DICTATION_VERSION
-from cyrano_hoard.main import create_app
-from cyrano_hoard.hoard_link.proc import pid_alive
-from cyrano_hoard.voice import ResidentVoice
-from cyrano_hoard.voice_api import job_links
-from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceSettings
-from cyrano_hoard.voice_process import ProcessVoiceEngine
-from cyrano_hoard.voice_quality import LiveLeveler
+from boltagon_hoard import voice as voice_service, voice_process
+from boltagon_hoard.contract import VERSION as DICTATION_VERSION
+from boltagon_hoard.main import create_app
+from boltagon_hoard.hoard_link.proc import pid_alive
+from boltagon_hoard.voice import ResidentVoice
+from boltagon_hoard.voice_api import job_links
+from boltagon_hoard.voice_engine import VoiceDurationExceeded, VoiceSettings
+from boltagon_hoard.voice_process import ProcessVoiceEngine
+from boltagon_hoard.voice_quality import LiveLeveler
 
 ORIGIN = "http://127.0.0.1:64891"
 ES = VoiceSettings("default", "es-ES", 1.0)
@@ -37,7 +37,7 @@ import sys
 import time
 from pathlib import Path
 sys.path.insert(0, REPO_ROOT)
-from cyrano_hoard.voice_job_object import join_voice_job
+from boltagon_hoard.voice_job_object import join_voice_job
 join_voice_job(sys.argv[1], int(sys.argv[2]))
 if os.getenv("CYRANO_FIXTURE_START_FAIL"):
     sys.exit(9)
@@ -74,8 +74,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, REPO_ROOT)
-from cyrano_hoard import voice_worker
-from cyrano_hoard.voice_engine import VoiceStopped
+from boltagon_hoard import voice_worker
+from boltagon_hoard.voice_engine import VoiceStopped
 
 
 class Engine:
@@ -179,7 +179,7 @@ if os.environ.get("CYRANO_TEST_VOICE_DOUBLE") == "1":
     ))
     sys.modules["faster_qwen3_tts"] = SimpleNamespace(FasterQwen3TTS=runtime)
 
-from cyrano_hoard import voice_worker
+from boltagon_hoard import voice_worker
 
 original_memory = voice_worker.resident_memory
 
@@ -299,7 +299,7 @@ def voice_factory(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mask", ["2", "GPU-00112233-4455-6677-8899-aabbccddeeff"])
 def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_factory, tmp_path, monkeypatch, mask):
-    from cyrano_hoard import qwen_voice
+    from boltagon_hoard import qwen_voice
     from test_voice_profiles import LINE, clip, create, delete, headers_for
 
     model = tmp_path / "model"
@@ -315,22 +315,22 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
     script.write_text(f"REPO_ROOT = {str(repo)!r}\n" + ISOLATION_WORKER, encoding="utf-8")
     for name, value in {
         "CYRANO_TEST_VOICE_DOUBLE": "1", "CYRANO_TEST_VOICE_MODULES": str(report),
-        "CYRANO_TTS_ENGINE": "qwen3-tts", "CYRANO_TTS_PREWARM": "0", "CYRANO_TTS_PRELOAD": "0",
-        "CYRANO_TTS_PYTHON": sys.executable, "CYRANO_TTS_QWEN_MODEL_DIR": str(model),
-        "CYRANO_TTS_QWEN_REFERENCE_WAV": str(wav), "CYRANO_TTS_QWEN_REFERENCE_TEXT": "Fixture.",
-        "CYRANO_TTS_QWEN_GPU": "2", "CYRANO_TTS_QWEN_VRAM_MB": "1", "CYRANO_STT_ENABLED": "0",
+        "BOLTAGON_TTS_ENGINE": "qwen3-tts", "BOLTAGON_TTS_PREWARM": "0", "BOLTAGON_TTS_PRELOAD": "0",
+        "BOLTAGON_TTS_PYTHON": sys.executable, "BOLTAGON_TTS_QWEN_MODEL_DIR": str(model),
+        "BOLTAGON_TTS_QWEN_REFERENCE_WAV": str(wav), "BOLTAGON_TTS_QWEN_REFERENCE_TEXT": "Fixture.",
+        "BOLTAGON_TTS_QWEN_GPU": "2", "BOLTAGON_TTS_QWEN_VRAM_MB": "1", "BOLTAGON_STT_ENABLED": "0",
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
-    monkeypatch.delenv("CYRANO_TTS_CUDA_DEVICE_UUID", raising=False)
+    monkeypatch.delenv("BOLTAGON_TTS_CUDA_DEVICE_UUID", raising=False)
     lease_gpu = 2
     if mask.startswith("GPU-"):
-        monkeypatch.setenv("CYRANO_TTS_EXPECTED_GPU_UUID", mask[4:])
+        monkeypatch.setenv("BOLTAGON_TTS_EXPECTED_GPU_UUID", mask[4:])
         lease_gpu = 0
         monkeypatch.setattr(qwen_voice, "run_hidden",
                             lambda *args, **kwargs: SimpleNamespace(stdout=f"{lease_gpu}, {mask}\n", stderr=""))
     else:
-        monkeypatch.delenv("CYRANO_TTS_EXPECTED_GPU_UUID", raising=False)
+        monkeypatch.delenv("BOLTAGON_TTS_EXPECTED_GPU_UUID", raising=False)
 
     class ReportingChild(ProcessVoiceEngine):
         def __init__(self, *args, **kwargs):
@@ -591,7 +591,7 @@ def test_duration_guard_ends_stream_before_retry_and_keeps_full_wav(
 
 @pytest.mark.parametrize("wait", [False, True])
 def test_profile_marks_early_cut_and_complete_wav(voice_factory, tmp_path, monkeypatch, wait):
-    from cyrano_hoard.voice_provenance import detect_pcm, detect_wav, provenance
+    from boltagon_hoard.voice_provenance import detect_pcm, detect_wav, provenance
     from test_voice_profiles import create, headers_for
 
     resident = voice_factory.build(engine_id="qwen3-tts", timeout=10, check_takes=True,
@@ -747,7 +747,7 @@ def test_live_cut_keeps_the_prefix_and_next_job_does_not_wait_for_retry(
 
 def test_buffered_vox_decode_honours_limit_before_producing_pcm():
     from threading import Event
-    from cyrano_hoard.voice_worker import synthesis_blocks
+    from boltagon_hoard.voice_worker import synthesis_blocks
 
     closed = []
 
@@ -905,7 +905,7 @@ def test_worker_helper_launch_flags_keep_windows_hooks_hidden(monkeypatch):
     import _winapi
     import subprocess
 
-    from cyrano_hoard.voice_worker import hide_windows_helpers
+    from boltagon_hoard.voice_worker import hide_windows_helpers
 
     calls = []
     monkeypatch.setattr(_winapi, "CreateProcess", lambda *args: calls.append(args))

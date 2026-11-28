@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from cyrano_hoard import VERSION as DICTATION_VERSION
-from cyrano_hoard.rules.identifiers import date_value, iban_candidate, starts_iban, valid_iban
-from cyrano_hoard.rules.quantities import cents_value, number_value
-from cyrano_hoard.rules.speech import VERSION, normalize_for_speech, prepare_for_synthesis
+from boltagon_hoard import VERSION as DICTATION_VERSION
+from boltagon_hoard.rules.identifiers import date_value, iban_candidate, starts_iban, valid_iban
+from boltagon_hoard.rules.quantities import cents_value, number_value
+from boltagon_hoard.rules.speech import VERSION, normalize_for_speech, prepare_for_synthesis
 
 _CASES = json.loads(Path(__file__).with_name("speech_normalization_cases.json").read_text(encoding="utf-8"))
 

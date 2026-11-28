@@ -194,15 +194,15 @@ def main() -> int:
         sys.path.insert(0, str(args.target.resolve()))
     corpus = runpy.run_path(str(Path(__file__).with_name("phrases.py")))
     from fastapi.testclient import TestClient
-    import cyrano_hoard
-    from cyrano_hoard.main import create_app
+    import boltagon_hoard
+    from boltagon_hoard.main import create_app
 
-    with tempfile.TemporaryDirectory(prefix="cyrano-phrases-") as directory:
+    with tempfile.TemporaryDirectory(prefix="boltagon-phrases-") as directory:
         os.environ.update({
-            "CYRANO_DATA_DIR": directory, "HOARD_EVENTS": "0", "HOARD_SKILLS": "0",
+            "BOLTAGON_DATA_DIR": directory, "HOARD_EVENTS": "0", "HOARD_SKILLS": "0",
             "HOARD_HUB_URL": "http://127.0.0.1:1",
         })
-        port = getattr(cyrano_hoard, "DEFAULT_PORT", 5253)
+        port = getattr(boltagon_hoard, "DEFAULT_PORT", 5253)
         with TestClient(create_app(), base_url=f"http://127.0.0.1:{port}") as client:
             def post(request):
                 response = client.post("/api/dictation/understand", json=request)

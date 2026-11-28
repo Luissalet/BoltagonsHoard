@@ -1,11 +1,13 @@
 import json
+import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from jsonschema import Draft202012Validator
 
-from cyrano_hoard import VERSION
-from cyrano_hoard import main
+from boltagon_hoard import VERSION
+from boltagon_hoard import main
 
 SCHEMAS = Path(__file__).resolve().parents[1] / "docs"
 
@@ -21,7 +23,10 @@ def test_health_and_text_contract(client):
         "version": VERSION, "text": "Hola",
         "schema": {"type": "object", "properties": {"concept": {"type": "string"}}, "required": ["concept"]},
     }
-    assert client.get("/api/health").json()["service"] == "cyrano-hoard"
+    health = client.get("/api/health").json()
+    assert health["id"] == "boltagon"
+    assert health["service"] == "cyrano-hoard"
+    assert health["name"] == "Boltagon's Hoard"
     response = client.post("/api/dictation/understand", json=request)
     assert response.status_code == 200
     result = response.json()
@@ -33,6 +38,61 @@ def test_health_and_text_contract(client):
     assert result["timings_ms"]["rewrite"] == 0
     assert result["transcription_trace"] is None
     assert response.headers["Server-Timing"].startswith("boltagon;dur=")
+
+
+def test_legacy_browser_module_serves_canonical_module(client, caplog):
+    canonical = client.get("/boltagon-client.js")
+    legacy = client.get("/cyrano-client.js")
+    assert canonical.status_code == legacy.status_code == 200
+    assert legacy.content == canonical.content
+    assert legacy.headers["content-type"].startswith("text/javascript")
+    assert "/cyrano-client.js is deprecated" in caplog.text
+
+
+def test_legacy_environment_keys_yield_to_canonical_settings(tmp_path, monkeypatch, caplog):
+    legacy, canonical = tmp_path / "legacy", tmp_path / "canonical"
+    monkeypatch.delenv("BOLTAGON_DATA_DIR", raising=False)
+    monkeypatch.setenv("CYRANO_DATA_DIR", str(legacy))
+    main.create_app()
+    assert (legacy / "mcp-token").is_file()
+    assert "CYRANO_DATA_DIR is deprecated" in caplog.text
+    monkeypatch.setenv("BOLTAGON_DATA_DIR", str(canonical))
+    caplog.clear()
+    main.create_app()
+    assert (canonical / "mcp-token").is_file()
+    assert "CYRANO_DATA_DIR" not in caplog.text
+
+
+@pytest.mark.parametrize("token_setting", [None, "BOLTAGON_TOKEN_FILE", "CYRANO_TOKEN_FILE"])
+def test_server_and_bridge_share_the_external_token(tmp_path, monkeypatch, token_setting):
+    from fastapi.testclient import TestClient
+    from boltagon_hoard import mcp
+
+    folder = tmp_path / "external-data"
+    monkeypatch.setenv("BOLTAGON_DATA_DIR", str(folder))
+    monkeypatch.delenv("BOLTAGON_TOKEN", raising=False)
+    monkeypatch.delenv("CYRANO_TOKEN", raising=False)
+    expected = folder / "mcp-token"
+    if token_setting:
+        expected = tmp_path / "external-token"
+        monkeypatch.setenv(token_setting, str(expected))
+
+    with TestClient(main.create_app(), base_url="http://127.0.0.1:5253") as server:
+        assert expected.is_file()
+        if token_setting:
+            assert not (folder / "mcp-token").exists()
+
+        def call(bridge):
+            response = server.post(
+                "/api/agent/call", json={"name": "dictation_understand", "arguments": {"text": "hola"}},
+                headers={"Authorization": "Bearer " + bridge.token()},
+            )
+            assert response.status_code == 200
+            assert response.json()["raw_transcript"] == "hola"
+
+        monkeypatch.setattr(mcp._DisplayNameBridge, "run_bridge", call)
+        with patch.dict(os.environ):
+            assert mcp.main() == 0
 
 
 @pytest.mark.parametrize("invalid", [

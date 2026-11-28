@@ -13,6 +13,8 @@ from pathlib import Path
 from threading import Event, Lock
 from time import monotonic
 
+from . import APP_ID
+from .config import setting
 from .hoard_link.lease import LeaseError, LeaseTimeout
 from .hoard_link.media.stt import cuda_dll_dirs, whisper_vram_mb
 from .hub_client import NO_HUB, HubClient
@@ -93,7 +95,7 @@ class ResidentSpeech:
         self.enabled = enabled and gpu == GPU_INDEX
         self.loader = loader if loader is not None else load_model
         self.hub_client = hub_client
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cyrano-stt")
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="boltagon-stt")
         self._warmup_future: Future | None = None
         self._model = None
         self._active_name = None
@@ -107,13 +109,13 @@ class ResidentSpeech:
 
     @classmethod
     def from_env(cls, data_dir: Path, *, hub_client: HubClient = NO_HUB):
-        gpu = os.getenv("CYRANO_STT_GPU", str(GPU_INDEX)).strip()
+        gpu = setting("STT_GPU", str(GPU_INDEX)).strip()
         return cls(
-            os.getenv("CYRANO_STT_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
-            os.getenv("CYRANO_STT_MODEL_DIR") or data_dir / "models" / "whisper",
+            setting("STT_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
+            setting("STT_MODEL_DIR") or data_dir / "models" / "whisper",
             GPU_INDEX if gpu == str(GPU_INDEX) else None,
-            fallback_model=os.getenv("CYRANO_STT_FALLBACK_MODEL", DEFAULT_FALLBACK_MODEL).strip(),
-            enabled=os.getenv("CYRANO_STT_ENABLED", "1") != "0",
+            fallback_model=setting("STT_FALLBACK_MODEL", DEFAULT_FALLBACK_MODEL).strip(),
+            enabled=setting("STT_ENABLED", "1") != "0",
             hub_client=hub_client,
         )
 
@@ -186,7 +188,7 @@ class ResidentSpeech:
         self._state = "loading"
         try:
             self._lease = self.hub_client.reserve(
-                vram_mb=whisper_vram_mb(name), owner="cyrano", purpose="resident speech recognition",
+                vram_mb=whisper_vram_mb(name), owner=APP_ID, purpose="resident speech recognition",
                 gpu=GPU_INDEX, autostart=False, timeout_s=2,
             ).acquire()
         except (LeaseTimeout, TimeoutError) as exc:

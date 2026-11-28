@@ -6,19 +6,19 @@ The service owns the FIFO queue, WAV cache and buffered PCM stream. Qwen3-TTS 0.
 
 | Environment variable | Default | Effect |
 |---|---|---|
-| `CYRANO_TTS_ENGINE` | `qwen3-tts` | Set `voxcpm2` for the alternative, `off` to disable synthesis, or `tone-double` for synthetic audio checks |
-| `CYRANO_TTS_PREWARM` | `1` for `qwen3-tts`, `0` for other engines | Set `1` to load on startup and synthesize a short warm-up utterance on Qwen3-TTS or VoxCPM2. With `0`, the first cache miss loads the engine |
-| `CYRANO_TTS_PRELOAD` | `0` | Set `1` to prepare “Vale.”, “Un momento.”, “Okay.” and “One moment.” on startup in the default voice at speed 1 |
-| `CYRANO_TTS_CACHE_DIR` | `<data>/voice-cache` | Directory for reusable mono PCM16 WAV files |
-| `CYRANO_TTS_PYTHON` | Service interpreter | Absolute path to the voice interpreter. Use a separate environment with the voice runtime in production |
-| `CYRANO_TTS_EXPECTED_GPU_UUID` | unset | Optional physical GPU UUID to check before loading voice weights |
-| `CYRANO_TTS_WORKER_LOAD_TIMEOUT_S` | `240` | Seconds allowed for the child to start and load weights |
-| `CYRANO_TTS_WORKER_CALL_TIMEOUT_S` | `120` | Seconds allowed for each engine inference call, including the warm-up utterance |
-| `CYRANO_TTS_QUEUE_LIMIT` | `8` | Maximum waiting jobs. The active job is separate |
-| `CYRANO_TTS_DRAIN_ON_CLOSE` | `0` | Set `1` to finish accepted work on shutdown. The default cancels queued jobs and signals the active engine to stop |
-| `CYRANO_TTS_DOUBLE_RTF` | `0` | Simulated generation seconds per audio second |
-| `CYRANO_TTS_DOUBLE_DELAY_S` | `0` | Fixed delay added to load and each synthesis |
-| `CYRANO_TTS_DOUBLE_SILENCE` | `0` | Set `1` to generate silence |
+| `BOLTAGON_TTS_ENGINE` | `qwen3-tts` | Set `voxcpm2` for the alternative, `off` to disable synthesis, or `tone-double` for synthetic audio checks |
+| `BOLTAGON_TTS_PREWARM` | `1` for `qwen3-tts`, `0` for other engines | Set `1` to load on startup and synthesize a short warm-up utterance on Qwen3-TTS or VoxCPM2. With `0`, the first cache miss loads the engine |
+| `BOLTAGON_TTS_PRELOAD` | `0` | Set `1` to prepare “Vale.”, “Un momento.”, “Okay.” and “One moment.” on startup in the default voice at speed 1 |
+| `BOLTAGON_TTS_CACHE_DIR` | `<data>/voice-cache` | Directory for reusable mono PCM16 WAV files |
+| `BOLTAGON_TTS_PYTHON` | Service interpreter | Absolute path to the voice interpreter. Use a separate environment with the voice runtime in production |
+| `BOLTAGON_TTS_EXPECTED_GPU_UUID` | unset | Optional physical GPU UUID to check before loading voice weights |
+| `BOLTAGON_TTS_WORKER_LOAD_TIMEOUT_S` | `240` | Seconds allowed for the child to start and load weights |
+| `BOLTAGON_TTS_WORKER_CALL_TIMEOUT_S` | `120` | Seconds allowed for each engine inference call, including the warm-up utterance |
+| `BOLTAGON_TTS_QUEUE_LIMIT` | `8` | Maximum waiting jobs. The active job is separate |
+| `BOLTAGON_TTS_DRAIN_ON_CLOSE` | `0` | Set `1` to finish accepted work on shutdown. The default cancels queued jobs and signals the active engine to stop |
+| `BOLTAGON_TTS_DOUBLE_RTF` | `0` | Simulated generation seconds per audio second |
+| `BOLTAGON_TTS_DOUBLE_DELAY_S` | `0` | Fixed delay added to load and each synthesis |
+| `BOLTAGON_TTS_DOUBLE_SILENCE` | `0` | Set `1` to generate silence |
 
 Load, synthesis and release run on the same worker thread. The service applies its shutdown policy before the web server waits for active streams. A second stop signal cancels the queue. Cache hits can succeed without loading the engine, including after a restart when startup preparation is disabled.
 
@@ -52,33 +52,33 @@ Provision the local Base snapshot, its speech tokenizer and a compatible `faster
 
 | Environment variable | Default | Effect |
 |---|---|---|
-| `CYRANO_TTS_QWEN_MODEL_DIR` | required | Absolute path to the local 0.6B Base snapshot with its speech tokenizer |
-| `CYRANO_TTS_QWEN_REFERENCE_WAV` | required | WAV of the configured voice |
-| `CYRANO_TTS_QWEN_REFERENCE_TEXT` | required | Exact transcript of the reference WAV |
-| `CYRANO_TTS_QWEN_GPU` | `2` | Physical GPU index, 1 or 2, when using a numeric CUDA mask |
-| `CYRANO_TTS_CUDA_DEVICE_UUID` | unset | Full `GPU-…` UUID mask for the Qwen child, independent of the service's CUDA mask |
-| `CYRANO_TTS_QWEN_VRAM_MB` | `4096` | GPU reservation in MiB |
+| `BOLTAGON_TTS_QWEN_MODEL_DIR` | required | Absolute path to the local 0.6B Base snapshot with its speech tokenizer |
+| `BOLTAGON_TTS_QWEN_REFERENCE_WAV` | required | WAV of the configured voice |
+| `BOLTAGON_TTS_QWEN_REFERENCE_TEXT` | required | Exact transcript of the reference WAV |
+| `BOLTAGON_TTS_QWEN_GPU` | `2` | Physical GPU index, 1 or 2, when using a numeric CUDA mask |
+| `BOLTAGON_TTS_CUDA_DEVICE_UUID` | unset | Full `GPU-…` UUID mask for the Qwen child, independent of the service's CUDA mask |
+| `BOLTAGON_TTS_QWEN_VRAM_MB` | `4096` | GPU reservation in MiB |
 
-The service reserves the configured GPU before creating the voice child. To share GPU 1 with recognition, set `CYRANO_TTS_QWEN_GPU=1` and preserve CUDA ordinal 1 in the service for the recognizer, for example with the native `0,1` mapping. The voice child gets its own singleton mask for GPU 1 and uses ordinal 0. The combined admission budget is 10,240 MiB, with 4,096 MiB for Qwen and 6,144 MiB for Whisper large-v3-turbo. The adapter emits PCM at 24 kHz and maps the contract's Spanish and English locales to the corresponding model languages. It serves the configured reference under `default`. The weights are Apache-2.0 and the Faster runtime is MIT. [Model snapshot](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) · [Runtime](https://github.com/andimarafioti/faster-qwen3-tts)
+The service reserves the configured GPU before creating the voice child. To share GPU 1 with recognition, set `BOLTAGON_TTS_QWEN_GPU=1` and preserve CUDA ordinal 1 in the service for the recognizer, for example with the native `0,1` mapping. The voice child gets its own singleton mask for GPU 1 and uses ordinal 0. The combined admission budget is 10,240 MiB, with 4,096 MiB for Qwen and 6,144 MiB for Whisper large-v3-turbo. The adapter emits PCM at 24 kHz and maps the contract's Spanish and English locales to the corresponding model languages. It serves the configured reference under `default`. The weights are Apache-2.0 and the Faster runtime is MIT. [Model snapshot](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) · [Runtime](https://github.com/andimarafioti/faster-qwen3-tts)
 
-For UUID-based selection, set a single full NVIDIA GPU UUID in `CYRANO_TTS_CUDA_DEVICE_UUID` or, for a voice-only service, in `CUDA_VISIBLE_DEVICES`. Set `CYRANO_TTS_EXPECTED_GPU_UUID` to the same UUID, with or without the `GPU-` prefix. The owner looks up the selected UUID for the Hub's integer lease API. The child receives the UUID mask, verifies the device identity and loads on CUDA ordinal 0. The voice-specific setting preserves the service's CUDA mapping for transcription.
+For UUID-based selection, set a single full NVIDIA GPU UUID in `BOLTAGON_TTS_CUDA_DEVICE_UUID` or, for a voice-only service, in `CUDA_VISIBLE_DEVICES`. Set `BOLTAGON_TTS_EXPECTED_GPU_UUID` to the same UUID, with or without the `GPU-` prefix. The owner looks up the selected UUID for the Hub's integer lease API. The child receives the UUID mask, verifies the device identity and loads on CUDA ordinal 0. The voice-specific setting preserves the service's CUDA mapping for transcription.
 
-Para elegir por UUID, configura un UUID completo de NVIDIA en `CYRANO_TTS_CUDA_DEVICE_UUID` o, si el servicio solo sintetiza voz, en `CUDA_VISIBLE_DEVICES`. Indica el mismo UUID en `CYRANO_TTS_EXPECTED_GPU_UUID`, con o sin el prefijo `GPU-`. El supervisor consulta ese UUID para solicitar la reserva al Hub. El hijo recibe la máscara por UUID, verifica la identidad del dispositivo y carga en el ordinal 0 de CUDA. La variable específica de voz conserva la asignación de CUDA del servicio para la transcripción.
+Para elegir por UUID, configura un UUID completo de NVIDIA en `BOLTAGON_TTS_CUDA_DEVICE_UUID` o, si el servicio solo sintetiza voz, en `CUDA_VISIBLE_DEVICES`. Indica el mismo UUID en `BOLTAGON_TTS_EXPECTED_GPU_UUID`, con o sin el prefijo `GPU-`. El supervisor consulta ese UUID para solicitar la reserva al Hub. El hijo recibe la máscara por UUID, verifica la identidad del dispositivo y carga en el ordinal 0 de CUDA. La variable específica de voz conserva la asignación de CUDA del servicio para la transcripción.
 
 ## Configure VoxCPM2
 
-VoxCPM2 needs a compatible installation of the voice runtime, PyTorch and CUDA in the configured voice interpreter. Set `CYRANO_TTS_ENGINE=voxcpm2` and ensure GPU 2 is allowed by the service's CUDA mask. The service acquires a GPU 2 lease before creating the child. The VoxCPM2 child sees GPU 2 as CUDA ordinal 0. On Windows, a Triton installation outside the runtime's site-packages may need explicit `CC` and `CUDA_PATH` pointing to the wheel's TinyCC and CUDA toolchain. `TORCHINDUCTOR_COMPILE_THREADS=1` keeps compilation on one worker.
+VoxCPM2 needs a compatible installation of the voice runtime, PyTorch and CUDA in the configured voice interpreter. Set `BOLTAGON_TTS_ENGINE=voxcpm2` and ensure GPU 2 is allowed by the service's CUDA mask. The service acquires a GPU 2 lease before creating the child. The VoxCPM2 child sees GPU 2 as CUDA ordinal 0. On Windows, a Triton installation outside the runtime's site-packages may need explicit `CC` and `CUDA_PATH` pointing to the wheel's TinyCC and CUDA toolchain. `TORCHINDUCTOR_COMPILE_THREADS=1` keeps compilation on one worker.
 
 | Environment variable | Default | Effect |
 |---|---|---|
-| `CYRANO_TTS_VOX_MODEL_DIR` | required | Absolute path to the local VoxCPM2 snapshot |
-| `CYRANO_TTS_VOX_REFERENCE_WAV` | required | WAV of the configured voice |
-| `CYRANO_TTS_VOX_REFERENCE_TEXT` | required | Exact transcript of the reference WAV |
-| `CYRANO_TTS_VOX_STEPS` | `6` | Diffusion inference steps, from 1 to 32 |
-| `CYRANO_TTS_VOX_VRAM_MB` | `8192` | GPU 2 lease size in MiB |
-| `CYRANO_TTS_VOX_COMPILE` | `0` | Set `1` to request compilation with a compatible Triton installation |
+| `BOLTAGON_TTS_VOX_MODEL_DIR` | required | Absolute path to the local VoxCPM2 snapshot |
+| `BOLTAGON_TTS_VOX_REFERENCE_WAV` | required | WAV of the configured voice |
+| `BOLTAGON_TTS_VOX_REFERENCE_TEXT` | required | Exact transcript of the reference WAV |
+| `BOLTAGON_TTS_VOX_STEPS` | `6` | Diffusion inference steps, from 1 to 32 |
+| `BOLTAGON_TTS_VOX_VRAM_MB` | `8192` | GPU 2 lease size in MiB |
+| `BOLTAGON_TTS_VOX_COMPILE` | `0` | Set `1` to request compilation with a compatible Triton installation |
 
-The reference is encoded once per load and reused by every utterance. Set `CYRANO_TTS_PREWARM=1` to run a short utterance at startup so the first user request avoids the initial inference work. The warm-up audio and its RTF are discarded. The compiled engine releases its graph cache and unused GPU memory on the resident thread before returning its reservation. The adapter serves a single reference voice under `default` and emits mono PCM at 48 kHz. The model infers spoken language from text. The speed setting resamples the PCM and also changes pitch. Cache keys incorporate the model snapshot, reference, transcript and inference settings. A changed voice or inference profile uses separate WAVs. [Engine sources](https://github.com/OpenBMB/VoxCPM)
+The reference is encoded once per load and reused by every utterance. Set `BOLTAGON_TTS_PREWARM=1` to run a short utterance at startup so the first user request avoids the initial inference work. The warm-up audio and its RTF are discarded. The compiled engine releases its graph cache and unused GPU memory on the resident thread before returning its reservation. The adapter serves a single reference voice under `default` and emits mono PCM at 48 kHz. The model infers spoken language from text. The speed setting resamples the PCM and also changes pitch. Cache keys incorporate the model snapshot, reference, transcript and inference settings. A changed voice or inference profile uses separate WAVs. [Engine sources](https://github.com/OpenBMB/VoxCPM)
 
 ## Versioned API
 
@@ -129,10 +129,10 @@ The stream emits one JSON object per line in this order.
 2. Each `audio` line carries `offset_frames`, `frames` and `data_base64`. The client chooses when to start playback and schedules audio sample-contiguously.
 3. `end` returns the final job status. A failure before any audio has only an `end` line.
 
-The module `/cyrano-voice.js` uses a 550 ms local buffer by default when no positive target is available. If the known RTF is above 1 and no target is available, it waits for completion. The caller can set `startupBufferMs` to another duration, `0` for immediate playback or `Infinity` to wait for the complete utterance. A successful stream shorter than the chosen buffer plays at completion. Pass an AudioContext activated through a user interaction. A caller can supply an AbortSignal to stop local playback immediately and an `onUnderrun` callback for gaps observed by the audio clock. Use `voice_cancel` to stop the server job too.
+The module `/boltagon-voice.js` uses a 550 ms local buffer by default when no positive target is available. If the known RTF is above 1 and no target is available, it waits for completion. The caller can set `startupBufferMs` to another duration, `0` for immediate playback or `Infinity` to wait for the complete utterance. A successful stream shorter than the chosen buffer plays at completion. Pass an AudioContext activated through a user interaction. A caller can supply an AbortSignal to stop local playback immediately and an `onUnderrun` callback for gaps observed by the audio clock. Use `voice_cancel` to stop the server job too.
 
 ```js
-import { playVoiceStream } from "/cyrano-voice.js";
+import { playVoiceStream } from "/boltagon-voice.js";
 
 const reply = await fetch("/api/voice/speak", {
   method: "POST",
@@ -144,3 +144,5 @@ if (reply.ok) {
   await playVoiceStream(job.stream_url, { context: audioContext });
 }
 ```
+
+The previous `BOLTAGON_TTS_*` settings and `/boltagon-voice.js` route remain aliases during migration.

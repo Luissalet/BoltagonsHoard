@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "cyrano-hoard"
+name = "boltagon-hoard"
 version = "0.1.0"
 description = "Local voice input with natural dictation and structured extraction."
 readme = "README.md"
@@ -34,17 +34,19 @@ speech = [
 ]
 
 [project.scripts]
+boltagon-hoard = "boltagon_hoard.__main__:main"
+boltagon-mcp = "boltagon_hoard.mcp:main"
 cyrano-hoard = "cyrano_hoard.__main__:main"
 cyrano-mcp = "cyrano_hoard.mcp:main"
 
 [tool.setuptools.packages.find]
-include = ["cyrano_hoard*"]
+include = ["boltagon_hoard*", "cyrano_hoard"]
 
 [tool.setuptools.package-data]
-cyrano_hoard = ["static/*", "data/voice-reading.json", "rules/speech_pronunciations.json", "hoard_link/_data/*.json", "hoard_link/ui/hoard-theme.css", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
+boltagon_hoard = ["static/*", "data/voice-reading.json", "rules/speech_pronunciations.json", "hoard_link/_data/*.json", "hoard_link/ui/hoard-theme.css", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
 
 [tool.setuptools.data-files]
-"share/cyrano-hoard" = ["faustus-plugin.json", "app-icon.png"]
+"share/boltagon-hoard" = ["faustus-plugin.json", "app-icon.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

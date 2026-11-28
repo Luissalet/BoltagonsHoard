@@ -27,7 +27,7 @@ English uses a decimal point and comma or space for thousands. Dates written wit
 ## Python y MCP / Python and MCP
 
 ```python
-from cyrano_hoard.rules.speech import normalize_for_speech
+from boltagon_hoard.rules.speech import normalize_for_speech
 
 spoken = normalize_for_speech("Quedan 1.234,56 €.", language="es-ES")
 ```
@@ -54,9 +54,9 @@ spoken = normalize_for_speech("Quedan 1.234,56 €.", language="es-ES")
 
 ## Pronunciaciones / Pronunciations
 
-El archivo [speech_pronunciations.json](../cyrano_hoard/rules/speech_pronunciations.json) contiene los mapas `es` y `en`. Para usar otro fichero UTF-8 con ambos mapas, indica su ruta en `CYRANO_SPEECH_PRONUNCIATIONS`. Los cambios se leen en la siguiente llamada. Cada clave coincide con la grafía exacta y prima sobre el deletreo de una sigla conocida. Las claves de varias palabras empiezan con mayúscula en cada palabra. Escribe la pronunciación en letras minúsculas separadas por espacios.
+El archivo [speech_pronunciations.json](../boltagon_hoard/rules/speech_pronunciations.json) contiene los mapas `es` y `en`. Para usar otro fichero UTF-8 con ambos mapas, indica su ruta en `BOLTAGON_SPEECH_PRONUNCIATIONS`. Los cambios se leen en la siguiente llamada. Cada clave coincide con la grafía exacta y prima sobre el deletreo de una sigla conocida. Las claves de varias palabras empiezan con mayúscula en cada palabra. Escribe la pronunciación en letras minúsculas separadas por espacios.
 
-The shipped JSON contains the `es` and `en` maps. Set `CYRANO_SPEECH_PRONUNCIATIONS` to the absolute path of an editable UTF-8 copy to override it. Keys match exact spelling and case and take priority over built-in acronym spelling. Multiword names start each word with a capital. A replacement is a nonempty lowercase pronunciation written with letters and spaces. Pronunciations cannot chain through another single-word entry.
+The shipped JSON contains the `es` and `en` maps. Set `BOLTAGON_SPEECH_PRONUNCIATIONS` to the absolute path of an editable UTF-8 copy to override it. Keys match exact spelling and case and take priority over built-in acronym spelling. Multiword names start each word with a capital. A replacement is a nonempty lowercase pronunciation written with letters and spaces. Pronunciations cannot chain through another single-word entry.
 
 ## Entrada del sintetizador / Synthesizer input
 

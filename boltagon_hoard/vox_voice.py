@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
+from .config import setting
 from .hub_client import NO_HUB, HubClient
 from .voice_engine import (VoiceHubUnavailable, VoiceSettings, VoiceStopped, check_voice_gpu_uuid, pcm16le,
                            reserve_voice_gpu, resample_pcm16)
@@ -29,17 +30,17 @@ class VoxConfig:
 
     @classmethod
     def from_env(cls) -> VoxConfig:
-        model = os.getenv("CYRANO_TTS_VOX_MODEL_DIR", "").strip()
-        wav = os.getenv("CYRANO_TTS_VOX_REFERENCE_WAV", "").strip()
-        text = os.getenv("CYRANO_TTS_VOX_REFERENCE_TEXT", "").strip()
+        model = setting("TTS_VOX_MODEL_DIR", "").strip()
+        wav = setting("TTS_VOX_REFERENCE_WAV", "").strip()
+        text = setting("TTS_VOX_REFERENCE_TEXT", "").strip()
         if not (model and wav and text):
             raise ValueError("VoxCPM2 needs a local model directory, a reference WAV and its transcript")
-        steps = int(os.getenv("CYRANO_TTS_VOX_STEPS", "6"))
-        vram_mb = int(os.getenv("CYRANO_TTS_VOX_VRAM_MB", "8192"))
+        steps = int(setting("TTS_VOX_STEPS", "6"))
+        vram_mb = int(setting("TTS_VOX_VRAM_MB", "8192"))
         if not (1 <= steps <= 32 and vram_mb > 0):
             raise ValueError("Invalid VoxCPM2 inference steps or VRAM budget")
         return cls(Path(model).resolve(), Path(wav).resolve(), text, steps,
-                   os.getenv("CYRANO_TTS_VOX_COMPILE") == "1", vram_mb)
+                   setting("TTS_VOX_COMPILE") == "1", vram_mb)
 
     def cache_revision(self) -> str:
         # The directory is an immutable model snapshot. Changing its weights or

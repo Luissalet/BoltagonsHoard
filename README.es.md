@@ -6,7 +6,7 @@
 
 ## Qué es
 
-Boltagon es un servicio local de voz para aplicaciones. Transcribe audio, interpreta dictados escritos o hablados y convierte texto en voz. Su paquete de Python es `cyrano_hoard` y su identificador de plugin es `cyrano`.
+Boltagon es un servicio local de voz para aplicaciones. Transcribe audio, interpreta dictados escritos o hablados y convierte texto en voz. Su paquete de Python es `boltagon_hoard` y su identificador de plugin es `boltagon`.
 
 ## Qué hace
 
@@ -31,14 +31,14 @@ Para desarrollar desde el código fuente con Python 3.11 o posterior:
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install .
-.venv\Scripts\python -m cyrano_hoard --no-browser
+.venv\Scripts\python -m boltagon_hoard --no-browser
 ```
 
-Los datos se guardan en `data/`. Usa `CYRANO_DATA_DIR` y `CYRANO_PORT` para elegir otra carpeta y otro puerto. Instala `".[speech]"` en lugar de `.` para usar el reconocedor residente. La [guía para agentes](FAUSTUS.md) describe su configuración y dónde guardar los modelos. La [guía de voz](docs/VOICE.md) detalla el entorno de síntesis, los pesos y la voz de referencia. Configura `CYRANO_TTS_ENGINE=off` para usar el dictado sin síntesis.
+Los datos se guardan en `data/`. Usa `BOLTAGON_DATA_DIR` y `BOLTAGON_PORT` para elegir otra carpeta y otro puerto. Instala `".[speech]"` en lugar de `.` para usar el reconocedor residente. La [guía para agentes](FAUSTUS.md) describe su configuración y dónde guardar los modelos. La [guía de voz](docs/VOICE.md) detalla el entorno de síntesis, los pesos y la voz de referencia. Configura `BOLTAGON_TTS_ENGINE=off` para usar el dictado sin síntesis.
 
 ## Conexión con Faustus y Hoard Hub
 
-El manifiesto del plugin registra el servicio y su puente MCP por stdio, `mcp_server.py`. El puente se conecta a una instancia en marcha mediante `CYRANO_URL` y `CYRANO_TOKEN_FILE` (normalmente `<data>/mcp-token`).
+El manifiesto del plugin registra el servicio y su puente MCP por stdio, `mcp_server.py`. El puente se conecta a una instancia en marcha mediante `BOLTAGON_URL` y `BOLTAGON_TOKEN_FILE` (normalmente `<data>/mcp-token`).
 
 | Grupo | Herramientas MCP |
 | --- | --- |
@@ -48,11 +48,11 @@ El manifiesto del plugin registra el servicio y su puente MCP por stdio, `mcp_se
 | Voz y pronunciación | `speech_normalize`, `voice_speak`, `voice_tts`, `voice_status`, `voice_cancel`, `voice_power`, `pronunciation_read`, `pronunciation_replace`, `pronunciation_undo` |
 | Perfiles de voz | `voice_profile_check_take`, `voice_profile_create`, `voice_profile_list`, `voice_profile_test`, `voice_profile_delete` |
 
-Usa `cyrano_hoard.client.DictationClient` desde Python o `/cyrano-client.js` desde una aplicación web. Para llamadas directas desde otro origen local en el navegador, indica el origen exacto en `CYRANO_WEB_ORIGINS`. Consulta el [contrato de dictado](docs/CONTRACT.md), las [rutas de compatibilidad de audio](docs/AUDIO-COMPATIBILITY.md) y la [guía de perfiles de voz](docs/VOICE-PROFILES.md).
+Usa `boltagon_hoard.client.DictationClient` desde Python o `/boltagon-client.js` desde una aplicación web. Para llamadas directas desde otro origen local en el navegador, indica el origen exacto en `BOLTAGON_WEB_ORIGINS`. Consulta el [contrato de dictado](docs/CONTRACT.md), las [rutas de compatibilidad de audio](docs/AUDIO-COMPATIBILITY.md) y la [guía de perfiles de voz](docs/VOICE-PROFILES.md).
 
 ## Estructura del proyecto
 
-- `cyrano_hoard/` contiene el servicio, los clientes, las reglas de dictado, los motores de audio y las páginas web.
+- `boltagon_hoard/` contiene el servicio, los clientes, las reglas de dictado, los motores de audio y las páginas web.
 - `docs/` contiene los contratos de API. `tests/` contiene la suite de pruebas.
 
 ## Licencia

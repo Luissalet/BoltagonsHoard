@@ -24,6 +24,7 @@ from uuid import uuid4
 
 from .hoard_link.atomic import write_json_atomic
 from .hoard_link.lease import LeaseError
+from .config import setting
 from .hub_client import NO_HUB, HubClient
 from .rules.pronunciation import InvalidSpeechMarkup
 from .rules.speech import SYNTHESIS_PROFILE, pause_spans, prepare_for_synthesis
@@ -350,12 +351,12 @@ class ResidentVoice:
     @classmethod
     def from_env(cls, data_dir: Path, *, hub_client: HubClient = NO_HUB,
                  cache_transcriber: CacheTranscriber | None = None) -> ResidentVoice:
-        engine = os.getenv("CYRANO_TTS_ENGINE", DEFAULT_ENGINE).strip().lower()
+        engine = setting("TTS_ENGINE", DEFAULT_ENGINE).strip().lower()
         fallback = data_dir / "voice-cache"
         if engine == "off":
             return cls(fallback)
         try:
-            folder = Path(os.environ.get("CYRANO_TTS_CACHE_DIR") or fallback)
+            folder = Path(setting("TTS_CACHE_DIR") or fallback)
             return cls._configured(engine, folder, hub_client, cache_transcriber)
         except (OSError, ValueError, OverflowError) as exc:
             LOG.exception("Voice engine configuration failed")
@@ -365,20 +366,20 @@ class ResidentVoice:
     @classmethod
     def _configured(cls, engine: str, folder: Path, hub_client: HubClient,
                     cache_transcriber: CacheTranscriber | None) -> ResidentVoice:
-        prewarm = os.getenv("CYRANO_TTS_PREWARM", "1" if engine == DEFAULT_ENGINE else "0")
+        prewarm = setting("TTS_PREWARM", "1" if engine == DEFAULT_ENGINE else "0")
         if prewarm not in ("0", "1"):
-            raise ValueError("CYRANO_TTS_PREWARM must be 0 or 1")
+            raise ValueError("BOLTAGON_TTS_PREWARM must be 0 or 1")
         common = {
-            "queue_limit": int(os.getenv("CYRANO_TTS_QUEUE_LIMIT", "8")),
+            "queue_limit": int(setting("TTS_QUEUE_LIMIT", "8")),
             "prewarm": prewarm == "1",
-            "preload": PRELOAD if os.getenv("CYRANO_TTS_PRELOAD") == "1" else (),
+            "preload": PRELOAD if setting("TTS_PRELOAD") == "1" else (),
         }
         if engine == ToneVoiceEngine.engine_id:
-            rtf = float(os.getenv("CYRANO_TTS_DOUBLE_RTF", "0"))
-            delay = float(os.getenv("CYRANO_TTS_DOUBLE_DELAY_S", "0"))
+            rtf = float(setting("TTS_DOUBLE_RTF", "0"))
+            delay = float(setting("TTS_DOUBLE_DELAY_S", "0"))
             if not (0 <= rtf <= 20 and 0 <= delay <= 60):
                 raise ValueError("Invalid tone-double timing settings")
-            silence = os.getenv("CYRANO_TTS_DOUBLE_SILENCE") == "1"
+            silence = setting("TTS_DOUBLE_SILENCE") == "1"
             return cls(
                 folder, factory=lambda: ToneVoiceEngine(rtf=rtf, delay_s=delay, silence=silence),
                 engine_id=engine, cache_revision="1-silence" if silence else "1-tone",
@@ -393,16 +394,16 @@ class ResidentVoice:
 
             warmup = WARM_TEXT
         else:
-            raise ValueError("CYRANO_TTS_ENGINE must be off, tone-double, voxcpm2 or qwen3-tts")
+            raise ValueError("BOLTAGON_TTS_ENGINE must be off, tone-double, voxcpm2 or qwen3-tts")
         if not hub_client.available:
             return cls(folder, engine_id=Backend.engine_id, sample_rate=Backend.sample_rate,
                        startup_error=VoiceError("no_hub"), **common)
         config = Config.from_env()
-        python = Path(os.getenv("CYRANO_TTS_PYTHON") or sys.executable)
+        python = Path(setting("TTS_PYTHON") or sys.executable)
         if not python.is_absolute():
-            raise ValueError("CYRANO_TTS_PYTHON must be an absolute interpreter path")
-        load_timeout = configured_timeout("CYRANO_TTS_WORKER_LOAD_TIMEOUT_S", 240)
-        call_timeout = configured_timeout("CYRANO_TTS_WORKER_CALL_TIMEOUT_S", 120)
+            raise ValueError("BOLTAGON_TTS_PYTHON must be an absolute interpreter path")
+        load_timeout = configured_timeout("TTS_WORKER_LOAD_TIMEOUT_S", 240)
+        call_timeout = configured_timeout("TTS_WORKER_CALL_TIMEOUT_S", 120)
         gpu = GPU_INDEX if engine == "voxcpm2" else config.gpu
         return cls(
             folder, factory=lambda: ProcessVoiceEngine(

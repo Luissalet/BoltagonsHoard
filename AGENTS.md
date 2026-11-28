@@ -1,4 +1,4 @@
-# Cyrano's Hoard
+# Boltagon's Hoard
 
 Follow the workspace criteria in CRITERIOS.md, MEMORY.md and AGENTS.md in the development root. Use an isolated worktree and explicit Agora path locks. Do not add evidence or private data to Git.
 

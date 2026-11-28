@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceSettings, VoiceStopped
-from cyrano_hoard.voice_worker import synthesis_blocks
+from boltagon_hoard.voice_engine import VoiceDurationExceeded, VoiceSettings, VoiceStopped
+from boltagon_hoard.voice_worker import synthesis_blocks
 
 
 RATE = 8_000

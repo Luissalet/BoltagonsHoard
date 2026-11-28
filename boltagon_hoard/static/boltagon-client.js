@@ -69,8 +69,13 @@ export class DictationClient {
 
   async health({ signal } = {}) {
     const result = await this.request("/api/health", "GET", undefined, signal);
-    if (result.service !== "cyrano-hoard" || result.dictation_version !== VERSION) {
+    const appId = result.id === undefined ? "cyrano" : result.id;
+    if (!["boltagon", "cyrano"].includes(appId)
+        || result.service !== "cyrano-hoard" || result.dictation_version !== VERSION) {
       throw new DictationError("incompatible_service", "The configured service does not support dictation v0.");
+    }
+    if (appId === "cyrano") {
+      console.warn("The dictation endpoint still identifies as cyrano; use boltagon.");
     }
     return result;
   }

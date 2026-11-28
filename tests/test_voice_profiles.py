@@ -15,12 +15,12 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from cyrano_hoard.hoard_link import bridge as transport
-from cyrano_hoard.main import create_app
-from cyrano_hoard.mcp import _DisplayNameBridge
-from cyrano_hoard.voice import ResidentVoice
-from cyrano_hoard.voice_engine import ToneVoiceEngine, VoiceStopped
-from cyrano_hoard.voice_profiles import PROFILE_VERSION
+from boltagon_hoard.hoard_link import bridge as transport
+from boltagon_hoard.main import create_app
+from boltagon_hoard.mcp import _DisplayNameBridge
+from boltagon_hoard.voice import ResidentVoice
+from boltagon_hoard.voice_engine import ToneVoiceEngine, VoiceStopped
+from boltagon_hoard.voice_profiles import PROFILE_VERSION
 
 PORT = 59534
 ORIGIN = f"http://127.0.0.1:{PORT}"
@@ -375,7 +375,7 @@ def test_mcp_bridge_discovers_and_calls_profile_tools(tmp_path, monkeypatch):
     monkeypatch.setenv("CYRANO_TOKEN_FILE", str(tmp_path / "mcp-token"))
     app, _, _ = make_app(tmp_path, stt=TranscriptionDouble())
     with TestClient(app, base_url=ORIGIN) as client:
-        bridge = _DisplayNameBridge(app="cyrano", service="cyrano-hoard", package="cyrano_hoard", default_port=PORT,
+        bridge = _DisplayNameBridge(app="cyrano", service="cyrano-hoard", package="boltagon_hoard", default_port=PORT,
                                    base_url=ORIGIN, token_file=tmp_path / "mcp-token", autostart=False)
 
         def get(url, timeout):

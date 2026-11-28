@@ -10,9 +10,9 @@ from time import monotonic, sleep
 
 import pytest
 
-from cyrano_hoard.voice import PRELOAD, VERSION, ResidentVoice, VoiceError
-from cyrano_hoard.voice_api import voice_events
-from cyrano_hoard.voice_engine import ToneVoiceEngine, VoiceSettings, VoiceStopped
+from boltagon_hoard.voice import PRELOAD, VERSION, ResidentVoice, VoiceError
+from boltagon_hoard.voice_api import voice_events
+from boltagon_hoard.voice_engine import ToneVoiceEngine, VoiceSettings, VoiceStopped
 
 ES = VoiceSettings("default", "es-ES", 1.0)
 
@@ -344,9 +344,9 @@ def test_versioned_routes_and_family_mcp_tools(make_voice, tmp_path, monkeypatch
     from fastapi.testclient import TestClient
     from mcp.shared.memory import create_connected_server_and_client_session
 
-    from cyrano_hoard.hoard_link import bridge as transport
-    from cyrano_hoard.main import create_app
-    from cyrano_hoard.mcp import _DisplayNameBridge
+    from boltagon_hoard.hoard_link import bridge as transport
+    from boltagon_hoard.main import create_app
+    from boltagon_hoard.mcp import _DisplayNameBridge
 
     token_file = tmp_path / "mcp-token"
     monkeypatch.delenv("CYRANO_TOKEN", raising=False)
@@ -356,13 +356,16 @@ def test_versioned_routes_and_family_mcp_tools(make_voice, tmp_path, monkeypatch
     voice = make_voice(engine)
     app = create_app(port=59446, data_dir=tmp_path, resident_voice=voice)
     bridge = _DisplayNameBridge(
-        app="cyrano", service="cyrano-hoard", package="cyrano_hoard", default_port=59446,
+        app="boltagon", service="cyrano-hoard", package="boltagon_hoard", default_port=59446,
         base_url=origin, token_file=token_file, autostart=False,
     )
     monkeypatch.setattr(bridge, "start_app", lambda: pytest.fail("MCP must not start a service"))
     with TestClient(app, base_url=origin) as client:
         assert client.get("/api/health").json()["tts"]["state"] == "cold"
-        assert client.get("/cyrano-voice.js").status_code == 200
+        current = client.get("/boltagon-voice.js")
+        legacy = client.get("/cyrano-voice.js")
+        assert current.status_code == legacy.status_code == 200
+        assert current.content == legacy.content
 
         def get(url, timeout):
             assert url == origin + "/api/agent/tools"
@@ -407,7 +410,7 @@ def test_versioned_routes_and_family_mcp_tools(make_voice, tmp_path, monkeypatch
 
         first, second, final = asyncio.run(exercise())
         assert final["engine_id"] == "test"
-        assert final["via"] == "cyrano"
+        assert final["via"] == "boltagon"
         assert final["bytes"] == len(client.get(final["audio_url"]).content)
         stream = client.get(first["stream_url"])
         assert stream.headers["content-type"].startswith("application/x-ndjson")
@@ -427,7 +430,7 @@ def test_versioned_routes_and_family_mcp_tools(make_voice, tmp_path, monkeypatch
 def test_application_uses_qwen_by_default_and_respects_explicit_off(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from cyrano_hoard.main import create_app
+    from boltagon_hoard.main import create_app
 
     monkeypatch.delenv("CYRANO_TTS_ENGINE", raising=False)
     monkeypatch.delenv("CYRANO_TTS_PREWARM", raising=False)
@@ -452,7 +455,7 @@ def test_application_uses_qwen_by_default_and_respects_explicit_off(tmp_path, mo
 def test_application_can_prewarm_and_preload_the_silence_double(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from cyrano_hoard.main import create_app
+    from boltagon_hoard.main import create_app
 
     cache = tmp_path / "configured-voice-cache"
     for name, value in {
@@ -480,8 +483,8 @@ def test_graceful_signal_reaches_voice_before_server_waits_for_streams(make_voic
     import uvicorn
     from fastapi.testclient import TestClient
 
-    from cyrano_hoard.__main__ import _serve
-    from cyrano_hoard.main import create_app
+    from boltagon_hoard.__main__ import _serve
+    from boltagon_hoard.main import create_app
 
     monkeypatch.setenv("CYRANO_TTS_DRAIN_ON_CLOSE", "1" if drain else "0")
     engine = RecordingEngine(hold=True)

@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from cyrano_hoard import hub_client
-from cyrano_hoard.hoard_link.lease import LeaseTimeout
-from cyrano_hoard.hub_client import HubClient
-from cyrano_hoard.voice import ResidentVoice, VoiceError
-from cyrano_hoard.voice_engine import VoiceSettings, VoiceStopped, reserve_voice_gpu
-from cyrano_hoard.vox_voice import VoxConfig, VoxVoiceEngine
+from boltagon_hoard import hub_client
+from boltagon_hoard.hoard_link.lease import LeaseTimeout
+from boltagon_hoard.hub_client import HubClient
+from boltagon_hoard.voice import ResidentVoice, VoiceError
+from boltagon_hoard.voice_engine import VoiceSettings, VoiceStopped, reserve_voice_gpu
+from boltagon_hoard.vox_voice import VoxConfig, VoxVoiceEngine
 
 
 @pytest.fixture

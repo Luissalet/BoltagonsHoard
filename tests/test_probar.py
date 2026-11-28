@@ -1,4 +1,4 @@
-from cyrano_hoard.rules.phrases import CASES
+from boltagon_hoard.rules.phrases import CASES
 
 
 def test_probar_routes_and_shared_theme(client):

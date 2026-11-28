@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
+from .config import setting
 from .hoard_link._process import run_hidden
 from .hoard_link.gpu import _nvidia_smi
 from .hub_client import NO_HUB, HubClient
@@ -34,12 +35,12 @@ class QwenConfig:
 
     @classmethod
     def from_env(cls) -> QwenConfig:
-        model = os.getenv("CYRANO_TTS_QWEN_MODEL_DIR", "").strip()
-        wav = os.getenv("CYRANO_TTS_QWEN_REFERENCE_WAV", "").strip()
-        text = os.getenv("CYRANO_TTS_QWEN_REFERENCE_TEXT", "").strip()
+        model = setting("TTS_QWEN_MODEL_DIR", "").strip()
+        wav = setting("TTS_QWEN_REFERENCE_WAV", "").strip()
+        text = setting("TTS_QWEN_REFERENCE_TEXT", "").strip()
         if not (model and wav and text):
             raise ValueError("Qwen3-TTS needs a local model directory, a reference WAV and its transcript")
-        vram_mb = int(os.getenv("CYRANO_TTS_QWEN_VRAM_MB", "4096"))
+        vram_mb = int(setting("TTS_QWEN_VRAM_MB", "4096"))
         if vram_mb <= 0:
             raise ValueError("Qwen3-TTS requires a positive VRAM budget")
         visible = qwen_cuda_mask()
@@ -47,7 +48,7 @@ class QwenConfig:
             cuda_ordinal(0, visible)
             gpu = gpu_admission_index(visible)
         else:
-            gpu = int(os.getenv("CYRANO_TTS_QWEN_GPU", "2"))
+            gpu = int(setting("TTS_QWEN_GPU", "2"))
             if gpu not in (1, 2):
                 raise ValueError("Qwen3-TTS requires GPU 1 or 2")
         return cls(Path(model).resolve(), Path(wav).resolve(), text, gpu, vram_mb)
@@ -62,11 +63,11 @@ class QwenConfig:
 
 
 def qwen_cuda_mask() -> str | None:
-    voice_uuid = os.getenv("CYRANO_TTS_CUDA_DEVICE_UUID")
+    voice_uuid = setting("TTS_CUDA_DEVICE_UUID", None)
     if voice_uuid is None:
         return os.getenv("CUDA_VISIBLE_DEVICES")
     if not GPU_UUID_MASK.fullmatch(voice_uuid):
-        raise ValueError("CYRANO_TTS_CUDA_DEVICE_UUID must be a single full GPU UUID")
+        raise ValueError("BOLTAGON_TTS_CUDA_DEVICE_UUID must be a single full GPU UUID")
     return voice_uuid
 
 
@@ -87,7 +88,7 @@ def gpu_admission_index(visible: str) -> int:
 
 def cuda_ordinal(gpu: int, visible: str | None) -> int:
     if visible and GPU_UUID_MASK.fullmatch(visible):
-        expected = os.getenv("CYRANO_TTS_EXPECTED_GPU_UUID", "")
+        expected = setting("TTS_EXPECTED_GPU_UUID", "")
         if visible[4:].lower() != expected.lower().removeprefix("gpu-"):
             raise RuntimeError("Qwen3-TTS CUDA_VISIBLE_DEVICES UUID requires a matching expected GPU UUID")
         return 0

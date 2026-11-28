@@ -39,7 +39,7 @@
     <nav><a href="/probar" id="try">Probar</a> · <button type="button" id="language" lang="en">English</button></nav>
   </main>
   <script type="module">
-    import { DictationClient } from "/cyrano-client.js";
+    import { DictationClient } from "/boltagon-client.js";
     const el = id => document.getElementById(id);
     const strings = {
       es: {title:"Dictado local", description:"Entrada por voz y extracción de campos.", service:"Servicio",
@@ -62,7 +62,7 @@
       el("availability-label").textContent = copy.service;
       el("availability").textContent = health === undefined ? copy.waiting : health ? copy.up : copy.down;
       el("version-label").textContent = copy.version;
-      el("version").textContent = health?.dictation_version || "—";
+      el("version").textContent = health?.dictation_version?.split("/").at(-1) || "—";
       el("rules-label").textContent = copy.rules;
       el("rules").textContent = health ? (health.rules_ready ? copy.ready : copy.absent) : "—";
       el("try").textContent = copy.tryLabel;

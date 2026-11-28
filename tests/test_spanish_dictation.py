@@ -8,10 +8,10 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 import pytest
 
-from cyrano_hoard.main import create_app
-from cyrano_hoard.rules import understand
-from cyrano_hoard.rules.benchmark import compare, evaluate, open_session
-from cyrano_hoard.rules import phrases
+from boltagon_hoard.main import create_app
+from boltagon_hoard.rules import understand
+from boltagon_hoard.rules.benchmark import compare, evaluate, open_session
+from boltagon_hoard.rules import phrases
 
 
 @pytest.fixture(scope="module")
@@ -27,6 +27,8 @@ def client(app_data):
     port = 59424
     with pytest.MonkeyPatch.context() as env:
         env.setenv("HOARD_EVENTS", "0")
+        env.delenv("BOLTAGON_TOKEN_FILE", raising=False)
+        env.delenv("CYRANO_TOKEN_FILE", raising=False)
         env.setenv("HOARD_SKILLS", "0")
         env.setenv("HOARD_HUB_URL", "http://127.0.0.1:1")
         app = create_app(port=port, data_dir=app_data, transcriber=unexpected_audio)
@@ -458,12 +460,13 @@ def test_explicit_concept_reply_can_contain_a_quantity():
     assert result["fields"] == {"concept": "veinte euros por una cena"}
 
 
-def test_declared_roles_work_with_the_application_property_names():
+@pytest.mark.parametrize("role_key", ["x-boltagon-role", "x-cyrano-role"])
+def test_declared_roles_work_with_the_application_property_names(role_key, caplog):
     schema = {"type": "object", "properties": {
-        "origen": {"type": "string", "format": "account", "x-cyrano-role": "source"},
-        "contacto": {"type": "string", "format": "contact", "x-cyrano-role": "destination"},
+        "origen": {"type": "string", "format": "account", role_key: "source"},
+        "contacto": {"type": "string", "format": "contact", role_key: "destination"},
         "importe_cent": {"type": "integer", "format": "amount_cents"},
-        "concepto": {"type": "string", "x-cyrano-role": "concept", "aliases": ["concepto"]},
+        "concepto": {"type": "string", role_key: "concept", "aliases": ["concepto"]},
         "fecha": {"type": "string", "format": "date", "aliases": ["fecha"]},
     }}
     result = understand(
@@ -476,3 +479,4 @@ def test_declared_roles_work_with_the_application_property_names():
         "origen": "daily", "contacto": "marta", "importe_cent": 6000,
         "concepto": "reserva por dos noches", "fecha": "2026-11-27",
     }
+    assert ("x-cyrano-role is deprecated" in caplog.text) == (role_key == "x-cyrano-role")

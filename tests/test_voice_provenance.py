@@ -9,10 +9,10 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard.main import create_app
-from cyrano_hoard.voice import PhraseCache, ResidentVoice
-from cyrano_hoard.voice_engine import VoiceSettings
-from cyrano_hoard.voice_provenance import (
+from boltagon_hoard.main import create_app
+from boltagon_hoard.voice import PhraseCache, ResidentVoice
+from boltagon_hoard.voice_engine import VoiceSettings
+from boltagon_hoard.voice_provenance import (
     VERSION, WATERMARK, add_wav_metadata, detect_pcm, detect_wav, mark_pcm, period_frames, provenance,
 )
 from test_voice_profiles import ORIGIN, PORT, RecordingDouble, create, headers_for, make_app

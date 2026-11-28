@@ -48,7 +48,7 @@ class VoiceJobObject:
         self._handle = None
         if os.name != "nt":
             return
-        self.name = f"Local\\CyranoVoice-{os.getpid()}-{uuid4().hex}"
+        self.name = f"Local\\BoltagonVoice-{os.getpid()}-{uuid4().hex}"
         self._handle = _create(None, self.name)
         if not self._handle:
             raise ctypes.WinError(ctypes.get_last_error())

@@ -20,7 +20,7 @@ from threading import Event, Lock, Thread
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from cyrano_hoard.voice_job_object import join_voice_job
+from boltagon_hoard.voice_job_object import join_voice_job
 
 
 LOG = logging.getLogger(__name__)
@@ -73,12 +73,12 @@ def engine_from_request(request: dict):
     for key in ("model_dir", "reference_wav"):
         config[key] = Path(config[key])
     if request["engine"] == "qwen3-tts":
-        from cyrano_hoard.qwen_voice import QwenConfig, QwenVoiceEngine
+        from boltagon_hoard.qwen_voice import QwenConfig, QwenVoiceEngine
 
         settings = QwenConfig(**config)
         engine, gpu = QwenVoiceEngine(settings), settings.gpu
     elif request["engine"] == "voxcpm2":
-        from cyrano_hoard.vox_voice import GPU_INDEX, VoxConfig, VoxVoiceEngine
+        from boltagon_hoard.vox_voice import GPU_INDEX, VoxConfig, VoxVoiceEngine
 
         settings = VoxConfig(**config)
         engine, gpu = VoxVoiceEngine(settings), GPU_INDEX
@@ -90,7 +90,7 @@ def engine_from_request(request: dict):
         raise RuntimeError("The voice owner did not pass matching GPU admission")
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     if visible != str(gpu):
-        from cyrano_hoard.qwen_voice import GPU_UUID_MASK, cuda_ordinal
+        from boltagon_hoard.qwen_voice import GPU_UUID_MASK, cuda_ordinal
 
         if request["engine"] != "qwen3-tts" or not visible or not GPU_UUID_MASK.fullmatch(visible):
             raise RuntimeError("The voice owner did not pass matching GPU admission")
@@ -140,8 +140,8 @@ def read_requests(source, requests: Queue, stops: dict[int, Event], lock: Lock, 
 
 
 def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Event):
-    from cyrano_hoard.voice_engine import VoiceDurationExceeded, VoiceStopped, decode_frame_budget, resample_pcm16
-    from cyrano_hoard.voice_runaway import EarlyRunawayDetector, expected_frame_count
+    from boltagon_hoard.voice_engine import VoiceDurationExceeded, VoiceStopped, decode_frame_budget, resample_pcm16
+    from boltagon_hoard.voice_runaway import EarlyRunawayDetector, expected_frame_count
 
     text = message["text"]
     rate = engine.sample_rate
@@ -187,7 +187,7 @@ def main(job_name: str, parent_pid: int) -> int:
     # Framework and native diagnostics must never be mistaken for IPC frames.
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     hide_windows_helpers()
-    from cyrano_hoard.voice_engine import (MAX_VOICE_IPC_MESSAGE, VoiceDurationExceeded,
+    from boltagon_hoard.voice_engine import (MAX_VOICE_IPC_MESSAGE, VoiceDurationExceeded,
                                            VoiceReference, VoiceSettings, VoiceStopped)
 
     def reply(message: dict) -> None:

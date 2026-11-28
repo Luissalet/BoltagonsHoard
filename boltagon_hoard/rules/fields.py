@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from difflib import SequenceMatcher
 from itertools import islice
+import logging
 import re
 from typing import Any
 
@@ -13,6 +14,8 @@ from .clean import has_amount_correction, mask_quotes, negated_directive, strip_
 from .identifiers import date_mentions, date_value, iban_body, iban_candidate, starts_iban, valid_iban
 from .quantities import AMOUNT, CURRENCY_UNIT, EURO_UNIT, NUMBER, cents_value, fold, number_value
 
+
+log = logging.getLogger(__name__)
 
 _CUES = {
     "concept": (
@@ -89,7 +92,10 @@ class Field:
 
     @property
     def role(self) -> str:
-        explicit = self.spec.get("x-cyrano-role")
+        explicit = self.spec.get("x-boltagon-role")
+        if "x-boltagon-role" not in self.spec and "x-cyrano-role" in self.spec:
+            log.warning("x-cyrano-role is deprecated; use x-boltagon-role")
+            explicit = self.spec["x-cyrano-role"]
         if isinstance(explicit, str) and explicit in _ROLES:
             return explicit
         if self.name in _BUSINESS_FIELDS:

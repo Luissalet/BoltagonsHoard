@@ -6,7 +6,7 @@
 
 ## What it is
 
-Boltagon is a local voice service for applications. It transcribes audio, interprets typed or spoken dictation, and turns text into speech. Its Python package is `cyrano_hoard` and its plugin ID is `cyrano`.
+Boltagon is a local voice service for applications. It transcribes audio, interprets typed or spoken dictation, and turns text into speech. Its Python package is `boltagon_hoard` and its plugin ID is `boltagon`.
 
 ## What it does
 
@@ -31,14 +31,14 @@ For development from a checkout with Python 3.11 or later:
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install .
-.venv\Scripts\python -m cyrano_hoard --no-browser
+.venv\Scripts\python -m boltagon_hoard --no-browser
 ```
 
-The default data directory is `data/`. Use `CYRANO_DATA_DIR` and `CYRANO_PORT` to select a different directory and port. Install `".[speech]"` in place of `.` for the resident recogniser. The [agent setup](FAUSTUS.md) covers recogniser configuration and model locations. The [voice guide](docs/VOICE.md) covers the separate synthesis runtime, weights and reference voice. Set `CYRANO_TTS_ENGINE=off` for dictation without synthesis.
+The default data directory is `data/`. Use `BOLTAGON_DATA_DIR` and `BOLTAGON_PORT` to select a different directory and port. Install `".[speech]"` in place of `.` for the resident recogniser. The [agent setup](FAUSTUS.md) covers recogniser configuration and model locations. The [voice guide](docs/VOICE.md) covers the separate synthesis runtime, weights and reference voice. Set `BOLTAGON_TTS_ENGINE=off` for dictation without synthesis.
 
 ## Connection with Faustus and Hoard Hub
 
-The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.py`. The bridge connects to a running instance using `CYRANO_URL` and `CYRANO_TOKEN_FILE` (normally `<data>/mcp-token`).
+The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.py`. The bridge connects to a running instance using `BOLTAGON_URL` and `BOLTAGON_TOKEN_FILE` (normally `<data>/mcp-token`).
 
 | Group | MCP tools |
 | --- | --- |
@@ -48,11 +48,11 @@ The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.
 | Speech and pronunciation | `speech_normalize`, `voice_speak`, `voice_tts`, `voice_status`, `voice_cancel`, `voice_power`, `pronunciation_read`, `pronunciation_replace`, `pronunciation_undo` |
 | Voice profiles | `voice_profile_check_take`, `voice_profile_create`, `voice_profile_list`, `voice_profile_test`, `voice_profile_delete` |
 
-Use `cyrano_hoard.client.DictationClient` from Python or `/cyrano-client.js` from a web app. For direct calls from another local browser origin, list the exact origin in `CYRANO_WEB_ORIGINS`. See the [dictation contract](docs/CONTRACT.md), [audio compatibility routes](docs/AUDIO-COMPATIBILITY.md) and [voice profile guide](docs/VOICE-PROFILES.md).
+Use `boltagon_hoard.client.DictationClient` from Python or `/boltagon-client.js` from a web app. For direct calls from another local browser origin, list the exact origin in `BOLTAGON_WEB_ORIGINS`. See the [dictation contract](docs/CONTRACT.md), [audio compatibility routes](docs/AUDIO-COMPATIBILITY.md) and [voice profile guide](docs/VOICE-PROFILES.md).
 
 ## Project layout
 
-- `cyrano_hoard/` contains the service, clients, dictation rules, audio workers and browser pages.
+- `boltagon_hoard/` contains the service, clients, dictation rules, audio workers and browser pages.
 - `docs/` contains the API contracts. `tests/` contains the test suite.
 
 ## Licence

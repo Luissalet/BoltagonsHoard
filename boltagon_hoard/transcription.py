@@ -221,7 +221,7 @@ class SpeechTranscription:
             if isinstance(source, Path):
                 result = self._common(source, arguments)
             else:
-                with tempfile.TemporaryDirectory(prefix="cyrano-dictation-") as folder:
+                with tempfile.TemporaryDirectory(prefix="boltagon-dictation-") as folder:
                     upload = Path(folder) / f"utterance{suffix}"
                     upload.write_bytes(source)
                     result = self._common(upload, arguments)

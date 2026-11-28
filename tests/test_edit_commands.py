@@ -10,10 +10,10 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 import pytest
 
-from cyrano_hoard import VERSION
-from cyrano_hoard.contract import Edit
-from cyrano_hoard.main import create_app
-from cyrano_hoard.rules import edits
+from boltagon_hoard import VERSION
+from boltagon_hoard.contract import Edit
+from boltagon_hoard.main import create_app
+from boltagon_hoard.rules import edits
 
 from conftest import BASE_URL
 
@@ -34,8 +34,8 @@ def response_schema():
 
 @pytest.fixture(autouse=True)
 def enable_deletion_for_historical_and_opt_in_cases(monkeypatch):
-    monkeypatch.setenv("CYRANO_DELETE_SENTENCE", "1")
-    monkeypatch.delenv("CYRANO_AUTO_DELETE_SENTENCE", raising=False)
+    monkeypatch.setenv("BOLTAGON_DELETE_SENTENCE", "1")
+    monkeypatch.delenv("BOLTAGON_AUTO_DELETE_SENTENCE", raising=False)
 
 
 @pytest.mark.parametrize("case", BANK, ids=lambda case: case["id"])
@@ -285,7 +285,7 @@ def test_deletion_postcondition_rejects_an_invalid_selector_offset(monkeypatch):
 
 
 def test_config_can_require_command_mode_for_direct_and_repeated_sentence_deletion(client, monkeypatch):
-    monkeypatch.setenv("CYRANO_AUTO_DELETE_SENTENCE", "0")
+    monkeypatch.setenv("BOLTAGON_AUTO_DELETE_SENTENCE", "0")
     delete = "Borra la última frase"
     before, after = "Inicio. Una. Dos.", "Inicio. Una."
     history = {"before": before, "after": after, "command": delete}
@@ -312,7 +312,7 @@ def test_config_can_require_command_mode_for_direct_and_repeated_sentence_deleti
 @pytest.mark.parametrize("mode", (None, "auto", "command"))
 @pytest.mark.parametrize("auto_flag", (None, "0", "1"))
 def test_global_disable_blocks_direct_deletion_and_replay(client, monkeypatch, global_flag, mode, auto_flag):
-    for key, value in (("CYRANO_DELETE_SENTENCE", global_flag), ("CYRANO_AUTO_DELETE_SENTENCE", auto_flag)):
+    for key, value in (("BOLTAGON_DELETE_SENTENCE", global_flag), ("BOLTAGON_AUTO_DELETE_SENTENCE", auto_flag)):
         if value is None:
             monkeypatch.delenv(key, raising=False)
         else:
@@ -352,7 +352,7 @@ def test_global_disable_blocks_direct_deletion_and_replay(client, monkeypatch, g
     ("Repite lo anterior", "Marco. Fin.", {"before": "Marco.", "after": "Marco. Fin."}, "Marco. Fin. Fin."),
 ))
 def test_default_keeps_other_orders_enabled(client, monkeypatch, mode, text, draft, history, expected):
-    monkeypatch.delenv("CYRANO_DELETE_SENTENCE", raising=False)
+    monkeypatch.delenv("BOLTAGON_DELETE_SENTENCE", raising=False)
     context = {"draft": draft, "edit_mode": mode}
     if history is not None:
         context["edit_history"] = history

@@ -1,4 +1,15 @@
-# Cyrano dictation v0
+# Boltagon dictation v0
+
+The Hub publishes this app as `boltagon`. During the transition the Hub accepts
+`cyrano` as an input alias and reports its use in the log. The health endpoint
+publishes `id: "boltagon"` and keeps the established `service: "cyrano-hoard"`
+probe. Request and response versions stay `cyrano.dictation/v0` so deployed
+clients can keep sending and reading the same payloads.
+
+Use the `boltagon_hoard.client` Python import and `/boltagon-client.js` module.
+The old public Python client import, console commands and module URL continue
+to work and log their use. `x-boltagon-role` is the preferred field hint.
+Existing schemas using `x-cyrano-role` are still accepted.
 
 Use **POST /api/dictation/understand** for a single utterance or open a session to accumulate fields. Both paths return a [dictation result](dictation-v0.schema.json). The [request schema](dictation-v0.request.schema.json) describes the standalone endpoint.
 
@@ -45,7 +56,7 @@ Send exactly one of `text` and `audio`. Audio uses `{"mime_type":"audio/webm","d
 
 `language` defaults to `es-ES`. Vocabulary gives recognition hints. `context.contacts` and `context.accounts` can provide records with `id` and `name`. `context.field` can name the expected schema property, be `auto`, or use a transfer alias such as `amount`, `destination`, `concept`, or `source`.
 
-The optional `schema` is a JSON Schema 2020-12 object. Cyrano validates individual declared properties, including `enum`, numeric bounds, and supported formats such as `date` and `iban`. `missing` lists absent top-level `required` properties in declaration order. The caller validates cross-field constraints. When candidates span several fields, each affected field can carry one candidate. An ambiguous field can have an empty candidate list when its value is unresolved, as in “dos euros y pico” or “cincuenta euros, no, mejor”. Set the expected amount field while collecting a replacement from the user, for example `context.field: "amount"`, so “no, trece” proposes thirteen euros and an incomplete correction can clear the previous spoken amount. An omitted schema requests free dictation. Local schema references resolve within the submitted schema. Use the amount format and other parsing hints in the rule package for selection.
+The optional `schema` is a JSON Schema 2020-12 object. Boltagon validates individual declared properties, including `enum`, numeric bounds, and supported formats such as `date` and `iban`. `missing` lists absent top-level `required` properties in declaration order. The caller validates cross-field constraints. When candidates span several fields, each affected field can carry one candidate. An ambiguous field can have an empty candidate list when its value is unresolved, as in “dos euros y pico” or “cincuenta euros, no, mejor”. Set the expected amount field while collecting a replacement from the user, for example `context.field: "amount"`, so “no, trece” proposes thirteen euros and an incomplete correction can clear the previous spoken amount. An omitted schema requests free dictation. Local schema references resolve within the submitted schema. Use the amount format and other parsing hints in the rule package for selection.
 
 Each field contains its normalized `value` and a literal `quote` from the raw input. Manual values have a null quote. `confidence` is 0–1 when the engine can supply an estimate. Ambiguous choices arrive as `{"field":"destination_contact_id","candidates":["maria1","maria2"]}`. `changed` lists fields whose values were added, cleared, or replaced. `is_final` defaults to true. Explicit provisional input returns false. The optional `warnings` array carries machine-readable diagnostics for the latest turn, for example `invalid_iban` or `ambiguous_amount`.
 
@@ -69,7 +80,7 @@ Free dictation (omit `schema`) can propose an edit to the text snapshot in `cont
 | `dictation` | Treat the utterance as dictation, including phrases that sound like commands. |
 | `command` | Interpret the whole utterance as an edit. When the rules cannot interpret it, return an empty `text_clean` with a warning. |
 
-Last-sentence deletion is disabled by default in both `auto` and `command`. A recognized deletion or a replay of that deletion returns `edit_sentence_delete_disabled` (sentence deletion disabled), empty `text_clean` and no patches. Set `CYRANO_DELETE_SENTENCE=1` in the service environment to enable it. With the global option enabled, `CYRANO_AUTO_DELETE_SENTENCE=0` still reserves deletion and replay for `command`. Those utterances stay in dictation in `auto` while that option is `0`. The AUTO option defaults to `1`.
+Last-sentence deletion is disabled by default in both `auto` and `command`. A recognized deletion or a replay of that deletion returns `edit_sentence_delete_disabled` (sentence deletion disabled), empty `text_clean` and no patches. Set `BOLTAGON_DELETE_SENTENCE=1` in the service environment to enable it. With the global option enabled, `BOLTAGON_AUTO_DELETE_SENTENCE=0` still reserves deletion and replay for `command`. Those utterances stay in dictation in `auto` while that option is `0`. The AUTO option defaults to `1`. The previous `BOLTAGON_` settings remain input aliases and emit a deprecation warning.
 
 For example, `{"version":"cyrano.dictation/v0","text":"Cambia martes por jueves","context":{"draft":"🧭 El martes.","edit_mode":"command"}}` returns `text_clean: ""` and `edits: [{"op":"replace","start":5,"end":11,"text":"jueves"}]`. `raw_transcript` carries the original utterance. The patch offsets are half-open Unicode code points into the exact supplied draft. Apply patches only on a final result and against that same snapshot, in descending offset order. In JavaScript, use `Array.from(draft)` to translate code point offsets to slices.
 
@@ -131,7 +142,7 @@ The transcription `ms` covers preparation and recognition inside the speech adap
 
 `GET /api/health` exposes `stt.engine`, `stt.model`, `stt.gpu`, `stt.warm` and `stt.state`. Startup exercises free and structured dictation with local rules and schema validation. The worker loads `large-v3-turbo` on GPU 1 and runs two passes on synthetic audio with automatic language detection. The first runs the decoder with VAD off. The second initializes VAD with the usual request settings. Startup waits up to 20 seconds for the resident before allowing requests while warm-up continues. Health reports the active model, or the preferred model before loading, and keeps `warm:false` until that model completes both startup passes and initializes the short live transcription window when supported. If the preferred model fails, the worker tries `small` on the same GPU before using the common transcription service. Requests share one inference worker. A timeout drops queued work and is checked between decoded segments. `fallback:false` disables the common service while keeping the local model reserve.
 
-Production startup (`python -m cyrano_hoard` or `cyrano-hoard`) resolves the Hub address and passes an explicit `hub_client` to the app factory. On Windows the serving process starts at Above Normal CPU priority. Configure `CYRANO_CPU_PRIORITY` in the Hub's `launch_overrides.cyrano.env`. Set it to `normal` for Normal or `inherit` to keep the launcher's priority. The app can start if the OS refuses the change. Programmatic construction with `create_app(...)` or `ResidentSpeech.from_env(...)` defaults to `NO_HUB`. The resident reports `stt.state: "no_hub"` (sin Hub) when enabled, and skips GPU reservation, model load and startup warm-up. The common transcription service also requires a client. Each app sends both fallback transcription and cancellation to the injected client's Hub address with its own app token. Concurrent app instances do not share those credentials. The fallback starts one job on the explicit `funes` app and polls or cancels that same job. Audio without a resident or an explicit transcriber returns 503; text and session operations remain available. Tests can pass a `transcriber` or a `hub_client` double. A resident client double exposes `available` and `reserve(**options)`, which returns an unacquired lease.
+Production startup (`python -m boltagon_hoard` or `boltagon-hoard`) resolves the Hub address and passes an explicit `hub_client` to the app factory. On Windows the serving process starts at Above Normal CPU priority. Configure `BOLTAGON_CPU_PRIORITY` in the Hub's `launch_overrides.boltagon.env`. Set it to `normal` for Normal or `inherit` to keep the launcher's priority. The app can start if the OS refuses the change. Programmatic construction with `create_app(...)` or `ResidentSpeech.from_env(...)` defaults to `NO_HUB`. The resident reports `stt.state: "no_hub"` (sin Hub) when enabled, and skips GPU reservation, model load and startup warm-up. The common transcription service also requires a client. Each app sends both fallback transcription and cancellation to the injected client's Hub address with its own app token. Concurrent app instances do not share those credentials. The fallback starts one job on the explicit `funes` app and polls or cancels that same job. Audio without a resident or an explicit transcriber returns 503; text and session operations remain available. Tests can pass a `transcriber` or a `hub_client` double. A resident client double exposes `available` and `reserve(**options)`, which returns an unacquired lease.
 
 An optional `person_id` selects the pronunciation dictionary for audio. The dictation session keeps the identifier supplied on opening. Raw speech and the shared file tool use the dictionary's written terms as transcription hints. Text already recognised or typed stays subject to the ordinary dictation rules.
 
@@ -171,7 +182,7 @@ Session routes return `session_id`, `state`, `revision`, `expires_in_s`, `result
 
 ## Rules interface
 
-Provide `cyrano_hoard.rules.understand(text, *, language, vocabulary, schema, context)`. The mapping contains `text` and may contain plain extracted `fields`, `evidence` per field, `ambiguities` per field, `operations`, `confidence`, `field_confidence`, diagnostic `warnings`, and `retracted_fields` for explicitly rejected properties, including those with a replacement. Cyrano checks the values and evidence. If rules omit evidence for a valid field, the quote is the complete raw utterance. Cyrano rejects an explicit quote missing from the original text. It infers missing and changed fields from session state and the declared schema.
+Provide `boltagon_hoard.rules.understand(text, *, language, vocabulary, schema, context)`. The mapping contains `text` and may contain plain extracted `fields`, `evidence` per field, `ambiguities` per field, `operations`, `confidence`, `field_confidence`, diagnostic `warnings`, and `retracted_fields` for explicitly rejected properties, including those with a replacement. Boltagon checks the values and evidence. If rules omit evidence for a valid field, the quote is the complete raw utterance. Boltagon rejects an explicit quote missing from the original text. It infers missing and changed fields from session state and the declared schema.
 
 The simulated transfer can declare `source_account_id`, `destination_account_id`, `destination_contact_id`, `destination_iban`, `amount_cents`, and `concept`. The banking app applies its exactly-one destination condition and confirms independently.
 
@@ -181,20 +192,20 @@ The simulated transfer can declare `source_account_id`, `destination_account_id`
 Python accepts audio bytes with a MIME type or a local file path. Session methods use the same result envelope as HTTP.
 
 ```python
-from cyrano_hoard.client import DictationClient
+from boltagon_hoard.client import DictationClient
 
-with DictationClient() as cyrano:
-    result = cyrano.understand_text("doscientos euros para Lucía", schema=app_schema)
+with DictationClient() as boltagon:
+    result = boltagon.understand_text("doscientos euros para Lucía", schema=app_schema)
     print(result["text_clean"])
 ```
 
 The JavaScript module accepts a browser `Blob` for audio. Use the app's same-origin proxy as the base URL in an embedded page.
 
 ```js
-import { DictationClient } from "./cyrano-client.js";
+import { DictationClient } from "./boltagon-client.js";
 
-const cyrano = new DictationClient({ baseUrl: localProxy });
-const result = await cyrano.understandAudio(recording, { schema: appSchema });
+const boltagon = new DictationClient({ baseUrl: localProxy });
+const result = await boltagon.understandAudio(recording, { schema: appSchema });
 if (result.is_final) updateForm(result.fields, result.missing);
 ```
 

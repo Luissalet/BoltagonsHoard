@@ -5,13 +5,14 @@ from __future__ import annotations
 from array import array
 from dataclasses import dataclass
 from math import pi, sin
-from os import getenv
 from pathlib import Path
 from sys import byteorder
 from threading import Event
 from typing import Protocol
 
 from .hoard_link.lease import LeaseTimeout
+from . import APP_ID
+from .config import setting
 from .hub_client import HubClient
 
 
@@ -78,7 +79,7 @@ class VoiceEngine(Protocol):
 def reserve_voice_gpu(vram_mb: int, *, gpu: int, hub_client: HubClient):
     try:
         held = hub_client.reserve(
-            vram_mb=vram_mb, owner="cyrano", purpose="resident voice synthesis",
+            vram_mb=vram_mb, owner=APP_ID, purpose="resident voice synthesis",
             gpu=gpu, autostart=False, timeout_s=2,
         ).acquire()
     except LeaseTimeout as exc:
@@ -90,7 +91,7 @@ def reserve_voice_gpu(vram_mb: int, *, gpu: int, hub_client: HubClient):
 
 
 def check_voice_gpu_uuid(torch, ordinal: int) -> None:
-    expected = getenv("CYRANO_TTS_EXPECTED_GPU_UUID")
+    expected = setting("TTS_EXPECTED_GPU_UUID")
     if expected:
         actual = str(torch.cuda.get_device_properties(ordinal).uuid)
         if actual.lower().removeprefix("gpu-") != expected.lower().removeprefix("gpu-"):

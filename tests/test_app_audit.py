@@ -2,8 +2,8 @@ from contextlib import ExitStack
 
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import hub_audit, hub_client, main
-from cyrano_hoard.hoard_link import family
+from boltagon_hoard import hub_audit, hub_client, main
+from boltagon_hoard.hoard_link import family
 
 
 def test_audit_and_health_are_bound_to_each_app_even_with_no_hub(tmp_path, monkeypatch):
@@ -57,7 +57,7 @@ def test_audit_and_health_are_bound_to_each_app_even_with_no_hub(tmp_path, monke
         ("http://127.0.0.1:9/api/events", token_b), ("http://127.0.0.1:10/api/events", token_c),
     ]
     for _, _, event in calls:
-        assert event["type"] == "agent.call" and event["source"] == "cyrano"
+        assert event["type"] == "agent.call" and event["source"] == "boltagon"
         assert event["data"]["tool"] == "dictation_understand" and event["data"]["ok"] is True
         assert event["data"]["caller"] == "fixture" and event["data"]["session"] == "session-fixture"
         assert "text" not in event["data"]

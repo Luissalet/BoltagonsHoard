@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import VERSION, hub_client, voice as voice_service, voice_engine
-from cyrano_hoard.main import create_app
-from cyrano_hoard.voice import ResidentVoice
-from cyrano_hoard.voice_engine import VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
+from boltagon_hoard import VERSION, hub_client, voice as voice_service, voice_engine
+from boltagon_hoard.main import create_app
+from boltagon_hoard.voice import ResidentVoice
+from boltagon_hoard.voice_engine import VoiceLeaseUnavailable, VoiceSettings, VoiceStopped
 
 ES = VoiceSettings("default", "es-ES", 1.0)
 
@@ -265,7 +265,7 @@ def test_warmup_and_preload_use_the_same_normalizer(tmp_path):
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_vox_warmup_is_opt_in_and_does_not_enter_cache(tmp_path, monkeypatch, enabled):
-    from cyrano_hoard import voice as voice_module, vox_voice
+    from boltagon_hoard import voice as voice_module, vox_voice
 
     events = []
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from cyrano_hoard import VERSION, main
+from boltagon_hoard import VERSION, main
 
 SCHEMA = {
     "type": "object",

@@ -10,13 +10,13 @@ import pytest
 from fastapi.testclient import TestClient
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from cyrano_hoard import APP_ID, SERVICE, hub_client, main
-from cyrano_hoard.hoard_link import _hubclient, bridge, fam_media, family
-from cyrano_hoard.hoard_link.agentkit import AppError, Tool, ann
-from cyrano_hoard.mcp import _DisplayNameBridge
-from cyrano_hoard.voice import ResidentVoice
-from cyrano_hoard.voice_engine import ToneVoiceEngine
-from cyrano_hoard.voice_gateway import VoiceTtsArgs
+from boltagon_hoard import APP_ID, SERVICE, hub_client, main
+from boltagon_hoard.hoard_link import _hubclient, bridge, fam_media, family
+from boltagon_hoard.hoard_link.agentkit import AppError, Tool, ann
+from boltagon_hoard.mcp import _DisplayNameBridge
+from boltagon_hoard.voice import ResidentVoice
+from boltagon_hoard.voice_engine import ToneVoiceEngine
+from boltagon_hoard.voice_gateway import VoiceTtsArgs
 
 HUB = "http://127.0.0.1:9"
 ORIGIN = "http://127.0.0.1:59479"
@@ -106,8 +106,8 @@ def test_remapped_family_keeps_explicit_stt_and_uses_normalized_resident_tts(ope
     monkeypatch.setattr(fam_media._s, "default_link", no_link)
     monkeypatch.setattr(fam_media, "_local_speak", no_link)
     monkeypatch.setattr(fam_media, "_local_transcribe", no_link)
-    monkeypatch.setattr(fam_media, "FUNES", "cyrano")
-    monkeypatch.setattr(fam_media, "PROSPERO", "cyrano")
+    monkeypatch.setattr(fam_media, "FUNES", "boltagon")
+    monkeypatch.setattr(fam_media, "PROSPERO", "boltagon")
     voice = ResidentVoice(tmp_path / "voice", factory=RecordingTone, engine_id=ToneVoiceEngine.engine_id)
 
     with open_gateway(provider, resident_voice=voice) as client:
@@ -119,7 +119,7 @@ def test_remapped_family_keeps_explicit_stt_and_uses_normalized_resident_tts(ope
         ingress = []
 
         def consumer_route(app, tool, args, *, timeout):
-            assert app == "cyrano"
+            assert app == "boltagon"
             ingress.append(tool)
             response = call(client, tmp_path, tool, args)
             assert response.status_code == 200, response.text
@@ -307,7 +307,7 @@ def test_mcp_gateway_preserves_job_receipt_and_submission_uncertainty(open_gatew
         monkeypatch.setattr(bridge, "_get_blocking", get)
         monkeypatch.setattr(bridge, "_post", post)
         server = _DisplayNameBridge(
-            app=APP_ID, service=SERVICE, base_url=ORIGIN, package="cyrano_hoard", default_port=59479,
+            app=APP_ID, service=SERVICE, base_url=ORIGIN, package="boltagon_hoard", default_port=59479,
             token_file=tmp_path / "mcp-token", autostart=False,
         ).build_server()
 

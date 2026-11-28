@@ -3,7 +3,7 @@ from array import array
 
 import pytest
 
-from cyrano_hoard.voice_quality import PEAK_LIMIT, TARGET_RMS, LiveLeveler, TakeRejected, check_and_level
+from boltagon_hoard.voice_quality import PEAK_LIMIT, TARGET_RMS, LiveLeveler, TakeRejected, check_and_level
 
 RATE = 8000
 
@@ -26,7 +26,7 @@ def peak_limited_tone():
     (tone(1200) + bytes(RATE * 3) + tone(1200), "long_silence"),
     (array("h", [32767] * 1000).tobytes(), "clipping"),
     (tone(350) + tone(9000), "level_jump"),
-])
+], ids=["empty", "odd-bytes", "silent", "long-pause", "clipped", "level-jump"])
 def test_bad_synthesis_is_rejected(pcm, reason):
     with pytest.raises(TakeRejected, match=reason):
         check_and_level(pcm, RATE)
@@ -68,7 +68,7 @@ class Engine:
 
 
 def resident_for(tmp_path, engine, transcribe):
-    from cyrano_hoard.voice import ResidentVoice
+    from boltagon_hoard.voice import ResidentVoice
 
     return ResidentVoice(tmp_path, factory=lambda: engine, engine_id="quality-double",
                          check_takes=True, cache_transcriber=transcribe)
@@ -76,7 +76,7 @@ def resident_for(tmp_path, engine, transcribe):
 
 @pytest.mark.parametrize("reason", ["long_silence", "level_jump"])
 def test_bad_join_from_phrase_cache_plays_without_caching_the_combination(tmp_path, reason):
-    from cyrano_hoard.voice_engine import VoiceSettings
+    from boltagon_hoard.voice_engine import VoiceSettings
 
     engine = Engine([])
     voice = resident_for(tmp_path, engine, lambda *_: None)
@@ -104,7 +104,7 @@ def test_bad_join_from_phrase_cache_plays_without_caching_the_combination(tmp_pa
 
 
 def test_two_unusable_takes_fail_without_audio_or_cached_entry(tmp_path):
-    from cyrano_hoard.voice_engine import VoiceSettings
+    from boltagon_hoard.voice_engine import VoiceSettings
 
     engine = Engine([b"", b"\0"])
     voice = resident_for(tmp_path, engine, None)
@@ -122,7 +122,7 @@ def test_two_unusable_takes_fail_without_audio_or_cached_entry(tmp_path):
 def test_second_take_is_the_only_audio_published_and_cache_reuses_it(tmp_path):
     import hashlib
 
-    from cyrano_hoard.voice_engine import VoiceSettings
+    from boltagon_hoard.voice_engine import VoiceSettings
 
     accepted = tone(950)
     engine = Engine([b"", accepted])
@@ -151,7 +151,7 @@ def test_second_take_is_the_only_audio_published_and_cache_reuses_it(tmp_path):
 
 
 def test_transcript_mismatch_plays_first_take_and_only_keeps_the_job_wav(tmp_path):
-    from cyrano_hoard.voice_engine import VoiceSettings
+    from boltagon_hoard.voice_engine import VoiceSettings
 
     take = tone(900)
     engine = Engine([take])
@@ -169,7 +169,7 @@ def test_transcript_mismatch_plays_first_take_and_only_keeps_the_job_wav(tmp_pat
 
 
 def test_acoustically_valid_take_plays_without_transcriber_but_is_not_reused(tmp_path):
-    from cyrano_hoard.voice_engine import VoiceSettings
+    from boltagon_hoard.voice_engine import VoiceSettings
 
     engine = Engine([tone(900), tone(1300)])
     voice = resident_for(tmp_path, engine, lambda *_: None)
@@ -189,7 +189,7 @@ def test_acoustically_valid_take_plays_without_transcriber_but_is_not_reused(tmp
 def test_only_reusable_cache_waits_for_verification(tmp_path):
     from threading import Event
 
-    from cyrano_hoard.voice_engine import VoiceSettings
+    from boltagon_hoard.voice_engine import VoiceSettings
 
     verifying, finish = Event(), Event()
 
@@ -214,18 +214,18 @@ def test_only_reusable_cache_waits_for_verification(tmp_path):
 
 
 def test_cached_transcript_accepts_amount_format_but_keeps_value():
-    from cyrano_hoard.voice_quality import transcript_matches
+    from boltagon_hoard.voice_quality import transcript_matches
 
     assert transcript_matches("Confirma veinticinco euros.", "Confirma 25 €.", "es-ES")
     assert not transcript_matches("Confirma veinticinco euros.", "Confirma 27 €.", "es-ES")
 
 
-@pytest.mark.parametrize("tail,warning", [(bytes(RATE * 3), "long_silence"), (b"\0", "invalid_audio")])
+@pytest.mark.parametrize("tail,warning", [(bytes(RATE * 3), "long_silence"), (b"\0", "invalid_audio")], ids=["long-pause", "odd-bytes"])
 def test_inference_packets_play_before_acoustic_checks(tmp_path, monkeypatch, tail, warning):
     from threading import Event
 
-    from cyrano_hoard import voice as service
-    from cyrano_hoard.voice_engine import VoiceSettings
+    from boltagon_hoard import voice as service
+    from boltagon_hoard.voice_engine import VoiceSettings
 
     first_packet, finish = Event(), Event()
 
@@ -272,9 +272,9 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
     from fastapi.testclient import TestClient
     from mcp.shared.memory import create_connected_server_and_client_session
 
-    from cyrano_hoard.hoard_link import bridge as transport
-    from cyrano_hoard.main import create_app
-    from cyrano_hoard.mcp import _DisplayNameBridge
+    from boltagon_hoard.hoard_link import bridge as transport
+    from boltagon_hoard.main import create_app
+    from boltagon_hoard.mcp import _DisplayNameBridge
 
     port = 59543
     origin = f"http://127.0.0.1:{port}"
@@ -307,10 +307,10 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
     engine = Engine(takes)
     voice = resident_for(data / "cache", engine, lambda *_: next(transcripts))
     app = create_app(port, data_dir=data, resident_voice=voice)
-    bridge = _DisplayNameBridge(app="cyrano", service="cyrano-hoard", package="cyrano_hoard", default_port=port,
+    bridge = _DisplayNameBridge(app="boltagon", service="boltagon-hoard", package="boltagon_hoard", default_port=port,
                                base_url=origin, token_file=data / "mcp-token", autostart=False)
-    monkeypatch.delenv("CYRANO_TOKEN", raising=False)
-    monkeypatch.setenv("CYRANO_TOKEN_FILE", str(data / "mcp-token"))
+    monkeypatch.delenv("BOLTAGON_TOKEN", raising=False)
+    monkeypatch.setenv("BOLTAGON_TOKEN_FILE", str(data / "mcp-token"))
 
     with TestClient(app, base_url=origin) as browserless:
         def get(url, timeout):

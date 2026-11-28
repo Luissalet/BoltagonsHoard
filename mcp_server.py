@@ -1,6 +1,6 @@
 """Stdio entry point declared in the app manifest."""
 
-from cyrano_hoard.mcp import main
+from boltagon_hoard.mcp import main
 
 
 if __name__ == "__main__":

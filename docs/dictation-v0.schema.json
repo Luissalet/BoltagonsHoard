@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Cyrano dictation v0 result",
+  "title": "Boltagon dictation v0 result",
   "type": "object",
   "additionalProperties": false,
   "required": [

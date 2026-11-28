@@ -8,12 +8,12 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import hub_client, qwen_voice
-from cyrano_hoard.hub_client import HubClient
-from cyrano_hoard.main import create_app
-from cyrano_hoard.qwen_voice import QwenConfig, QwenVoiceEngine, WARM_TEXT, cuda_ordinal
-from cyrano_hoard.voice import ResidentVoice
-from cyrano_hoard.voice_engine import VoiceReference, VoiceSettings
+from boltagon_hoard import hub_client, qwen_voice
+from boltagon_hoard.hub_client import HubClient
+from boltagon_hoard.main import create_app
+from boltagon_hoard.qwen_voice import QwenConfig, QwenVoiceEngine, WARM_TEXT, cuda_ordinal
+from boltagon_hoard.voice import ResidentVoice
+from boltagon_hoard.voice_engine import VoiceReference, VoiceSettings
 
 GPU_UUID = "GPU-00112233-4455-6677-8899-aabbccddeeff"
 
@@ -122,7 +122,7 @@ def test_mask_mismatch_fails_before_reservation_or_torch(profile, mask, monkeypa
 
 
 def test_default_prewarm_executes_one_request_and_shared_routes_serve_qwen_pcm(profile, tmp_path, monkeypatch):
-    from cyrano_hoard import voice as voice_module
+    from boltagon_hoard import voice as voice_module
 
     class InferenceDouble(QwenVoiceEngine):
         """Run the adapter against the in-memory module doubles in this test."""
@@ -244,7 +244,7 @@ def test_profile_generation_removes_its_prompt_after_decoding(profile, tmp_path,
 
     engine = QwenVoiceEngine(profile)
     engine._model = SimpleNamespace(generate_voice_clone_streaming=infer, _voice_prompt_cache=prompts)
-    monkeypatch.setattr("cyrano_hoard.qwen_voice.pcm16le", lambda samples: b"\x34\x12")
+    monkeypatch.setattr("boltagon_hoard.qwen_voice.pcm16le", lambda samples: b"\x34\x12")
     assert engine.synthesize("Hello.", VoiceSettings("profile:synthetic", "en", 1.0, reference), Event()) == b"\x34\x12"
     assert set(prompts) == {default_key}
 

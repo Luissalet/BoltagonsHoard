@@ -22,7 +22,7 @@ coincidencia exacta. Los candidatos ambiguos quedan sin valor seleccionado.
 `context.field` acepta el nombre exacto de la propiedad o uno de `amount`,
 `destination`, `source` y `concept`. `aliases` y `title` en la propiedad
 permiten usar una etiqueta hablada como «importe» o «fecha». Para personalizar
-los nombres de una transferencia se puede declarar `x-cyrano-role` con
+los nombres de una transferencia se puede declarar `x-boltagon-role` con
 `amount`, `destination`, `source` o `concept` y el formato de la tabla.
 Por ejemplo, `importe_cent` con formato `amount_cents` y `origen` con formato
 `account` y rol `source`.
@@ -55,8 +55,8 @@ intervención. Se puede indicar `context.edit_mode` con `auto`, `dictation` o
 literal, poner texto en mayúsculas, deshacer y repetir. El borrado de la
 última frase está desactivado por defecto en `auto` y `command`. La orden y
 su repetición devuelven `edit_sentence_delete_disabled` (borrado de frase
-desactivado) con cero parches. `CYRANO_DELETE_SENTENCE=1` activa el borrado.
-Una vez activado, `CYRANO_AUTO_DELETE_SENTENCE=0` lo reserva para `command`
+desactivado) con cero parches. `BOLTAGON_DELETE_SENTENCE=1` activa el borrado.
+Una vez activado, `BOLTAGON_AUTO_DELETE_SENTENCE=0` lo reserva para `command`
 y conserva esas intervenciones como dictado en `auto`.
 El cliente conserva el borrador y el historial y aplica los parches sobre la
 misma versión del texto. Las peticiones de estilo conservan la vía de
@@ -102,10 +102,10 @@ revisión en `tests/fixtures/edit_commands_reviews_es.json`.
 
 ## Evaluación sin audio
 
-Desde el directorio del proyecto, `python -m cyrano_hoard.rules.benchmark`
+Desde el directorio del proyecto, `python -m boltagon_hoard.rules.benchmark`
 ejecuta el banco a través de la API en memoria. `--output` guarda un JSON
 detallado en la ruta indicada. Para comparar otra revisión usa
-`python cyrano_hoard/rules/benchmark.py --target RUTA_DE_LA_REVISION`.
+`python boltagon_hoard/rules/benchmark.py --target RUTA_DE_LA_REVISION`.
 El banco usa frases sintéticas y transcripciones de prueba, contactos ficticios
 e IBAN de prueba.
 Cuenta aciertos por categoría y campo, errores de palabra y carácter,
@@ -122,14 +122,14 @@ a decimal phrase or an explicit amount cue. Unclear amounts remain unset and
 return an ambiguity with available exact candidates and a diagnostic code.
 Relative dates require an ISO reference date.
 The API validates schema constraints and can accumulate proposals in a session.
-Run `python -m cyrano_hoard.rules.benchmark` to evaluate the text-only API.
+Run `python -m boltagon_hoard.rules.benchmark` to evaluate the text-only API.
 Free mode proposes draft edits for replacing a unique literal, uppercasing
 text, undoing and repeating. Set `context.edit_mode` to `auto`, `dictation` or
 `command`. The caller owns the draft and its history. Last-sentence deletion
 and replay of that deletion are disabled by default in `auto` and `command`.
 They return `edit_sentence_delete_disabled` with no patches. Set
-`CYRANO_DELETE_SENTENCE=1` to enable them. With that option enabled,
-`CYRANO_AUTO_DELETE_SENTENCE=0` still requires `command` for deletion and its
+`BOLTAGON_DELETE_SENTENCE=1` to enable them. With that option enabled,
+`BOLTAGON_AUTO_DELETE_SENTENCE=0` still requires `command` for deletion and its
 replay.
 For an automatic substitution, quote the full replacement, or use a compact
 value with a quoted target or a target of the same type. Labels such as
@@ -144,4 +144,4 @@ The [v0 contract](../../docs/CONTRACT.md#draft-edit-commands) specifies patch
 offsets, history and diagnostics. The Spanish command bank in
 `tests/fixtures/edit_commands_es.json` checks classification, patches and the
 resulting draft through the HTTP contract. Microphone accuracy requires an
-audio benchmark.
+audio benchmark. Draft rewrites are also outside the text benchmark.

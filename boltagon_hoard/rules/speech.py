@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from collections.abc import Callable, Iterator, Mapping
 from datetime import date
@@ -14,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 from unicodedata import category, normalize
 
+from ..config import setting
 from ..hoard_link.idcheck import _IBAN_LENGTHS, luhn_ok
 from .pronunciation import MARKER, MAX_TOTAL_PAUSE_MS, InvalidSpeechMarkup, parse_control
 from .speech_numbers import cardinal, digits, number_parts, ordinal, say_number, signed
@@ -678,7 +678,7 @@ def _load_pronunciations(
 
 
 def _normalize_plain(text: str, locale: Language) -> str:
-    path = Path(os.environ.get("CYRANO_SPEECH_PRONUNCIATIONS") or _DEFAULT_LEXICON)
+    path = Path(setting("SPEECH_PRONUNCIATIONS") or _DEFAULT_LEXICON)
     tokens, aliases, dictionary = _load_pronunciations(
         path, path.stat().st_mtime_ns, "es" if locale == "es-ES" else "en",
     )

@@ -9,12 +9,12 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from cyrano_hoard import APP_ID, SERVICE, VERSION, rewrite
-from cyrano_hoard.contract import TextArguments
-from cyrano_hoard.hoard_link import _hubclient, bridge
-from cyrano_hoard.hub_client import HubClient
-from cyrano_hoard.main import create_app
-from cyrano_hoard.mcp import _DisplayNameBridge
+from boltagon_hoard import APP_ID, SERVICE, VERSION, rewrite
+from boltagon_hoard.contract import TextArguments
+from boltagon_hoard.hoard_link import _hubclient, bridge
+from boltagon_hoard.hub_client import HubClient
+from boltagon_hoard.main import create_app
+from boltagon_hoard.mcp import _DisplayNameBridge
 
 
 PORT = 58362
@@ -315,7 +315,7 @@ def test_explicit_rewrite_in_session_can_be_undone_and_preserves_typed_fields(tm
 
 def test_mcp_catalogue_and_agent_call_with_in_memory_transport(tmp_path, monkeypatch):
     model = FakeModel()
-    for name in ("CYRANO_TOKEN", "CYRANO_TOKEN_FILE"):
+    for name in ("BOLTAGON_TOKEN", "BOLTAGON_TOKEN_FILE", "CYRANO_TOKEN", "CYRANO_TOKEN_FILE"):
         monkeypatch.delenv(name, raising=False)
     app = create_app(PORT, data_dir=tmp_path, rewrite_model=model)
     with TestClient(app, base_url=BASE_URL) as client:
@@ -329,7 +329,7 @@ def test_mcp_catalogue_and_agent_call_with_in_memory_transport(tmp_path, monkeyp
         monkeypatch.setattr(bridge, "_get_blocking", get)
         monkeypatch.setattr(bridge, "_post", post)
         server = _DisplayNameBridge(
-            app=APP_ID, service=SERVICE, package="cyrano_hoard", default_port=PORT, base_url=BASE_URL,
+            app=APP_ID, service=SERVICE, package="boltagon_hoard", default_port=PORT, base_url=BASE_URL,
             autostart=False, token_file=tmp_path / "mcp-token",
         ).build_server()
 

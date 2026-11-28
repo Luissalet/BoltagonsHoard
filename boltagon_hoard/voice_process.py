@@ -16,6 +16,7 @@ from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from time import monotonic
 
+from .config import setting
 from .hub_client import HubClient
 from .voice_engine import (MAX_VOICE_IPC_MESSAGE, VoiceDurationExceeded, VoiceHubUnavailable, VoiceSettings, VoiceStopped,
                            VoiceWorkerUnavailable, reserve_voice_gpu)
@@ -30,9 +31,9 @@ LOG = logging.getLogger(__name__)
 
 
 def configured_timeout(name: str, default: float) -> float:
-    seconds = float(os.getenv(name, str(default)))
+    seconds = float(setting(name, str(default)))
     if not math.isfinite(seconds) or not 0.1 <= seconds <= 900:
-        raise ValueError(f"{name} must be between 0.1 and 900 seconds")
+        raise ValueError(f"BOLTAGON_{name} must be between 0.1 and 900 seconds")
     return seconds
 
 

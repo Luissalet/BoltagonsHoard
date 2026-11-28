@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import VERSION, main, resident_stt, transcription
+from boltagon_hoard import VERSION, main, resident_stt, transcription
 
 ORIGIN = "http://127.0.0.1:59452"
 AUDIO = {"mime_type": "audio/webm;codecs=opus", "data_base64": base64.b64encode(b"synthetic").decode()}
@@ -420,8 +420,8 @@ def test_gpu_zero_and_remapped_ordinals_never_start_model(tmp_path, monkeypatch)
         attempts.append(options)
         raise AssertionError("GPU lease must not be requested")
 
-    monkeypatch.setenv("CYRANO_STT_ENABLED", "1")
-    monkeypatch.setenv("CYRANO_STT_GPU", "0")
+    monkeypatch.setenv("BOLTAGON_STT_ENABLED", "1")
+    monkeypatch.setenv("BOLTAGON_STT_GPU", "0")
     zero = resident_stt.ResidentSpeech.from_env(tmp_path)
     assert zero.health()["state"] == "disabled" and zero.gpu is None
     zero.close()
@@ -443,7 +443,7 @@ def test_loader_registers_cuda_packages_before_creating_float16_model(tmp_path, 
     monkeypatch.setattr(resident_stt, "cuda_dll_dirs", lambda: ["synthetic-cuda-bin"])
     monkeypatch.setattr(resident_stt.os, "add_dll_directory",
                         lambda path: events.append(("dll", path)) or handle, raising=False)
-    monkeypatch.setitem(sys.modules, "cyrano_hoard.live_whisper", SimpleNamespace(
+    monkeypatch.setitem(sys.modules, "boltagon_hoard.live_whisper", SimpleNamespace(
         LiveWhisperModel=lambda name, **options: events.append((name, options)) or "model",
     ))
     assert resident_stt.load_model("small", tmp_path, 1) == "model"
@@ -483,7 +483,7 @@ def test_cuda_failure_while_consuming_segments_releases_model(tmp_path, monkeypa
 def test_startup_runs_a_complete_decode_before_reporting_warm(tmp_path, monkeypatch):
     import wave
 
-    monkeypatch.delenv("CYRANO_STT_PREWARM", raising=False)
+    monkeypatch.delenv("BOLTAGON_STT_PREWARM", raising=False)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     entered, release, ready = Event(), Event(), Event()
     loads, decodes = [], []
@@ -592,10 +592,10 @@ def test_live_decoder_initializes_its_window_before_reporting_warm(tmp_path, mon
 
 
 def test_default_model_fallthrough_uses_small_before_common(tmp_path, monkeypatch):
-    for setting in ("CUDA_VISIBLE_DEVICES", "CYRANO_STT_MODEL", "CYRANO_STT_FALLBACK_MODEL",
-                    "CYRANO_STT_MODEL_DIR", "CYRANO_STT_GPU"):
+    for setting in ("CUDA_VISIBLE_DEVICES", "BOLTAGON_STT_MODEL", "BOLTAGON_STT_FALLBACK_MODEL",
+                    "BOLTAGON_STT_MODEL_DIR", "BOLTAGON_STT_GPU"):
         monkeypatch.delenv(setting, raising=False)
-    monkeypatch.setenv("CYRANO_STT_ENABLED", "1")
+    monkeypatch.setenv("BOLTAGON_STT_ENABLED", "1")
     loads, leases = [], []
 
     def reserve(**args):
@@ -706,7 +706,7 @@ def test_expired_partial_stops_consumption_after_first_native_segment(tmp_path, 
 
 
 def test_route_distinguishes_lease_timeout_from_failed_inference(tmp_path, monkeypatch):
-    from cyrano_hoard.hoard_link.lease import LeaseTimeout
+    from boltagon_hoard.hoard_link.lease import LeaseTimeout
 
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
 
@@ -814,7 +814,7 @@ def test_common_fallback_identifies_queue_budget_expiry_without_a_duplicate_deco
 
 
 def test_startup_grace_expiry_does_not_queue_the_first_request_behind_warmup(tmp_path, monkeypatch):
-    monkeypatch.setenv("CYRANO_STT_PREWARM", "1")
+    monkeypatch.setenv("BOLTAGON_STT_PREWARM", "1")
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(main, "STT_STARTUP_WAIT_S", 0.05)
     loading, release = Event(), Event()

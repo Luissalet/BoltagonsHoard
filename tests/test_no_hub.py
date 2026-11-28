@@ -7,9 +7,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import __main__ as cli
-from cyrano_hoard import hub_client, main, resident_stt
-from cyrano_hoard.hoard_link import family
+from boltagon_hoard import __main__ as cli
+from boltagon_hoard import hub_client, main, resident_stt
+from boltagon_hoard.hoard_link import family
 
 PORT = 59478
 ORIGIN = f"http://127.0.0.1:{PORT}"
@@ -18,9 +18,9 @@ AUDIO = {"mime_type": "audio/wav", "data_base64": base64.b64encode(b"fixture").d
 
 @pytest.fixture
 def configured_stt(monkeypatch):
-    monkeypatch.setenv("CYRANO_STT_ENABLED", "1")
-    monkeypatch.setenv("CYRANO_STT_PREWARM", "1")
-    monkeypatch.setenv("CYRANO_STT_GPU", "1")
+    monkeypatch.setenv("BOLTAGON_STT_ENABLED", "1")
+    monkeypatch.setenv("BOLTAGON_STT_PREWARM", "1")
+    monkeypatch.setenv("BOLTAGON_STT_GPU", "1")
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
 
 
@@ -84,10 +84,10 @@ def test_default_app_and_stt_lifecycle_never_open_a_socket(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("engine_id", ["qwen3-tts", "voxcpm2"])
 def test_voice_without_hub_uses_no_sockets_or_gpu_on_startup(engine_id, tmp_path, monkeypatch, configured_stt):
-    from cyrano_hoard.qwen_voice import QwenConfig, QwenVoiceEngine
-    from cyrano_hoard.voice import ResidentVoice, VoiceError
-    from cyrano_hoard.voice_engine import VoiceHubUnavailable, VoiceSettings
-    from cyrano_hoard.vox_voice import VoxConfig, VoxVoiceEngine
+    from boltagon_hoard.qwen_voice import QwenConfig, QwenVoiceEngine
+    from boltagon_hoard.voice import ResidentVoice, VoiceError
+    from boltagon_hoard.voice_engine import VoiceHubUnavailable, VoiceSettings
+    from boltagon_hoard.vox_voice import VoxConfig, VoxVoiceEngine
 
     config, backend = (QwenConfig, QwenVoiceEngine) if engine_id == "qwen3-tts" else (VoxConfig, VoxVoiceEngine)
     monkeypatch.setenv("CYRANO_TTS_ENGINE", engine_id)
@@ -164,10 +164,10 @@ def test_voice_without_hub_uses_no_sockets_or_gpu_on_startup(engine_id, tmp_path
 
 
 def test_only_cli_wires_the_resolved_hub_and_its_common_fallback(tmp_path, monkeypatch, configured_stt):
-    monkeypatch.setenv("CYRANO_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("CYRANO_STT_PREWARM", "0")
-    monkeypatch.setenv("CYRANO_STT_MODEL", "large-v3-turbo")
-    monkeypatch.setenv("CYRANO_STT_FALLBACK_MODEL", "small")
+    monkeypatch.setenv("BOLTAGON_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("BOLTAGON_STT_PREWARM", "0")
+    monkeypatch.setenv("BOLTAGON_STT_MODEL", "large-v3-turbo")
+    monkeypatch.setenv("BOLTAGON_STT_FALLBACK_MODEL", "small")
     resolved = "http://127.0.0.1:9"
     calls = []
 

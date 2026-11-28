@@ -8,11 +8,11 @@ import wave
 import pytest
 from fastapi.testclient import TestClient
 
-from cyrano_hoard import VERSION
-from cyrano_hoard.main import create_app
-from cyrano_hoard.rules.speech import normalize_for_speech, prepare_for_synthesis
-from cyrano_hoard.voice import ResidentVoice, split_text
-from cyrano_hoard.voice_engine import ToneVoiceEngine
+from boltagon_hoard import VERSION
+from boltagon_hoard.main import create_app
+from boltagon_hoard.rules.speech import normalize_for_speech, prepare_for_synthesis
+from boltagon_hoard.voice import ResidentVoice, split_text
+from boltagon_hoard.voice_engine import ToneVoiceEngine
 
 PORT = 59647
 ORIGIN = f"http://127.0.0.1:{PORT}"

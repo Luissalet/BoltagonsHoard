@@ -8,10 +8,10 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from cyrano_hoard import speech_stream
-from cyrano_hoard.main import create_app
-from cyrano_hoard.resident_stt import LiveSpeechPhases, ResidentUnavailable
-from cyrano_hoard.speech_stream import VERSION
+from boltagon_hoard import speech_stream
+from boltagon_hoard.main import create_app
+from boltagon_hoard.resident_stt import LiveSpeechPhases, ResidentUnavailable
+from boltagon_hoard.speech_stream import VERSION
 
 URL = "ws://127.0.0.1:18738/api/speech/stream"
 ORIGIN = "http://127.0.0.1:18738"
@@ -45,7 +45,8 @@ class Resident:
 
 @pytest.fixture
 def service(tmp_path, monkeypatch):
-    monkeypatch.setenv("CYRANO_TTS_ENABLED", "0")
+    monkeypatch.setenv("BOLTAGON_TTS_ENGINE", "off")
+    monkeypatch.delenv("BOLTAGON_WEB_ORIGINS", raising=False)
     monkeypatch.delenv("CYRANO_WEB_ORIGINS", raising=False)
     resident = Resident()
     family_calls = []
@@ -275,7 +276,7 @@ def test_resident_failure_is_typed_when_final_fallback_is_disabled(service):
 def test_live_encoder_limits_only_right_padding(monkeypatch):
     whisper = pytest.importorskip("faster_whisper")
     np = pytest.importorskip("numpy")
-    from cyrano_hoard.live_whisper import LiveWhisperModel
+    from boltagon_hoard.live_whisper import LiveWhisperModel
 
     monkeypatch.setattr(whisper.WhisperModel, "encode", lambda _, features: features)
     model = LiveWhisperModel.__new__(LiveWhisperModel)
@@ -295,7 +296,7 @@ def test_live_encoder_limits_only_right_padding(monkeypatch):
 
 def test_live_decoder_checks_cancellation_before_generating(monkeypatch):
     whisper = pytest.importorskip("faster_whisper")
-    from cyrano_hoard.live_whisper import LiveWhisperModel
+    from boltagon_hoard.live_whisper import LiveWhisperModel
 
     calls = []
     monkeypatch.setattr(whisper.WhisperModel, "generate_with_fallback", lambda *_: calls.append("decode") or "result")

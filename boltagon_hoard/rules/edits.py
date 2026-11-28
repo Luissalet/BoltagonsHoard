@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 import re
 from typing import Literal
 import unicodedata
 
+from ..config import setting
 from ..contract import Edit
 from .clean import mask_quotes, unquote
 
@@ -434,9 +434,9 @@ def _direct_edit(command: Command, draft: str) -> tuple[Edit | None, str | None]
 
 
 def _sentence_delete_policy(mode: str) -> Literal["disabled", "dictation", "enabled"]:
-    if os.getenv("CYRANO_DELETE_SENTENCE") != "1":
+    if setting("DELETE_SENTENCE") != "1":
         return "disabled"
-    if mode == "auto" and os.getenv("CYRANO_AUTO_DELETE_SENTENCE", "1") == "0":
+    if mode == "auto" and setting("AUTO_DELETE_SENTENCE", "1") == "0":
         return "dictation"
     return "enabled"
 
