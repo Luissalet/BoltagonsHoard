@@ -53,7 +53,10 @@ def _serve(app, *, host: str, port: int) -> None:
             app.state.request_voice_close(force=self.should_exit)
             super().handle_exit(sig, frame)
 
-    config = uvicorn.Config(app, host=host, port=port, log_level="warning", log_config=None)
+    config = uvicorn.Config(
+        app, host=host, port=port, log_level="warning", log_config=None,
+        ws_max_size=256 * 1024, ws_max_queue=8,
+    )
     LocalServer(config).run()
 
 

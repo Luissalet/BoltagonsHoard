@@ -314,13 +314,13 @@ def test_loader_registers_cuda_packages_before_creating_float16_model(tmp_path, 
     monkeypatch.setattr(resident_stt, "cuda_dll_dirs", lambda: ["synthetic-cuda-bin"])
     monkeypatch.setattr(resident_stt.os, "add_dll_directory",
                         lambda path: events.append(("dll", path)) or handle, raising=False)
-    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(
-        WhisperModel=lambda name, **options: events.append((name, options)) or "model",
+    monkeypatch.setitem(sys.modules, "cyrano_hoard.live_whisper", SimpleNamespace(
+        LiveWhisperModel=lambda name, **options: events.append((name, options)) or "model",
     ))
     assert resident_stt.load_model("small", tmp_path, 1) == "model"
     assert events == [("dll", "synthetic-cuda-bin"), ("small", {
         "device": "cuda", "device_index": 1, "compute_type": "float16",
-        "download_root": str(tmp_path), "local_files_only": True, "num_workers": 1,
+        "download_root": str(tmp_path), "local_files_only": True, "cpu_threads": 1, "num_workers": 1,
     })]
     assert resident_stt._DLL_HANDLES["synthetic-cuda-bin"] is handle
 

@@ -108,6 +108,8 @@ Speech and text use the same rules. The existing HTTP endpoint, Python and JavaS
 
 ## Speech transcription
 
+Use [the live speech WebSocket](SPEECH-STREAM.md) for utterance partials and finals while recording.
+
 Use `POST /api/speech/transcribe` or the read-only MCP tool `speech_transcribe` for speech to text. Send either the base64 audio object above or `path` for an absolute shared audio file. HTTP callers sending a path must provide the family's bearer token.
 
 The optional arguments are `language`, `vocabulary`, `context`, `initial_prompt`, `vad` (default true), `fallback` (default true) and `timeout_s` (0.5–45). Context contact and account names become recognition hints. The resident engine applies distinct initial prompts and hotwords. When both contain identical text, the engine receives it once as hotwords, which also carry those hints into later windows. With `vad:true`, it uses the same 500 ms silence threshold as the family recognizer to trim quiet intervals before decoding. The response reports the original clip duration. A caller that handles its own fallback can pass `fallback:false`.

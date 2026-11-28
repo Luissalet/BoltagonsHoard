@@ -134,6 +134,9 @@ class SpeechTranscription:
         self.private_audio_root = private_audio_root
         self.pronunciations = pronunciations
 
+    def audio_bytes(self, content: bytes, suffix: str, options: SpeechOptions, **settings) -> SpeechResult:
+        return self._recognize(content, suffix, options, start=perf_counter(), **settings)
+
     def upload(self, audio: Audio, options: SpeechOptions, **settings) -> SpeechResult:
         start = perf_counter()
         content, suffix = _decode_upload(audio)
@@ -158,7 +161,10 @@ class SpeechTranscription:
             self.cancel_common(result["job_id"])
         return result
 
-    def _recognize(self, source, suffix, options, *, start, initial_prompt="", vad=True, fallback=True, timeout_s=TIMEOUT_S):
+    def _recognize(
+        self, source, suffix, options, *, start, initial_prompt="", vad=True,
+        fallback=True, timeout_s=TIMEOUT_S, streaming=False, stop=None, live_phases=None,
+    ):
         language = options.language.partition("-")[0].partition("_")[0].lower()
         words = self.pronunciations(options.person_id) if options.person_id and self.pronunciations else {}
         prompt, hotwords = _hints(options, initial_prompt, words)
@@ -176,13 +182,17 @@ class SpeechTranscription:
                     content = source
             except OSError as exc:
                 raise _invalid_audio("The audio file cannot be read.") from exc
-            attempt = ResidentAttempt()
+            attempt = ResidentAttempt(live_phases=live_phases)
             resident_start = perf_counter()
             trace.input_ms = (resident_start - start) * 1000
             try:
+                resident_options = {"beam_size": 1, "streaming": True} if streaming else {}
+                if stop is not None:
+                    resident_options["stop"] = stop
                 text, spoken, duration = self.resident.recognize(
                     content, language=language, prompt=prompt, hotwords=hotwords, vad=vad, attempt=attempt,
                     timeout=min(RESIDENT_WAIT_S, timeout_s / 2 if fallback else timeout_s),
+                    **resident_options,
                 )
             except ResidentUnavailable as exc:
                 cause = str(exc)

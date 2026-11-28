@@ -7,9 +7,10 @@ import logging
 import os
 import wave
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic
 
 from .hoard_link.lease import LeaseError, LeaseTimeout
@@ -29,11 +30,19 @@ class ResidentUnavailable(Exception):
 
 
 @dataclass
+class LiveSpeechPhases:
+    prepare_ms: float | None = None
+    encoder_ms: float | None = None
+    decoder_ms: float | None = None
+
+
+@dataclass
 class ResidentAttempt:
     queued_at: float | None = None
     started_at: float | None = None
     model: str | None = None
     fallback_reason: str | None = None
+    live_phases: LiveSpeechPhases | None = None
 
     @property
     def queue_ms(self) -> float | None:
@@ -49,11 +58,11 @@ def load_model(model: str, models_dir: Path, gpu: int):
         for folder in cuda_dll_dirs():
             if folder not in _DLL_HANDLES and hasattr(os, "add_dll_directory"):
                 _DLL_HANDLES[folder] = os.add_dll_directory(folder)
-    from faster_whisper import WhisperModel
+    from .live_whisper import LiveWhisperModel
 
-    return WhisperModel(
+    return LiveWhisperModel(
         model, device="cuda", device_index=gpu, compute_type="float16",
-        download_root=str(models_dir), local_files_only=True, num_workers=1,
+        download_root=str(models_dir), local_files_only=True, cpu_threads=1, num_workers=1,
     )
 
 
@@ -119,8 +128,14 @@ class ResidentSpeech:
         # Bypass VAD once to actually run the decoder, then initialize normal VAD and prompt handling.
         self._infer(audio, "es", "Confirmación", "Confirmación", False, None)
         self._infer(audio, "es", "Confirmación", "Confirmación", True, None)
+        if getattr(self._model, "live_window", None) is not None:
+            self._infer(audio, "es", "Confirmación", "Confirmación", False, None, beam_size=1, streaming=True)
 
-    def recognize(self, audio: bytes, *, language, prompt, hotwords, vad, timeout, attempt: ResidentAttempt | None = None):
+    def recognize(
+        self, audio: bytes, *, language, prompt, hotwords, vad, timeout,
+        attempt: ResidentAttempt | None = None, beam_size: int = 5, streaming: bool = False,
+        stop: Event | None = None,
+    ):
         if self._state == "disabled":
             raise ResidentUnavailable("resident_disabled")
         if self._state == "no_hub":
@@ -136,7 +151,10 @@ class ResidentSpeech:
             attempt.started_at = monotonic()
             if attempt.started_at >= deadline:
                 raise ResidentUnavailable("resident_queue_timeout")
-            return self._infer(audio, language, prompt, hotwords, vad, deadline, attempt=attempt)
+            return self._infer(
+                audio, language, prompt, hotwords, vad, deadline,
+                attempt=attempt, beam_size=beam_size, streaming=streaming, stop=stop,
+            )
 
         future = self.executor.submit(run)
         try:
@@ -184,37 +202,69 @@ class ResidentSpeech:
         self._active_name = name
         self._state = "warming"
 
-    def _decode(self, audio, language, prompt, hotwords, vad, deadline):
-        _check_deadline(deadline)
+    def _decode(
+        self, audio, language, prompt, hotwords, vad, deadline, *,
+        beam_size=5, streaming=False, stop=None, live_phases=None,
+    ):
+        def check():
+            if stop is not None and stop.is_set():
+                raise ResidentUnavailable("resident_superseded")
+            _check_deadline(deadline)
+
+        check()
+        prepared_at = monotonic() if live_phases is not None else None
+        encoder_before = (live_phases.encoder_ms or 0.0) if live_phases is not None else 0.0
         prompt = (prompt or "").strip()
         hotwords = (hotwords or "").strip()
-        # Identical context would be encoded twice in the first window. Hotwords also reach later windows.
+        # Hotwords also reach later windows, so use them when the first-window hints match.
         initial_prompt = prompt if prompt and prompt != hotwords else None
+        source = io.BytesIO(audio)
+        window = nullcontext()
+        options = {}
         try:
-            segments, info = self._model.transcribe(
-                io.BytesIO(audio), language=None if language == "auto" else language, beam_size=5,
-                # Use the same minimum silence as the family recognizer for short utterances.
-                vad_filter=vad, vad_parameters={"min_silence_duration_ms": 500} if vad else None,
-                word_timestamps=False, condition_on_previous_text=False,
-                initial_prompt=initial_prompt, hotwords=hotwords or None,
-            )
-            parts = []
-            try:
-                for segment in segments:
-                    _check_deadline(deadline)
-                    if part := segment.text.strip():
-                        parts.append(part)
-            finally:
-                close = getattr(segments, "close", None)
-                if close is not None:
-                    close()
+            if streaming:
+                options = {"temperature": 0.0}
+                live_window = getattr(self._model, "live_window", None)
+                if live_window is not None:
+                    # Streaming snapshots are normalized to signed 16-bit mono WAV.
+                    import numpy as np
+
+                    with wave.open(source, "rb") as wav:
+                        pcm = wav.readframes(wav.getnframes())
+                    source = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+                    window = live_window(len(source), check=check, phases=live_phases)
+            with window:
+                segments, info = self._model.transcribe(
+                    source, language=None if language == "auto" else language, beam_size=beam_size,
+                    vad_filter=vad, vad_parameters={"min_silence_duration_ms": 500} if vad else None,
+                    word_timestamps=False, condition_on_previous_text=False,
+                    initial_prompt=initial_prompt, hotwords=hotwords or None, **options,
+                )
+                if live_phases is not None:
+                    # Automatic language detection may have already run an encoder pass.
+                    encoder_ms = (live_phases.encoder_ms or 0.0) - encoder_before
+                    prepare_ms = max(0.0, (monotonic() - prepared_at) * 1000 - encoder_ms)
+                    live_phases.prepare_ms = (live_phases.prepare_ms or 0.0) + prepare_ms
+                parts = []
+                try:
+                    for segment in segments:
+                        check()
+                        if part := segment.text.strip():
+                            parts.append(part)
+                finally:
+                    close = getattr(segments, "close", None)
+                    if close is not None:
+                        close()
             return " ".join(parts), info.language, info.duration
-        except ValueError as exc:
+        except (ValueError, wave.Error) as exc:
             if deadline is not None:
                 raise ResidentUnavailable("resident_invalid_audio") from exc
             raise
 
-    def _infer(self, audio, language, prompt, hotwords, vad, deadline, *, attempt=None):
+    def _infer(
+        self, audio, language, prompt, hotwords, vad, deadline, *,
+        attempt=None, beam_size=5, streaming=False, stop=None,
+    ):
         if self._retry_at:
             if monotonic() < self._retry_at:
                 raise ResidentUnavailable(self._candidate_failure or "resident_unavailable")
@@ -233,9 +283,12 @@ class ResidentSpeech:
             try:
                 if self._model is None:
                     self._load(name)
-                result = self._decode(audio, language, prompt, hotwords, vad, deadline)
+                result = self._decode(
+                    audio, language, prompt, hotwords, vad, deadline, beam_size=beam_size, streaming=streaming, stop=stop,
+                    live_phases=attempt.live_phases if attempt is not None else None,
+                )
             except ResidentUnavailable as exc:
-                if str(exc) in ("resident_timeout", "resident_invalid_audio"):
+                if str(exc) in ("resident_timeout", "resident_invalid_audio", "resident_superseded"):
                     raise
                 failure = exc
                 self._candidate_failure = str(exc)
