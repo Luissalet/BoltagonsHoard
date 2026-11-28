@@ -125,11 +125,7 @@ class ResidentSpeech:
 
     def _warmup(self) -> None:
         audio = _warmup_audio()
-        # Bypass VAD once to actually run the decoder, then initialize normal VAD and prompt handling.
-        self._infer(audio, "es", "Confirmación", "Confirmación", False, None)
-        self._infer(audio, "es", "Confirmación", "Confirmación", True, None)
-        if getattr(self._model, "live_window", None) is not None:
-            self._infer(audio, "es", "Confirmación", "Confirmación", False, None, beam_size=1, streaming=True)
+        self._infer(audio, "auto", "Confirmación", "Confirmación", True, None, prewarm=True)
 
     def recognize(
         self, audio: bytes, *, language, prompt, hotwords, vad, timeout,
@@ -263,7 +259,7 @@ class ResidentSpeech:
 
     def _infer(
         self, audio, language, prompt, hotwords, vad, deadline, *,
-        attempt=None, beam_size=5, streaming=False, stop=None,
+        attempt=None, beam_size=5, streaming=False, stop=None, prewarm=False,
     ):
         if self._retry_at:
             if monotonic() < self._retry_at:
@@ -283,10 +279,15 @@ class ResidentSpeech:
             try:
                 if self._model is None:
                     self._load(name)
+                if prewarm:
+                    # VAD can discard the entire sample before it reaches the decoder.
+                    self._decode(audio, language, prompt, hotwords, False, deadline)
                 result = self._decode(
                     audio, language, prompt, hotwords, vad, deadline, beam_size=beam_size, streaming=streaming, stop=stop,
                     live_phases=attempt.live_phases if attempt is not None else None,
                 )
+                if prewarm and getattr(self._model, "live_window", None) is not None:
+                    self._decode(audio, "es", prompt, hotwords, False, deadline, beam_size=1, streaming=True)
             except ResidentUnavailable as exc:
                 if str(exc) in ("resident_timeout", "resident_invalid_audio", "resident_superseded"):
                     raise
