@@ -5,8 +5,13 @@ const maxBytes = 25 * 48_000 * 2 * 2 + 65_536;
 const copy = {
   es: {
     heading: "Grabación guiada",
-    intro: "Carga un WAV sintético por lectura. Los clips y el consentimiento se guardan en este equipo.",
-    file: "Toma sintética (WAV)", pick: "Elegir WAV", noFile: "Ningún fichero", level: "Nivel de voz", noise: "Ruido de fondo",
+    intro: "Graba una toma por lectura o carga un WAV. Las tomas y el consentimiento se guardan en este equipo.",
+    file: "Cargar toma (WAV)", pick: "Elegir WAV", noFile: "Ningún fichero", level: "Nivel de voz", noise: "Ruido de fondo",
+    source: "Origen de la voz", ownVoice: "Mi propia voz", syntheticVoice: "Voz sintética",
+    ownConsent: (purpose) => "Esta es mi propia voz, la grabo yo y autorizo su uso para " + (purpose || "la finalidad indicada") + " en este equipo.",
+    record: "Grabar toma", repeat: "Repetir toma", stop: "Parar grabación", requestMic: "Pidiendo acceso al micrófono…",
+    recording: "Grabando. Máximo 25 segundos.", micEmpty: "No hay audio. Repite la toma.",
+    micFailed: "Comprueba el permiso del micrófono y vuelve a intentarlo, o carga un WAV.",
     check: "Comprobar toma", discard: "Descartar toma", name: "Nombre del perfil",
     who: "Quién da el consentimiento", purpose: "Para qué se puede usar la voz",
     apps: "Otras aplicaciones autorizadas", appsHelp: "Identificadores separados por comas. Déjalo vacío para usar el perfil solo aquí.",
@@ -34,8 +39,13 @@ const copy = {
   },
   en: {
     heading: "Guided recording",
-    intro: "Load a synthetic WAV for each reading. Clips and consent are saved on this device.",
-    file: "Synthetic take (WAV)", pick: "Choose WAV", noFile: "No file chosen", level: "Voice level", noise: "Background noise",
+    intro: "Record one take per reading or upload a WAV. Takes and consent are saved on this device.",
+    file: "Upload take (WAV)", pick: "Choose WAV", noFile: "No file chosen", level: "Voice level", noise: "Background noise",
+    source: "Voice source", ownVoice: "My own voice", syntheticVoice: "Synthetic voice",
+    ownConsent: (purpose) => "This is my own voice, I recorded it myself, and I authorise its use for " + (purpose || "the stated purpose") + " on this device.",
+    record: "Record take", repeat: "Record again", stop: "Stop recording", requestMic: "Requesting microphone access…",
+    recording: "Recording. Maximum 25 seconds.", micEmpty: "No audio. Record the take again.",
+    micFailed: "Check microphone permission and try again, or upload a WAV.",
     check: "Check take", discard: "Discard take", name: "Profile name",
     who: "Who grants consent", purpose: "How this voice may be used",
     apps: "Other authorised apps", appsHelp: "Enter comma-separated app IDs. Leave empty to use this profile here only.",
@@ -78,6 +88,33 @@ function rmsDb(samples, start, length) {
   return 20 * Math.log10(Math.max(0.00001, Math.sqrt(squared / Math.max(1, end - start))));
 }
 
+function captureWav(chunks, rate) {
+  const frames = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const buffer = new ArrayBuffer(44 + frames * 2);
+  const view = new DataView(buffer);
+  for (const [offset, tag] of [[0, "RIFF"], [8, "WAVE"], [12, "fmt "], [36, "data"]]) {
+    for (let index = 0; index < tag.length; index++) view.setUint8(offset + index, tag.charCodeAt(index));
+  }
+  view.setUint32(4, buffer.byteLength - 8, true);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  view.setUint32(40, frames * 2, true);
+  let offset = 44;
+  for (const chunk of chunks) {
+    for (const value of chunk) {
+      const sample = Math.max(-1, Math.min(1, value));
+      view.setInt16(offset, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+      offset += 2;
+    }
+  }
+  return new File([buffer], "toma.wav", { type: "audio/wav" });
+}
+
 export function mountVoiceProfiles(initialLocale) {
   const el = (name) => document.getElementById("profile-" + name);
   const fileInput = el("file");
@@ -89,6 +126,7 @@ export function mountVoiceProfiles(initialLocale) {
   let index = 0;
   let candidate = null;
   let busy = false;
+  let capture = null;
   let workingProfile = null;
   let confirming = null;
   let takeMessage = ["loading"];
@@ -196,7 +234,7 @@ export function mountVoiceProfiles(initialLocale) {
   }
 
   function selectPass(next) {
-    if (busy) return;
+    if (busy || capture) return;
     index = next;
     candidate = null;
     fileInput.value = "";
@@ -222,20 +260,24 @@ export function mountVoiceProfiles(initialLocale) {
         steps.append(button);
       }
       button.textContent = step.label[locale];
-      button.disabled = busy;
+      button.disabled = busy || Boolean(capture);
       if (position === index) button.setAttribute("aria-current", "step");
       else button.removeAttribute("aria-current");
     }
     el("script").textContent = pass()?.text ?? "";
     el("spoken").hidden = !pass() || pass().text === pass().spoken;
     if (!el("spoken").hidden) el("spoken").textContent = t().reading + " · " + pass().spoken;
-    fileInput.disabled = !pass() || busy;
+    const locked = busy || Boolean(capture);
+    fileInput.disabled = !pass() || locked;
+    el("record").disabled = !pass() || busy || Boolean(capture && !capture.active);
+    el("record").textContent = t()[capture ? "stop" : candidate || takes.has(pass()?.id) ? "repeat" : "record"];
+    el("consent-text").textContent = el("source").value === "own_voice" ? t().ownConsent(el("purpose").value.trim()) : t().consent;
     el("file-name").textContent = candidate?.file.name ?? t().noFile;
-    el("check").disabled = !candidate || busy;
-    el("discard").disabled = busy || (!candidate && !takes.has(pass()?.id));
-    el("save").disabled = busy || !passes.length || takes.size !== passes.length;
+    el("check").disabled = !candidate || locked;
+    el("discard").disabled = locked || (!candidate && !takes.has(pass()?.id));
+    el("save").disabled = locked || !passes.length || takes.size !== passes.length;
     el("count").textContent = passes.length ? t().count(takes.size, passes.length) : "";
-    for (const name of ["channel", "intervals", "denoise"]) el(name).disabled = !candidate || busy;
+    for (const name of ["channel", "intervals", "denoise"]) el(name).disabled = !candidate || locked;
     const prepared = takes.get(pass()?.id);
     if (prepared?.audio) referenceAudio.setAttribute("aria-label", t().prepared);
     const cleanup = prepared?.result.cleanup;
@@ -270,9 +312,8 @@ export function mountVoiceProfiles(initialLocale) {
     else if (candidate?.preview) meters(candidate.preview.level, candidate.preview.noise);
   });
 
-  fileInput.addEventListener("change", async () => {
+  async function loadTake(file) {
     clearAudio(referenceAudio);
-    const file = fileInput.files[0];
     resetCleanup();
     candidate = null;
     if (file) takes.delete(pass().id);
@@ -309,7 +350,108 @@ export function mountVoiceProfiles(initialLocale) {
     } catch {
       // The server owns format validation and returns actionable feedback.
     }
+  }
+
+  fileInput.addEventListener("change", () => loadTake(fileInput.files[0]));
+
+  function releaseCapture(job) {
+    clearTimeout(job.stopTimer);
+    clearTimeout(job.limitTimer);
+    job.stream?.getTracks().forEach((track) => track.stop());
+    if (job.node) job.node.port.onmessage = null;
+    job.context?.close().catch(() => {});
+    if (capture === job) capture = null;
+  }
+
+  function stopRecording(job) {
+    if (!job?.node || job.stopTimer) return;
+    job.active = false;
+    renderTake();
+    job.node.port.postMessage("stop");
+    job.stopTimer = setTimeout(() => {
+      releaseCapture(job);
+      takeMessage = ["micFailed", true];
+      renderTake();
+    }, 800);
+  }
+
+  async function recordTake() {
+    if (!pass() || busy || capture) return;
+    const job = { chunks: [], levels: [] };
+    capture = job;
+    takeMessage = ["requestMic"];
+    clearAudio(referenceAudio);
+    renderTake();
+    try {
+      job.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      if (capture !== job) {
+        releaseCapture(job);
+        return;
+      }
+      job.context = new AudioContext({ sampleRate: 24_000 });
+      await job.context.audioWorklet.addModule(new URL("./voice-capture.js", import.meta.url));
+      if (capture !== job) return;
+      job.node = new AudioWorkletNode(job.context, "voice-take", { channelCount: 1 });
+      job.node.onprocessorerror = () => {
+        if (capture !== job) return;
+        releaseCapture(job);
+        takeMessage = ["micFailed", true];
+        renderTake();
+      };
+      job.node.port.onmessage = ({ data }) => {
+        if (capture !== job) return;
+        if (data === null) {
+          const rate = job.context.sampleRate;
+          releaseCapture(job);
+          fileInput.value = "";
+          if (job.chunks.length) loadTake(captureWav(job.chunks, rate));
+          else {
+            takeMessage = ["micEmpty", true];
+            renderTake();
+          }
+          return;
+        }
+        job.chunks.push(data);
+        job.levels.push(rmsDb(data, 0, data.length));
+        if (job.levels.length > 50) job.levels.shift();
+        const sorted = [...job.levels].sort((a, b) => a - b);
+        meters(sorted[Math.floor(sorted.length * 0.9)], sorted[Math.floor(sorted.length * 0.1)]);
+      };
+      const mute = job.context.createGain();
+      mute.gain.value = 0;
+      job.context.createMediaStreamSource(job.stream).connect(job.node).connect(mute).connect(job.context.destination);
+      await job.context.resume();
+      if (capture !== job) return;
+      job.stream.getAudioTracks()[0].addEventListener("ended", () => {
+        if (capture === job) stopRecording(job);
+      }, { once: true });
+      job.active = true;
+      job.limitTimer = setTimeout(() => stopRecording(job), 25_000);
+      takeMessage = ["recording"];
+      renderTake();
+    } catch {
+      if (capture !== job) return;
+      releaseCapture(job);
+      takeMessage = ["micFailed", true];
+      renderTake();
+    }
+  }
+
+  el("record").addEventListener("click", () => {
+    if (capture) stopRecording(capture);
+    else recordTake();
   });
+  window.addEventListener("pagehide", () => {
+    if (capture) releaseCapture(capture);
+  });
+  for (const name of ["source", "purpose"]) {
+    el(name).addEventListener("input", () => {
+      el("consent").checked = false;
+      renderTake();
+    });
+  }
 
   for (const name of ["channel", "intervals", "denoise"]) {
     el(name).addEventListener("input", () => {
@@ -385,7 +527,7 @@ export function mountVoiceProfiles(initialLocale) {
 
   el("form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (busy || takes.size !== passes.length || !passes.length) return;
+    if (busy || capture || takes.size !== passes.length || !passes.length) return;
     const apps = el("apps").value.split(",").map((value) => value.trim()).filter(Boolean);
     if (apps.length > 20 || apps.some((value) => !/^[a-z][a-z0-9-]{0,63}$/.test(value))) {
       saveMessage = ["badApps", true];
@@ -399,7 +541,7 @@ export function mountVoiceProfiles(initialLocale) {
     try {
       const result = await post("/create", {
         name: el("name").value, language: "es-ES", guided: true, allowed_apps: apps,
-        consent: { who: el("who").value, purpose: el("purpose").value, confirmed: el("consent").checked, source: "synthetic" },
+        consent: { who: el("who").value, purpose: el("purpose").value, confirmed: el("consent").checked, source: el("source").value },
         clips: passes.map(({ id }) => takes.get(id).clip),
       });
       const profileId = result.profile.profile_id;

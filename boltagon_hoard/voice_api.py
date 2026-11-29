@@ -329,7 +329,7 @@ def voice_entry_points(
              VoiceDetectionArguments, ann(read_only=True), lambda _, args: detect(args)),
         Tool("voice_profile_check_take", "Check and optionally preview a take / Comprobar y previsualizar una toma.",
              GuidedTake, ann(read_only=True), lambda _, args: check_take(args), timeout_s=65, capped=False),
-        Tool("voice_profile_create", "Save synthetic clips and consent / Guardar muestras sintéticas y consentimiento.",
+        Tool("voice_profile_create", "Save voice clips and consent / Guardar muestras y consentimiento de voz.",
              ProfileCreate, ann(draft_safe=True), lambda _, args: create_profile(args), timeout_s=65, capped=False),
         Tool("voice_profile_list", "List profiles matching grants / Listar perfiles con permiso.",
              ProfileList, ann(read_only=True), lambda _, args: profiles.list(args), capped=False),

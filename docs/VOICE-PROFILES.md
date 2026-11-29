@@ -2,7 +2,7 @@
 
 ## Castellano
 
-En **Probar → Grabación guiada**, carga un WAV sintético por lectura. Puedes reproducir la toma junto a los medidores de voz y ruido. **Comprobar toma** rechaza la saturación, el silencio, el ruido sostenido y un texto que no coincida. La transcripción usa el motor local en castellano, sin el texto del guion como pista. Tras aceptar las tres lecturas, indica quién consiente, el uso autorizado y qué aplicaciones podrán acceder. El reloj del servidor registra cuándo se concedió el consentimiento.
+En **Probar → Grabación guiada**, graba una toma con el micrófono o carga un WAV por lectura. El micrófono muestra el nivel y el ruido en directo, se detiene a los 25 segundos y permite repetir la toma. Para escucharla, pulsa el reproductor. **Comprobar toma** rechaza la saturación, el silencio, el ruido sostenido y un texto que no coincida. La transcripción usa el motor local en castellano, sin el texto del guion como pista. Tras aceptar las tres lecturas, selecciona voz sintética o tu propia voz, indica quién consiente, el uso autorizado aquí y qué aplicaciones podrán acceder. Al guardar una voz propia se registra la declaración expresa y la hora del servidor.
 
 En **Limpiar y separar la voz**, elige un canal que contenga solo la voz deseada o indica los tramos en los que solo se oye esa voz. Escribe un inicio y un fin en segundos por línea. Puedes combinar canal y tramos. Un WAV estéreo pide un canal explícito. Si dos voces se pisan en el mismo canal, elige los tramos sin solapamiento o usa una pista aislada.
 
@@ -14,7 +14,7 @@ El almacén de perfiles es privado, incluidas las referencias y los WAV de cach�
 
 ## English
 
-In **Try it → Guided recording**, load a synthetic WAV for each reading. Play it back alongside the voice and noise meters. **Check take** rejects clipping, silence, sustained background noise and a transcript mismatch. The local recogniser transcribes Spanish without the reading script as a hint. After accepting the three recordings, enter who grants consent, the permitted purpose and any apps that may use the voice. The server records the consent timestamp.
+In **Try it → Guided recording**, record a take from the microphone or upload a WAV for each reading. The microphone shows the voice and noise levels live and stops at 25 seconds. To hear a take, select play. **Check take** rejects clipping, silence, sustained background noise and a transcript mismatch. The local recogniser transcribes Spanish without the reading script as a hint. After accepting the three takes, select a synthetic voice or your own voice, enter who grants consent, the permitted purpose on this device and any apps that may use the voice. The server records the explicit statement for an own-voice recording along with the consent timestamp.
 
 In **Clean and isolate the voice**, choose a channel containing only the intended voice or enter the intervals where that voice is heard on its own. Enter one start and end time per line, in seconds. You can combine a channel with intervals. A stereo WAV requires an explicit channel. Where two voices overlap in one channel, use solo intervals or an isolated track.
 
@@ -60,7 +60,7 @@ Every profile request and response uses `cyrano.voice-profile/v1`. The agent too
 | `voice_profile_check_take` | `POST /api/voice/profiles/takes/check` | `clip` and optional `language` and `preview` |
 | `voice_detect_provenance` | `POST /api/voice/provenance/detect` | `data_base64`, optional `version` |
 
-Each `clip` is `{"audio":{"mime_type":"audio/wav","data_base64":"…"},"transcript":"…"}`. Use PCM16 at 16–48 kHz and at most 25 seconds per uploaded clip. The combined prepared reference is limited to 60 seconds. The reference `language` is `es-ES` or `en`. Enter `consent` as `{"confirmed":true,"source":"synthetic","who":"…","purpose":"…"}`. Check the language and clip text before submitting. Set `guided: true` to require local transcript validation at creation, as the Probar screen does. Acoustic checks always run.
+Each `clip` is `{"audio":{"mime_type":"audio/wav","data_base64":"…"},"transcript":"…"}`. Use PCM16 at 16–48 kHz and at most 25 seconds per uploaded clip. The combined prepared reference is limited to 60 seconds. The reference `language` is `es-ES` or `en`. Enter `consent` as `{"confirmed":true,"source":"synthetic","who":"…","purpose":"…"}` for synthetic audio. For your own voice that you recorded yourself, use `"source":"own_voice"` and confirm the stated purpose. Existing synthetic profiles and their grants use the same stored data. Check the language and clip text before submitting. Set `guided: true` to require local transcript validation at creation, as the Probar screen does. Acoustic checks always run.
 
 Creation issues one independent grant `{"profile_id":"…","app_id":"…","key":"…"}` per authorised app, including the local owner app. Only these grants allow use of the profile. Send each app only its own grant. The owner grant also permits reading the consent metadata through `voice_profile_list`. The separate `undo_token` authorises deletion. The browser stores its credentials for the current origin. Keep a copy of the deletion token if you need access from elsewhere.
 

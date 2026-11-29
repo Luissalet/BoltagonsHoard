@@ -69,7 +69,16 @@ class Consent(WireModel):
     confirmed: Literal[True]
     who: Label
     purpose: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-    source: Literal["synthetic"]
+    source: Literal["synthetic", "own_voice"]
+
+    def receipt(self) -> dict:
+        result = {**self.model_dump(), "when": datetime.now(timezone.utc).isoformat()}
+        if self.source == "own_voice":
+            result["statement"] = {
+                "es": f"Esta es mi propia voz, la grabo yo y autorizo su uso para {self.purpose} en este equipo.",
+                "en": f"This is my own voice, I recorded it myself, and I authorise its use for {self.purpose} on this device.",
+            }
+        return result
 
 
 class SpeakerInterval(WireModel):
@@ -283,7 +292,8 @@ def validate_take(
         (quality["clipped_fraction"] >= CLIPPING_LIMIT, "profile_clipping",
          "The take clips. Lower the level and try again.", "La toma satura. Baja el nivel y vuelve a intentarlo."),
         (quality["active_s"] < 0.55 or quality["level_dbfs"] < -40, "profile_silence",
-         "Speech is too quiet or absent.", "No se detecta voz o el nivel es demasiado bajo."),
+         "Speech is too quiet or absent. Move closer to the microphone and record again.",
+         "La voz no se oye bien. Acércate al micrófono y repite la toma."),
         (quality["noise_dbfs"] > -30 or (
             quality["noise_dbfs"] > -43 and quality["level_dbfs"] - quality["noise_dbfs"] < 12
         ), "profile_noise", "The background is too loud. Leave a short pause and try again.",
@@ -318,8 +328,9 @@ def _check_reading(speech: SpeechTranscription, take: GuidedTake, audio: Audio,
     actual, actual_amounts = _reading(result.text, take.language)
     errors = word_errors(expected, actual)
     if not actual or expected_amounts != actual_amounts or errors:
-        raise ProfileError("profile_transcript_mismatch", "The take does not match the reading text.",
-                           "La toma no coincide con el texto de lectura.", transcript=result.text, word_errors=errors, **report)
+        raise ProfileError("profile_transcript_mismatch", "The take does not match the reading. Read it as shown and record again.",
+                           "La toma no coincide con el texto. Lee el guion tal como aparece y repite la toma.",
+                           transcript=result.text, word_errors=errors, **report)
     return {"transcript": result.text, "word_errors": errors}
 
 
@@ -386,7 +397,7 @@ class VoiceProfiles:
         undo_token = token_urlsafe(32)
         profile = {
             "version": PROFILE_VERSION, "profile_id": profile_id, "name": args.name, "language": args.language,
-            "consent": {**args.consent.model_dump(), "when": datetime.now(timezone.utc).isoformat()},
+            "consent": args.consent.receipt(),
             "clip_count": len(args.clips), "duration_s": round(len(combined) / REFERENCE_RATE, 3),
             "reference_transcript": " ".join(clip["transcript"] for clip in clips), "clips": clips,
             "owner_app": self.app_id,

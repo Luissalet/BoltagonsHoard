@@ -120,6 +120,29 @@ def headers_for(grant):
     return {"X-Voice-App": grant["app_id"], "X-Voice-Key": grant["key"]}
 
 
+def test_own_voice_requires_consent_and_records_the_authorized_purpose(tmp_path):
+    app, _, _ = make_app(tmp_path)
+    consent = {"source": "own_voice", "who": "Sample operator", "purpose": "Local narration"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        denied = client.post(API + "/create", json=make_payload(consent={**consent, "confirmed": False}))
+        assert denied.status_code == 422
+        assert not (tmp_path / "voice-profiles").exists()
+        person = client.post(API + "/create", json=make_payload(consent={**consent, "source": "third_party", "confirmed": True}))
+        assert person.status_code == 422
+        record = create(client, consent={**consent, "confirmed": True}, allowed_apps=[])
+        owner, = record["grants"]
+        saved = record["profile"]["consent"]
+        assert saved["when"].endswith("+00:00")
+        assert saved["source"] == "own_voice"
+        assert saved["who"] == consent["who"] and saved["purpose"] == consent["purpose"]
+        assert saved["statement"]["es"] == "Esta es mi propia voz, la grabo yo y autorizo su uso para Local narration en este equipo."
+        assert saved["statement"]["en"] == "This is my own voice, I recorded it myself, and I authorise its use for Local narration on this device."
+        check = client.post(API + "/test", json={"profile": {**owner, "app_id": "unknown-app"},
+                                                 "conversation_id": "consent-check", "text": LINE})
+        assert check.status_code == 403
+        assert delete(client, record).status_code == 200
+
+
 def test_profile_persists_has_per_app_grants_and_erases_wav_and_cache(tmp_path):
     app, _, engine = make_app(tmp_path)
     with TestClient(app, base_url=ORIGIN) as client:

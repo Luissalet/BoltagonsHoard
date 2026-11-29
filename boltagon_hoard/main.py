@@ -413,7 +413,7 @@ def create_app(
             "Use the versioned dictation result. In free mode, use context.draft and context.edit_mode to propose edits. "
             "Session changes return undo_token. The caller owns dialogue and actions. "
             "Use voice_status to follow voice jobs and voice_cancel to cancel queued or active speech. "
-            "Voice profiles require synthetic references, recorded consent and a per-app grant."
+            "Voice profiles require synthetic or self-recorded references, recorded consent and a per-app grant."
         ),
     ))
 
