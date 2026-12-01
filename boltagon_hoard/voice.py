@@ -398,7 +398,11 @@ class ResidentVoice:
         if not hub_client.available:
             return cls(folder, engine_id=Backend.engine_id, sample_rate=Backend.sample_rate,
                        startup_error=VoiceError("no_hub"), **common)
-        config = Config.from_env()
+        try:
+            config = Config.from_env()
+        except RuntimeError as exc:
+            # Resolving the configured voice GPU can fail before the worker exists.
+            raise ValueError(str(exc)) from exc
         python = Path(setting("TTS_PYTHON") or sys.executable)
         if not python.is_absolute():
             raise ValueError("BOLTAGON_TTS_PYTHON must be an absolute interpreter path")
@@ -1181,7 +1185,8 @@ class ResidentVoice:
                 state = "busy"
             elif lost:
                 state = "error"
-                error = error or VoiceError("voice_worker_unavailable", cause="worker_exited")
+                cause = "worker_lease_lost" if self._engine.lease_lost else "worker_exited"
+                error = error or VoiceError("voice_worker_unavailable", cause=cause)
             elif error:
                 state = "error"
             else:

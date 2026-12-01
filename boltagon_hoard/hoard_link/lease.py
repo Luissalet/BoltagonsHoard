@@ -97,7 +97,7 @@ class Lease:
 
     After entering: ``gpu`` (index or None), ``lease_id`` (hub path only),
     ``via`` (``"hub"`` | ``"local"``), ``state`` (``granted`` | ``local`` |
-    ``released``), ``info`` (the hub's last answer) and ``warning`` (why
+    ``lost`` | ``released``), ``info`` (the hub's last answer) and ``warning`` (why
     the local fallback was used)."""
 
     def __init__(
@@ -222,9 +222,12 @@ class Lease:
             status, reply = self._post("/api/lease/request", body, timeout=POLL_WAIT_S + 10)
             problem = self._check(status, reply)
             if problem == "lost":
+                self.lease_id = None
                 body = self._body()          # reaped while queued: ask again from scratch
                 continue
             if problem:
+                if self.lease_id:
+                    self.release()          # the Hub may still have the queued request
                 self._fallback(problem)
                 return self
             self._apply(reply)
@@ -246,7 +249,10 @@ class Lease:
         def loop() -> None:
             while not self._stop.wait(self._renew_every()):
                 status, reply = self._post("/api/lease/renew", {"lease_id": self.lease_id, "ttl_s": self.ttl_s})
+                if self._stop.is_set():
+                    return
                 if status == 404:
+                    self.state = "lost"
                     log.warning("GPU lease %s was reaped by the hub while in use (%s)", self.lease_id, self.purpose)
                     return
                 if isinstance(reply, dict) and reply.get("ok"):
@@ -257,7 +263,7 @@ class Lease:
 
     def release(self) -> None:
         self._stop.set()
-        if self.lease_id and self.via != "local":
+        if self.lease_id and self.via != "local" and self.state != "lost":
             self._post("/api/lease/release", {"lease_id": self.lease_id}, timeout=5.0)
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=2.0)
@@ -311,9 +317,12 @@ class Lease:
                 status, reply = await asyncio.shield(pending)
                 problem = self._check(status, reply)
                 if problem == "lost":
+                    self.lease_id = None
                     body = self._body()
                     continue
                 if problem:
+                    if self.lease_id:
+                        await self.arelease()
                     await asyncio.to_thread(self._fallback, problem)
                     return self
                 self._apply(reply)
@@ -352,6 +361,7 @@ class Lease:
             await asyncio.sleep(self._renew_every())
             status, reply = await self._apost("/api/lease/renew", {"lease_id": self.lease_id, "ttl_s": self.ttl_s})
             if status == 404:
+                self.state = "lost"
                 log.warning("GPU lease %s was reaped by the hub while in use (%s)", self.lease_id, self.purpose)
                 return
             if isinstance(reply, dict) and reply.get("ok"):
@@ -365,7 +375,7 @@ class Lease:
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             self._task = None
-        if self.lease_id and self.via != "local":
+        if self.lease_id and self.via != "local" and self.state != "lost":
             await self._apost("/api/lease/release", {"lease_id": self.lease_id}, timeout=5.0)
         if self._own_client and self._client is not None:
             await self._client.aclose()

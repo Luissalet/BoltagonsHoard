@@ -135,6 +135,7 @@ def read_requests(source, requests: Queue, stops: dict[int, Event], lock: Lock, 
                         os._exit(2)
                     stops[request_id] = stop
             requests.put((message, stop))
+            del message
             if operation == "close":
                 return
 
@@ -219,14 +220,12 @@ def main(job_name: str, parent_pid: int) -> int:
         Thread(target=read_requests, args=(source, requests, stops, lock, MAX_VOICE_IPC_MESSAGE),
                daemon=True).start()
 
-        while True:
-            message, stop = requests.get()
-            if message["op"] == "close":
-                break
+        def synthesize_request(message: dict, stop: Event) -> None:
             request_id = message["request_id"]
             try:
-                wire_settings = message["settings"]
+                wire_settings = message["settings"].copy()
                 if reference := wire_settings.get("reference"):
+                    reference = reference.copy()
                     reference["wav"] = Path(reference["wav"])
                     reference["cache_dir"] = Path(reference["cache_dir"])
                     wire_settings["reference"] = VoiceReference(**reference)
@@ -260,6 +259,13 @@ def main(job_name: str, parent_pid: int) -> int:
                 if stop.is_set() and result["ok"]:
                     result = {"ok": True, "cancelled": True}
             reply({**result, "request_id": request_id})
+
+        while True:
+            message, stop = requests.get()
+            if message["op"] == "close":
+                break
+            synthesize_request(message, stop)
+            del message
     finally:
         if engine is not None:
             engine.close()

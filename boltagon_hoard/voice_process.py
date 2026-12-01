@@ -27,6 +27,7 @@ CLOSE_GRACE_S = 3.0
 CANCEL_GRACE_S = 2.0
 EOF_GRACE_S = 2.0
 EXIT_WAIT_S = 6.0
+LEASE_WATCH_INTERVAL_S = 0.25
 LOG = logging.getLogger(__name__)
 
 
@@ -64,6 +65,7 @@ class ProcessVoiceEngine:
         self._memory: dict | None = None
         self._stopping = Event()
         self._finished = Event()
+        self._lost_lease = Event()
         self._synthesis_id = 0
 
     def load(self, stop: Event) -> None:
@@ -132,11 +134,23 @@ class ProcessVoiceEngine:
                 process.stdout.close()
                 self._replies.put(None)
 
+    @property
+    def lease_lost(self) -> bool:
+        held = self._held
+        if held is not None and held.state == "lost":
+            self._lost_lease.set()
+        return self._lost_lease.is_set()
+
     def _watch(self) -> None:
         process = self._process
         assert process is not None
-        process.wait()
-        # A helper retaining a pipe handle cannot delay ownership cleanup.
+        while not self.lease_lost:
+            try:
+                process.wait(timeout=LEASE_WATCH_INTERVAL_S)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        # A helper retaining a pipe handle cannot delay cleanup after exit or loss of admission.
         self._finish(graceful=False)
 
     def _write(self) -> None:
@@ -144,6 +158,8 @@ class ProcessVoiceEngine:
         assert process is not None and process.stdin is not None
         try:
             while request := self._requests.get():
+                if self.lease_lost:
+                    break
                 process.stdin.write(request)
                 process.stdin.flush()
         except (OSError, ValueError):
@@ -156,6 +172,8 @@ class ProcessVoiceEngine:
                 pass
 
     def _send(self, request: dict) -> None:
+        if self.lease_lost:
+            raise VoiceWorkerUnavailable("worker_lease_lost")
         process = self._process
         if process is None or process.stdin is None or process.poll() is not None:
             raise VoiceWorkerUnavailable("worker_exited")
@@ -169,6 +187,8 @@ class ProcessVoiceEngine:
         while True:
             if stop is not None and stop.is_set():
                 raise VoiceStopped()
+            if self.lease_lost:
+                raise VoiceWorkerUnavailable("worker_lease_lost")
             remaining = deadline - monotonic()
             if remaining <= 0:
                 self._finish(graceful=False)
@@ -177,6 +197,8 @@ class ProcessVoiceEngine:
                 reply = self._replies.get(timeout=min(remaining, 0.05))
             except Empty:
                 continue
+            if self.lease_lost:
+                raise VoiceWorkerUnavailable("worker_lease_lost")
             if isinstance(reply, dict) and reply.get("request_id") != request_id:
                 self._finish(graceful=False)
                 raise VoiceWorkerUnavailable("worker_protocol_error")
@@ -283,7 +305,11 @@ class ProcessVoiceEngine:
             self._memory = None
             try:
                 if self._held is not None:
-                    held, self._held = self._held, None
+                    held = self._held
+                    # Keep the revocation visible to readers after relinquishing the lease.
+                    if held.state == "lost":
+                        self._lost_lease.set()
+                    self._held = None
                     held.release()
             finally:
                 self._finished.set()
@@ -305,7 +331,10 @@ class ProcessVoiceEngine:
         running = process is not None and code is None and not self._finished.is_set()
         state = "stopped"
         if running:
-            state = "stopping" if self._stopping.is_set() else "ready" if self._child_pid else "starting"
+            if self.lease_lost or self._stopping.is_set():
+                state = "stopping"
+            else:
+                state = "ready" if self._child_pid else "starting"
         return {"mode": "child", "state": state,
                 "pid": (self._child_pid or process.pid) if running else None,
                 "last_pid": self._child_pid or (process.pid if process is not None else None),
