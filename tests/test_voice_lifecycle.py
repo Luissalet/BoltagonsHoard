@@ -142,6 +142,7 @@ def test_bad_expected_gpu_uuid_is_reported_as_voice_configuration(monkeypatch, t
 
 def test_idle_worker_drops_last_personal_reference(monkeypatch):
     from io import BytesIO
+    from tempfile import TemporaryFile
     from weakref import ref
 
     from boltagon_hoard import voice_engine, voice_worker
@@ -197,7 +198,12 @@ def test_idle_worker_drops_last_personal_reference(monkeypatch):
     monkeypatch.setattr(voice_worker, "synthesis_blocks", synthetic_blocks)
     monkeypatch.setattr(voice_worker, "resident_memory", lambda engine: {})
 
-    assert voice_worker.main("unused", 1) == 0
+    # The OS double ignores descriptor identity. A real descriptor also works under pytest capture.
+    with TemporaryFile(mode="w+b") as descriptor:
+        monkeypatch.setattr(voice_worker, "sys", SimpleNamespace(
+            stdin=descriptor, stdout=descriptor, stderr=descriptor,
+        ))
+        assert voice_worker.main("unused", 1) == 0
     assert observed_idle == [False]
 
 
