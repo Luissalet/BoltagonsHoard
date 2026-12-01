@@ -29,6 +29,7 @@ WARM_TEXT = "Vale, lo apunto."
 # (removed with the profile), so a resident prompt always matches the content it was checked against.
 PERSONAL_PROMPT_SECONDS = 300
 PERSONAL_PROMPT_CHECK_SECONDS = 5
+PROMPT_COPY_NAME = re.compile(r"[0-9a-f]{64}(?:\.wav|\.[0-9]+\.partial)")
 CHUNK_SIZE = 4
 GPU_UUID_MASK = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE | re.ASCII)
 
@@ -126,6 +127,7 @@ class QwenVoiceEngine:
         # (prompt key, content signature, expiry on the monotonic clock, profile reference, content copy)
         self._personal = None
         self._personal_lock = Lock()
+        self._pending_copies: set[Path] = set()
         self._speaking: dict[tuple, int] = {}  # prompt key -> replies using it right now
         self._sweeper: tuple[Thread, Event] | None = None  # the sweeper and the close signal of its load
         self._closed = Event()  # one per load: an old sweeper never acts on a reopened engine
@@ -154,14 +156,15 @@ class QwenVoiceEngine:
             return None, None
         return data, hashlib.sha256(data).hexdigest()
 
-    @staticmethod
-    def _materialize(copy: Path, data: bytes, signature: str) -> bool:
-        """Make sure ``copy`` holds exactly ``data``; on any failure leave no partial file behind."""
+    def _materialize_locked(self, copy: Path, data: bytes, signature: str) -> bool:
+        """Open a matching copy or publish one atomically, tracking failed temporary cleanup."""
         try:
             if copy.is_file() and hashlib.sha256(copy.read_bytes()).hexdigest() == signature:
                 return True
         except OSError:
             pass
+        if self._copy_in_use_locked(copy):
+            return False
         partial = copy.with_name(f"{signature}.{os.getpid()}.partial")
         try:
             copy.parent.mkdir(parents=True, exist_ok=True)
@@ -169,43 +172,73 @@ class QwenVoiceEngine:
             os.replace(partial, copy)
             return True
         except OSError:
-            try:
-                partial.unlink(missing_ok=True)
-            except OSError:
-                pass
+            self._retire_copy_locked(partial)
             return False
 
-    @staticmethod
-    def _drop_copy(copy: str | None) -> None:
-        if copy:
+    def _copy_in_use_locked(self, copy: Path) -> bool:
+        return ((self._personal is not None and self._personal[4] == copy)
+                or any(Path(key[0]) == copy for key in self._speaking))
+
+    def _retire_copy_locked(self, copy: Path) -> None:
+        if not self._copy_in_use_locked(copy):
             try:
-                Path(copy).unlink(missing_ok=True)
+                copy.unlink(missing_ok=True)
             except OSError:
-                pass  # removed with the profile folder in any case
+                pass  # a Windows handle can temporarily prevent deletion
+            else:
+                self._pending_copies.discard(copy)
+                return
+        self._pending_copies.add(copy)
+
+    def _retry_copies_locked(self) -> None:
+        for copy in tuple(self._pending_copies):
+            self._retire_copy_locked(copy)
+
+    def _clean_copy_siblings_locked(self, copy: Path) -> None:
+        # A previous process can stop after writing either a final copy or its temporary file.
+        try:
+            for sibling in copy.parent.iterdir():
+                if (sibling != copy and PROMPT_COPY_NAME.fullmatch(sibling.name)
+                        and not sibling.is_dir() and not self._copy_in_use_locked(sibling)):
+                    self._retire_copy_locked(sibling)
+        except OSError:
+            pass  # if this folder cannot be listed now, the next open will try again
 
     def _forget_personal_locked(self) -> None:
         if self._personal is not None:
-            if self._model is not None:
-                self._model._voice_prompt_cache.pop(self._personal[0], None)
-            self._drop_copy(self._personal[4])
-        self._personal = None
+            key, _, _, _, copy = self._personal
+            self._personal = None
+            if self._model is not None and not self._speaking.get(key):
+                self._model._voice_prompt_cache.pop(key, None)
+            self._retire_copy_locked(copy)
+
+    def _ensure_sweeper_locked(self) -> None:
+        closed = self._closed
+        if closed.is_set() or (self._personal is None and not self._pending_copies):
+            return
+        if self._sweeper is None or self._sweeper[1] is not closed:
+            sweeper = Thread(target=self._sweep, args=(closed,), name="voice-prompt-sweeper", daemon=True)
+            self._sweeper = (sweeper, closed)
+            sweeper.start()
 
     def _sweep(self, closed: Event) -> None:
-        """Drop the resident personal prompt once it expires or its reference changes or vanishes, even while other
-        replies (the default voice included) are speaking; only a reply using that prompt right now defers it."""
-        while not closed.wait(PERSONAL_PROMPT_CHECK_SECONDS):
+        """Expire unused prompts and retry copy removal, even with no personal prompt left."""
+        while True:
+            closed.wait(PERSONAL_PROMPT_CHECK_SECONDS)
             with self._personal_lock:
-                if self._personal is None:
-                    break
-                key, signature, expires, source, _ = self._personal
-                if self._speaking.get(key):
-                    continue
-                if time.monotonic() >= expires or self._signature(source) != signature:
-                    self._forget_personal_locked()
-                    break
-        with self._personal_lock:
-            if self._sweeper is not None and self._sweeper[0] is current_thread():
-                self._sweeper = None  # only its own entry: a reopened engine may already have a new sweeper
+                if closed is self._closed and not closed.is_set():
+                    self._retry_copies_locked()
+                    if self._personal is not None:
+                        key, signature, expires, source, _ = self._personal
+                        if not self._speaking.get(key) and (
+                                time.monotonic() >= expires or self._signature(source) != signature):
+                            self._forget_personal_locked()
+                    if self._personal is not None or self._pending_copies:
+                        continue
+                # A publication after this unlock must see that this sweeper is leaving.
+                if self._sweeper is not None and self._sweeper[0] is current_thread():
+                    self._sweeper = None
+                return
 
     def load(self, stop: Event) -> None:
         if stop.is_set():
@@ -225,7 +258,6 @@ class QwenVoiceEngine:
     def _load_device(self, stop: Event, visible: str | None, device: int) -> None:
         if stop.is_set():
             raise VoiceStopped()
-        self._closed = Event()  # a reopened engine sweeps again, with a signal no earlier sweeper waits on
 
         import torch
         from faster_qwen3_tts import FasterQwen3TTS
@@ -236,10 +268,15 @@ class QwenVoiceEngine:
             raise RuntimeError("Qwen3-TTS cannot resolve its reserved CUDA device")
         check_voice_gpu_uuid(torch, device)
         torch.cuda.set_device(device)
-        self._model = FasterQwen3TTS.from_pretrained(
+        model = FasterQwen3TTS.from_pretrained(
             str(self.config.model_dir), device=f"cuda:{device}", dtype=torch.bfloat16,
             attn_implementation="sdpa", local_files_only=True,
         )
+        with self._personal_lock:
+            self._closed = Event()
+            self._model = model
+            self._retry_copies_locked()
+            self._ensure_sweeper_locked()
 
     def stream_pcm(self, text: str, settings: VoiceSettings, stop: Event) -> Iterator[bytes]:
         if settings.speed != 1.0:
@@ -265,34 +302,34 @@ class QwenVoiceEngine:
         else:
             data, signature = self._read_reference(reference)
             if signature is not None:
-                copy = str(Path(reference.cache_dir) / "prompt" / f"{signature}.wav")
-            wav = copy or str(reference.wav)  # without a copy the prompt is used once and never kept
+                copy = Path(reference.cache_dir) / "prompt" / f"{signature}.wav"
+            wav = str(copy) if copy is not None else str(reference.wav)
         key = (wav, transcript, False, True)
         with self._personal_lock:
-            # The resident prompt goes first (expired, changed, or another profile is about to speak), together
-            # with its copy; only then is this reply's copy written, so nothing removes it before the model reads it.
+            model, closed = self._model, self._closed
+            assert model is not None
+            # Retire an expired or superseded prompt before handing this reply its reference.
             if self._personal is not None and (
                     time.monotonic() >= self._personal[2] or self._signature(self._personal[3]) != self._personal[1]
                     or (reference is not None and self._personal[0] != key)):
                 self._forget_personal_locked()
+            if copy is not None:
+                self._clean_copy_siblings_locked(copy)
+                if self._materialize_locked(copy, data, signature):
+                    self._pending_copies.discard(copy)
+                else:
+                    self._retire_copy_locked(copy)
+                    copy, wav = None, str(reference.wav)  # use the source once when a copy is unavailable
+                    key = (wav, transcript, False, True)
             self._speaking[key] = self._speaking.get(key, 0) + 1
-        if copy is not None and not self._materialize(Path(copy), data, signature):
-            with self._personal_lock:
-                self._done_speaking_locked(key)
-                copy, wav = None, str(reference.wav)
-                key = (wav, transcript, False, True)
-                self._speaking[key] = self._speaking.get(key, 0) + 1
+            self._ensure_sweeper_locked()
         data = None
+        blocks = None
         try:
-            blocks = self._model.generate_voice_clone_streaming(
-            text=text, language=language, ref_audio=wav, ref_text=transcript,
-            xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE,
-        )
-        except BaseException:
-            with self._personal_lock:
-                self._done_speaking_locked(key)
-            raise
-        try:
+            blocks = model.generate_voice_clone_streaming(
+                text=text, language=language, ref_audio=wav, ref_text=transcript,
+                xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE,
+            )
             for samples, rate, _ in blocks:
                 if stop.is_set():
                     raise VoiceStopped()
@@ -302,35 +339,35 @@ class QwenVoiceEngine:
                     yield pcm
         finally:
             try:
-                blocks.close()
+                if blocks is not None:
+                    blocks.close()
             finally:
                 with self._personal_lock:
+                    same_load = self._closed is closed and not closed.is_set()
+                    keep = (same_load and reference is not None and copy is not None and blocks is not None
+                            and self._signature(str(reference.wav)) == signature)
+                    if keep:
+                        if self._personal is not None and self._personal[0] != key:
+                            self._forget_personal_locked()
+                        self._personal = (key, signature, time.monotonic() + PERSONAL_PROMPT_SECONDS,
+                                          str(reference.wav), copy)
+                        self._pending_copies.discard(copy)
                     self._done_speaking_locked(key)
-                    if reference is not None and self._model is not None:
-                        if copy is None or self._signature(str(reference.wav)) != signature:
-                            # No copy, or the profile changed or vanished while speaking: never keep this prompt.
-                            if not self._speaking.get(key):
-                                self._model._voice_prompt_cache.pop(key, None)
-                                if self._personal is not None and self._personal[0] == key:
-                                    self._personal = None
-                                if copy is not None:
-                                    self._drop_copy(copy)
+                    if reference is not None and not keep and not self._speaking.get(key):
+                        if same_load and self._personal is not None and self._personal[0] == key:
+                            self._forget_personal_locked()
                         else:
-                            # The default prompt is always kept; one personal prompt stays for a while.
-                            self._personal = (key, signature, time.monotonic() + PERSONAL_PROMPT_SECONDS,
-                                              str(reference.wav), copy)
-                            if self._sweeper is None or self._sweeper[1] is not self._closed:
-                                closed = self._closed
-                                sweeper = Thread(target=self._sweep, args=(closed,), name="voice-prompt-sweeper",
-                                                 daemon=True)
-                                self._sweeper = (sweeper, closed)
-                                sweeper.start()
+                            model._voice_prompt_cache.pop(key, None)
+                            if copy is not None:
+                                self._retire_copy_locked(copy)
+                    self._ensure_sweeper_locked()
 
     def close(self) -> None:
-        self._closed.set()  # the sweeper ends now instead of at its next check
         with self._personal_lock:
+            self._closed.set()
             self._forget_personal_locked()
-        self._model = None
+            self._retry_copies_locked()
+            self._model = None
         torch, self._torch = self._torch, None
         held, self._held = self._held, None
         try:
