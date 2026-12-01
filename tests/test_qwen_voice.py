@@ -471,3 +471,53 @@ def test_a_late_sweeper_of_a_closed_engine_never_disarms_the_reopened_one(profil
         time.sleep(0.03)
     assert set(prompts) == {default_key}
     engine.close()
+
+
+def _reading_engine(profile, monkeypatch, prompts):
+    def infer(**kwargs):
+        key = (kwargs["ref_audio"], kwargs["ref_text"], False, True)
+        if key not in prompts:
+            prompts[key] = Path(kwargs["ref_audio"]).read_bytes()  # the model reads the file it was given
+        yield [0.1], 24_000, {}
+
+    engine = QwenVoiceEngine(profile)
+    engine._model = SimpleNamespace(generate_voice_clone_streaming=infer, _voice_prompt_cache=prompts)
+    monkeypatch.setattr("boltagon_hoard.qwen_voice.pcm16le", lambda samples: b"\x34\x12")
+    return engine
+
+
+def test_the_first_reply_after_expiry_reads_a_copy_that_exists(profile, tmp_path, monkeypatch):
+    """The resident prompt has expired but the sweeper has not passed yet: the next reply of the same profile drops
+    it and its copy first, then writes its own copy, so the model never gets a path that was just removed."""
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_SECONDS", 0.05)
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_CHECK_SECONDS", 30)
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts = {default_key: b"default"}
+    engine = _reading_engine(profile, monkeypatch, prompts)
+    _speak(engine, reference)
+    time.sleep(0.1)
+    _speak(engine, reference)
+    assert prompts[_copy_key(reference)] == b"synthetic personal"
+    assert Path(_copy_key(reference)[0]).read_bytes() == b"synthetic personal"
+    engine.close()
+
+
+def test_a_copy_that_cannot_be_written_leaves_no_partial_file(profile, tmp_path, monkeypatch):
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts = {default_key: b"default"}
+    engine = _reading_engine(profile, monkeypatch, prompts)
+
+    def refuse(*_):
+        raise PermissionError("held open by another process")
+
+    monkeypatch.setattr(qwen_voice.os, "replace", refuse)
+    _speak(engine, reference)
+    assert set(prompts) == {default_key}  # read from the reference itself, used once, not kept
+    assert not [path for path in (tmp_path / "cache").rglob("*") if path.is_file()]
+    engine.close()

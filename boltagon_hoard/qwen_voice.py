@@ -146,23 +146,34 @@ class QwenVoiceEngine:
             self._speaking.pop(key, None)
 
     @staticmethod
-    def _content_copy(reference) -> tuple[str | None, str | None]:
-        """Read the reference once: its signature and a copy of exactly those bytes for the model to read."""
+    def _read_reference(reference) -> tuple[bytes | None, str | None]:
+        """Read the reference once: its bytes and their signature."""
         try:
             data = Path(reference.wav).read_bytes()
         except OSError:
             return None, None
-        signature = hashlib.sha256(data).hexdigest()
-        copy = Path(reference.cache_dir) / "prompt" / f"{signature}.wav"
+        return data, hashlib.sha256(data).hexdigest()
+
+    @staticmethod
+    def _materialize(copy: Path, data: bytes, signature: str) -> bool:
+        """Make sure ``copy`` holds exactly ``data``; on any failure leave no partial file behind."""
         try:
-            if not copy.is_file() or hashlib.sha256(copy.read_bytes()).hexdigest() != signature:
-                copy.parent.mkdir(parents=True, exist_ok=True)
-                partial = copy.with_name(f"{signature}.{os.getpid()}.partial")
-                partial.write_bytes(data)
-                os.replace(partial, copy)
+            if copy.is_file() and hashlib.sha256(copy.read_bytes()).hexdigest() == signature:
+                return True
         except OSError:
-            return signature, None
-        return signature, str(copy)
+            pass
+        partial = copy.with_name(f"{signature}.{os.getpid()}.partial")
+        try:
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            partial.write_bytes(data)
+            os.replace(partial, copy)
+            return True
+        except OSError:
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
 
     @staticmethod
     def _drop_copy(copy: str | None) -> None:
@@ -248,19 +259,30 @@ class QwenVoiceEngine:
         language = "Spanish" if settings.lang.lower().split("-")[0] == "es" else "English"
         reference = settings.reference
         transcript = reference.transcript if reference else self.config.reference_text
-        signature = copy = None
+        signature = copy = data = None
         if reference is None:
             wav = str(self.config.reference_wav)
         else:
-            signature, copy = self._content_copy(reference)
+            data, signature = self._read_reference(reference)
+            if signature is not None:
+                copy = str(Path(reference.cache_dir) / "prompt" / f"{signature}.wav")
             wav = copy or str(reference.wav)  # without a copy the prompt is used once and never kept
         key = (wav, transcript, False, True)
         with self._personal_lock:
+            # The resident prompt goes first (expired, changed, or another profile is about to speak), together
+            # with its copy; only then is this reply's copy written, so nothing removes it before the model reads it.
             if self._personal is not None and (
                     time.monotonic() >= self._personal[2] or self._signature(self._personal[3]) != self._personal[1]
                     or (reference is not None and self._personal[0] != key)):
-                self._forget_personal_locked()  # expired, changed, or another profile is about to speak
+                self._forget_personal_locked()
             self._speaking[key] = self._speaking.get(key, 0) + 1
+        if copy is not None and not self._materialize(Path(copy), data, signature):
+            with self._personal_lock:
+                self._done_speaking_locked(key)
+                copy, wav = None, str(reference.wav)
+                key = (wav, transcript, False, True)
+                self._speaking[key] = self._speaking.get(key, 0) + 1
+        data = None
         try:
             blocks = self._model.generate_voice_clone_streaming(
             text=text, language=language, ref_audio=wav, ref_text=transcript,
