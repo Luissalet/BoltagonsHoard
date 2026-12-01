@@ -173,6 +173,54 @@ def test_plain_info_does_not_wait_for_pending_recheck(rig):
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize(("old_path", "blocked_upstream", "error"), [
+    pytest.param(INFO, "/api/hoard-copilot/capabilities",
+                 "Faustus copilot is unavailable on the configured endpoints", id="recheck"),
+    pytest.param("/api/copilot/panel.js", "/api/hoard-copilot/panel.js",
+                 "Faustus copilot connection failed", id="relay"),
+])
+def test_old_failure_does_not_clear_a_newer_publication(rig, monkeypatch, old_path, blocked_upstream, error):
+    backend, app_for = rig
+    app, data_space = app_for()
+
+    async def exercise():
+        async with REAL_ASYNC_CLIENT(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            publication(await client.get(INFO, params={"recheck": 1}), "pc", BASE)
+            entered, release = asyncio.Event(), asyncio.Event()
+            original = backend.upstream
+            block_next = True
+
+            async def delay_one_upstream(request):
+                nonlocal block_next
+                if block_next and request.url.path == blocked_upstream:
+                    block_next = False
+                    entered.set()
+                    await release.wait()
+                    if old_path == INFO:
+                        return httpx.Response(503)
+                    raise httpx.ConnectError("synthetic delayed relay failure", request=request)
+                return await original(request)
+
+            monkeypatch.setattr(backend, "upstream", delay_one_upstream)
+            old_params = {"recheck": 1} if old_path == INFO else {}
+            old = asyncio.create_task(client.get(old_path, params=old_params))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=3)
+                assert not old.done()
+                publication(await asyncio.wait_for(client.get(INFO, params={"recheck": 1}), timeout=3), "pc", BASE)
+                publication(await client.get(INFO), "pc", BASE)
+            finally:
+                release.set()
+                failed = await asyncio.wait_for(old, timeout=3)
+            assert failed.status_code == 503
+            assert failed.json()["detail"] == error
+            after = await client.get(INFO)
+            assert after.json()["data_space_id"] == data_space
+            publication(after, "pc", BASE)
+
+    asyncio.run(exercise())
+
+
 def test_launcher_mount_requests_a_fresh_info_read(rig):
     backend, app_for = rig
     app, _ = app_for()
