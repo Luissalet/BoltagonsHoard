@@ -117,11 +117,11 @@ def make_copilot_router(app_id, data_dir, *, faustus_urls=None, token=None, app_
     space_id = space_file.read_text(encoding="utf-8").strip()
     selected = {"url": None, "until": 0.0}
 
-    async def locate():
+    async def locate(*, recheck=False):
         import asyncio
         import time
         from . import where
-        if selected["url"] and time.monotonic() < selected["until"]:
+        if not recheck and selected["url"] and time.monotonic() < selected["until"]:
             return selected["url"]
         # Faustus may have been moved to a Spark by the Hub's "Run on": the placed address is tried after the
         # configured ones (they refuse at once when it is off here). The choice is re-checked every few seconds.
@@ -137,6 +137,7 @@ def make_copilot_router(app_id, data_dir, *, faustus_urls=None, token=None, app_
                         return selected["url"]
                 except (httpx.HTTPError, ValueError):
                     continue
+        selected["url"] = None
         raise HTTPException(503, "Faustus copilot is unavailable on the configured endpoints")
 
     async def relay(path, method="GET", body=None, content_type="application/json", extra_headers=None):
@@ -162,11 +163,24 @@ def make_copilot_router(app_id, data_dir, *, faustus_urls=None, token=None, app_
         return StreamingResponse(chunks(), status_code=upstream.status_code, headers=forwarded, background=BackgroundTask(client.aclose))
 
     @router.get("/info")
-    async def info():
-        base = await locate()
+    async def info(recheck: bool = False):
+        """Return the published destination, or probe again on an explicit recheck."""
+        from ipaddress import ip_address
+        from urllib.parse import urlsplit
+
+        base = await locate(recheck=True) if recheck else selected["url"]
+        destination = "unknown"
+        if base:
+            host = urlsplit(base).hostname
+            try:
+                local = ip_address(host).is_loopback
+            except ValueError:
+                local = host in ("localhost", "localhost.")
+            destination = "pc" if local else "remote"
         return {"app_id": app_id, "app_name": app_name or app_id, "data_space_id": space_id,
                 "panel_url": "/api/copilot/panel.js", "server": "/", "tool_server_id": app_id,
-                "settings_url": base + "/studio/settings"}
+                "settings_url": base + "/studio/settings" if base else None,
+                "destination": destination}
 
     @router.get("/panel.js")
     async def panel():
