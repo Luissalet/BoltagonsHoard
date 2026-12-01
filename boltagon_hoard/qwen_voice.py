@@ -123,16 +123,24 @@ class QwenVoiceEngine:
         self._model = None
         self._personal = None  # (prompt key, reference file signature, expiry on the monotonic clock)
         self._personal_lock = Lock()
-        self._speaking = 0
+        self._speaking: dict[tuple, int] = {}  # prompt key -> replies using it right now
         self._sweeper: Thread | None = None
+        self._closed = Event()
 
     @staticmethod
     def _signature(path: str):
+        """The reference's content, not its size or date: a replaced file with the same size and time differs."""
         try:
-            meta = os.stat(path)
+            return hashlib.sha256(Path(path).read_bytes()).hexdigest()
         except OSError:
             return None
-        return meta.st_size, meta.st_mtime_ns
+
+    def _done_speaking_locked(self, key) -> None:
+        left = self._speaking.get(key, 0) - 1
+        if left > 0:
+            self._speaking[key] = left
+        else:
+            self._speaking.pop(key, None)
 
     def _forget_personal_locked(self) -> None:
         if self._personal is not None and self._model is not None:
@@ -140,20 +148,22 @@ class QwenVoiceEngine:
         self._personal = None
 
     def _sweep(self) -> None:
-        """Drop the resident personal prompt once it expires or its reference changes, even if no one speaks."""
-        while True:
-            time.sleep(PERSONAL_PROMPT_CHECK_SECONDS)
+        """Drop the resident personal prompt once it expires or its reference changes or vanishes, even while other
+        replies (the default voice included) are speaking; only a reply using that prompt right now defers it."""
+        while not self._closed.wait(PERSONAL_PROMPT_CHECK_SECONDS):
             with self._personal_lock:
                 if self._personal is None:
                     self._sweeper = None
                     return
-                if self._speaking:
-                    continue
                 key, signature, expires = self._personal
+                if self._speaking.get(key):
+                    continue
                 if time.monotonic() >= expires or self._signature(key[0]) != signature:
                     self._forget_personal_locked()
                     self._sweeper = None
                     return
+        with self._personal_lock:
+            self._sweeper = None
 
     def load(self, stop: Event) -> None:
         if stop.is_set():
@@ -173,6 +183,7 @@ class QwenVoiceEngine:
     def _load_device(self, stop: Event, visible: str | None, device: int) -> None:
         if stop.is_set():
             raise VoiceStopped()
+        self._closed.clear()  # a reopened engine sweeps again
 
         import torch
         from faster_qwen3_tts import FasterQwen3TTS
@@ -214,7 +225,7 @@ class QwenVoiceEngine:
                     time.monotonic() >= self._personal[2] or self._signature(self._personal[0][0]) != self._personal[1]
                     or (reference is not None and (self._personal[0] != key or self._personal[1] != signature))):
                 self._forget_personal_locked()  # expired, changed, or another profile is about to speak
-            self._speaking += 1
+            self._speaking[key] = self._speaking.get(key, 0) + 1
         try:
             blocks = self._model.generate_voice_clone_streaming(
             text=text, language=language, ref_audio=wav, ref_text=transcript,
@@ -222,7 +233,7 @@ class QwenVoiceEngine:
         )
         except BaseException:
             with self._personal_lock:
-                self._speaking -= 1
+                self._done_speaking_locked(key)
             raise
         try:
             for samples, rate, _ in blocks:
@@ -237,7 +248,7 @@ class QwenVoiceEngine:
                 blocks.close()
             finally:
                 with self._personal_lock:
-                    self._speaking -= 1
+                    self._done_speaking_locked(key)
                     if reference is not None and self._model is not None:
                         if signature is None or self._signature(wav) != signature:
                             # The reference changed or vanished while speaking: never keep a stale prompt.
@@ -252,6 +263,7 @@ class QwenVoiceEngine:
                                 self._sweeper.start()
 
     def close(self) -> None:
+        self._closed.set()  # the sweeper ends now instead of at its next check
         with self._personal_lock:
             self._forget_personal_locked()
         self._model = None

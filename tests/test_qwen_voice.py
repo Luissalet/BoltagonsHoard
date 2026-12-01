@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import time
 import wave
@@ -300,6 +301,56 @@ def test_idle_engine_drops_the_personal_prompt_on_its_own(profile, tmp_path, mon
         time.sleep(0.02)
     assert set(prompts) == {default_key}
     assert engine._sweeper is None or not engine._sweeper.is_alive() or engine._personal is None
+
+
+def test_a_replaced_reference_with_the_same_size_and_time_is_not_reused(profile, tmp_path, monkeypatch):
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic voice A")
+    stamp = wav.stat()
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts, calls = {default_key: object()}, []
+    engine = _prompt_engine(profile, monkeypatch, prompts, calls)
+    _speak(engine, reference)
+    first = prompts[(str(wav), reference.transcript, False, True)]
+    wav.write_bytes(b"synthetic voice B")  # same length, other content
+    os.utime(wav, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))  # and the same date
+    _speak(engine, reference)
+    assert prompts[(str(wav), reference.transcript, False, True)] is not first
+
+
+def test_a_deleted_profile_leaves_memory_while_the_default_voice_keeps_speaking(profile, tmp_path, monkeypatch):
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_CHECK_SECONDS", 0.02)
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts, calls = {default_key: object()}, []
+    engine = _prompt_engine(profile, monkeypatch, prompts, calls)
+    _speak(engine, reference)
+    with engine._personal_lock:
+        engine._speaking[default_key] = 1  # a default-voice reply is in progress the whole time
+    wav.unlink()
+    deadline = time.monotonic() + 3
+    while len(prompts) == 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert set(prompts) == {default_key}
+
+
+def test_close_ends_the_sweeper_at_once(profile, tmp_path, monkeypatch):
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_CHECK_SECONDS", 30)
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts, calls = {default_key: object()}, []
+    engine = _prompt_engine(profile, monkeypatch, prompts, calls)
+    _speak(engine, reference)
+    sweeper = engine._sweeper
+    assert sweeper is not None and sweeper.is_alive()
+    engine.close()
+    sweeper.join(1)
+    assert not sweeper.is_alive() and set(prompts) == {default_key}
 
 
 def test_a_reference_that_changes_while_speaking_is_never_kept(profile, tmp_path, monkeypatch):
