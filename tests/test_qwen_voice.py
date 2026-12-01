@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 import wave
 from io import BytesIO
 from threading import Event, current_thread
@@ -229,23 +230,94 @@ def test_default_prewarm_executes_one_request_and_shared_routes_serve_qwen_pcm(p
     assert events[-2:] == [("empty",), ("release",)]
 
 
-def test_profile_generation_removes_its_prompt_after_decoding(profile, tmp_path, monkeypatch):
-    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
-    reference = VoiceReference("synthetic", tmp_path / "profile.wav", "Synthetic reference.", tmp_path / "cache")
-    profile_key = (str(reference.wav), reference.transcript, False, True)
-    prompts = {default_key: object()}
-
+def _prompt_engine(profile, monkeypatch, prompts, calls):
     def infer(**kwargs):
-        assert kwargs["language"] == "English"
-        assert kwargs["ref_audio"] == str(reference.wav)
-        assert kwargs["ref_text"] == reference.transcript
-        prompts[profile_key] = object()
+        calls.append(kwargs["ref_audio"])
+        prompts.setdefault((kwargs["ref_audio"], kwargs["ref_text"], False, True), object())
         yield [0.1], 24_000, {}
 
     engine = QwenVoiceEngine(profile)
     engine._model = SimpleNamespace(generate_voice_clone_streaming=infer, _voice_prompt_cache=prompts)
     monkeypatch.setattr("boltagon_hoard.qwen_voice.pcm16le", lambda samples: b"\x34\x12")
-    assert engine.synthesize("Hello.", VoiceSettings("profile:synthetic", "en", 1.0, reference), Event()) == b"\x34\x12"
+    return engine
+
+
+def _speak(engine, reference):
+    profile_id = "default" if reference is None else "profile:" + reference.profile_id
+    return engine.synthesize("Hello.", VoiceSettings(profile_id, "en", 1.0, reference), Event())
+
+
+def test_personal_prompt_stays_resident_for_its_profile_and_only_one_is_kept(profile, tmp_path, monkeypatch):
+    """Whole contract of the resident prompt: reused by the same profile, kept across the default voice, replaced
+    by another profile, dropped when its reference changes or vanishes, when it expires and when the engine
+    closes. The default prompt is never dropped."""
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    refs = {}
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.wav").write_bytes(b"synthetic " + name.encode())
+        refs[name] = VoiceReference(name, tmp_path / f"{name}.wav", f"Synthetic {name}.", tmp_path / "cache")
+    key = {name: (str(ref.wav), ref.transcript, False, True) for name, ref in refs.items()}
+    prompts, calls = {default_key: object()}, []
+    engine = _prompt_engine(profile, monkeypatch, prompts, calls)
+
+    _speak(engine, refs["a"])
+    first = prompts[key["a"]]
+    assert set(prompts) == {default_key, key["a"]}  # resident after the reply
+    _speak(engine, None)
+    _speak(engine, refs["a"])
+    assert prompts[key["a"]] is first  # the same profile reuses its prepared prompt
+    _speak(engine, refs["b"])
+    assert set(prompts) == {default_key, key["b"]}  # one personal prompt at a time
+    refs["b"].wav.write_bytes(b"re-recorded reference")  # a new recording of the same profile
+    _speak(engine, refs["b"])
+    assert prompts[key["b"]] is not None and set(prompts) == {default_key, key["b"]}
+    stale = prompts[key["b"]]
+    refs["b"].wav.write_bytes(b"another recording, longer")
+    _speak(engine, None)
+    assert key["b"] not in prompts  # changed under the resident prompt: dropped at the next use of the engine
+    _speak(engine, refs["b"])
+    assert prompts[key["b"]] is not stale
+    engine.close()
+    assert set(prompts) == {default_key}
+
+
+@pytest.mark.parametrize("ending", ["expired", "deleted"])
+def test_idle_engine_drops_the_personal_prompt_on_its_own(profile, tmp_path, monkeypatch, ending):
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_SECONDS", 0.2 if ending == "expired" else 60)
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_CHECK_SECONDS", 0.02)
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts, calls = {default_key: object()}, []
+    engine = _prompt_engine(profile, monkeypatch, prompts, calls)
+    _speak(engine, reference)
+    assert len(prompts) == 2
+    if ending == "deleted":
+        wav.unlink()  # the profile was deleted or replaced: no one speaks, the prompt still goes
+    deadline = time.monotonic() + 3
+    while len(prompts) == 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert set(prompts) == {default_key}
+    assert engine._sweeper is None or not engine._sweeper.is_alive() or engine._personal is None
+
+
+def test_a_reference_that_changes_while_speaking_is_never_kept(profile, tmp_path, monkeypatch):
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts = {default_key: object()}
+
+    def infer(**kwargs):
+        prompts[(kwargs["ref_audio"], kwargs["ref_text"], False, True)] = object()
+        wav.write_bytes(b"replaced while speaking")
+        yield [0.1], 24_000, {}
+
+    engine = QwenVoiceEngine(profile)
+    engine._model = SimpleNamespace(generate_voice_clone_streaming=infer, _voice_prompt_cache=prompts)
+    monkeypatch.setattr("boltagon_hoard.qwen_voice.pcm16le", lambda samples: b"\x34\x12")
+    _speak(engine, reference)
     assert set(prompts) == {default_key}
 
 

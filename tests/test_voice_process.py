@@ -378,7 +378,8 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
         assert child["inferences"] == [*default_child["inferences"], {
             "text": "Confirma veinticinco euros.", "wav": str(profile_dir / "reference.wav"), "transcript": LINE,
         }]
-        assert child["prompt_refs"] == [str(wav)]
+        # the personal prompt stays resident for its profile (dropped on expiry, change or deletion)
+        assert child["prompt_refs"] == [str(wav), str(profile_dir / "reference.wav")]
         assert len(child["seeds"]) == 1 and isinstance(child["seeds"][0], int)
         assert delete(client, profile).status_code == 200
         assert not profile_dir.exists()
