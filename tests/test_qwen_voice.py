@@ -6,7 +6,7 @@ import time
 import wave
 from io import BytesIO
 from pathlib import Path
-from threading import Event, Lock, current_thread
+from threading import Event, Lock, Semaphore, current_thread
 from types import SimpleNamespace
 
 import pytest
@@ -521,3 +521,178 @@ def test_a_copy_that_cannot_be_written_leaves_no_partial_file(profile, tmp_path,
     assert set(prompts) == {default_key}  # read from the reference itself, used once, not kept
     assert not [path for path in (tmp_path / "cache").rglob("*") if path.is_file()]
     engine.close()
+
+
+def test_publication_after_eviction_does_not_inherit_the_exiting_sweeper(profile, tmp_path, monkeypatch):
+    """Publish B after the last unlock of A's eviction, before A's thread returns."""
+    clock = [0]
+    monkeypatch.setattr(qwen_voice, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic A")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    engine = _reading_engine(profile, monkeypatch, {})
+    ticks = Semaphore(0)
+    closed, wait = engine._closed, engine._closed.wait
+    evicted, resume = Event(), Event()
+    old = None
+
+    def next_check(_):
+        ticks.acquire(timeout=5)
+        return wait(0)
+
+    class PauseAfterEviction(_GatedLock):
+        def __exit__(self, *args):
+            super().__exit__(*args)
+            if current_thread() is old and not evicted.is_set():
+                evicted.set()
+                resume.wait(5)
+
+    monkeypatch.setattr(closed, "wait", next_check)
+    engine._personal_lock = PauseAfterEviction()
+    try:
+        _speak(engine, reference)
+        old = engine._sweeper[0]
+        clock[0] += qwen_voice.PERSONAL_PROMPT_SECONDS + 1
+        ticks.release()
+        assert evicted.wait(3)
+        assert not engine._model._voice_prompt_cache
+
+        wav.write_bytes(b"synthetic B")
+        key_b = _copy_key(reference)
+        _speak(engine, reference)
+        resume.set()
+        old.join(3)
+
+        assert not old.is_alive()
+        assert engine._sweeper is not None and engine._sweeper[0] is not old
+        new = engine._sweeper[0]
+        assert key_b in engine._model._voice_prompt_cache
+        clock[0] += qwen_voice.PERSONAL_PROMPT_SECONDS + 1
+        ticks.release()
+        new.join(3)
+        assert not new.is_alive()
+        assert not engine._model._voice_prompt_cache
+        assert not Path(key_b[0]).exists()
+    finally:
+        resume.set()
+        engine.close()
+        ticks.release(2)
+
+
+def _hold_copy_unlinks(monkeypatch, paths):
+    """Model Windows denying deletion until the open handles are released."""
+    blocked, released, removed = Event(), Event(), Event()
+    unlink = Path.unlink
+
+    def guarded_unlink(path, missing_ok=False):
+        if path in paths and not released.is_set():
+            blocked.set()
+            raise PermissionError("test handle denies deletion")
+        unlink(path, missing_ok=missing_ok)
+        if path in paths and all(not item.exists() for item in paths):
+            removed.set()
+
+    monkeypatch.setattr(Path, "unlink", guarded_unlink)
+    return blocked, released, removed
+
+
+def test_sweeper_retries_a_blocked_unlink_after_eviction(profile, tmp_path, monkeypatch):
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_CHECK_SECONDS", 0.02)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts = {}
+    engine = _reading_engine(profile, monkeypatch, prompts)
+    copy = Path(_copy_key(reference)[0])
+    blocked, released, removed = _hold_copy_unlinks(monkeypatch, {copy})
+    try:
+        _speak(engine, reference)
+        wav.unlink()
+        assert blocked.wait(3)
+        assert not prompts and copy.is_file()
+        released.set()
+        assert removed.wait(3)
+        assert not copy.exists()
+    finally:
+        released.set()
+        engine.close()
+
+
+def test_failed_copy_materialization_retries_the_partial_and_wrong_destination(profile, tmp_path, monkeypatch):
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_CHECK_SECONDS", 0.02)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    copy = Path(_copy_key(reference)[0])
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(b"wrong cached bytes")
+    partial = copy.with_name(f"{copy.stem}.{os.getpid()}.partial")
+    blocked, released, removed = _hold_copy_unlinks(monkeypatch, {copy, partial})
+
+    def refuse_replace(*_):
+        raise PermissionError("test handle denies replacement")
+
+    monkeypatch.setattr(qwen_voice.os, "replace", refuse_replace)
+    prompts = {}
+    engine = _reading_engine(profile, monkeypatch, prompts)
+    try:
+        _speak(engine, reference)
+        assert blocked.is_set() and partial.is_file() and copy.is_file()
+        assert not prompts  # one-shot synthesis from the original WAV
+        released.set()
+        assert removed.wait(3)
+    finally:
+        released.set()
+        engine.close()
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_opening_a_profile_copy_recovers_crash_leftovers_in_that_profile(profile, tmp_path, monkeypatch, reuse):
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    key = _copy_key(reference)
+    copy = Path(key[0])
+    copy.parent.mkdir(parents=True)
+    stale = copy.parent / ("0" * 64 + ".wav")
+    partial = copy.with_name(f"{copy.stem}.12345.partial")
+    other_file = copy.parent / "unrelated.wav"
+    other_profile = tmp_path / "other" / "cache" / "prompt" / stale.name
+    other_profile.parent.mkdir(parents=True)
+    for path in (stale, partial, other_file, other_profile):
+        path.write_bytes(b"test")
+    if reuse:
+        copy.write_bytes(wav.read_bytes())
+
+    prompts = {}
+    engine = _reading_engine(profile, monkeypatch, prompts)
+    try:
+        _speak(engine, reference)
+        assert prompts[key] == copy.read_bytes() == wav.read_bytes()
+        assert set(copy.parent.iterdir()) == {copy, other_file}
+        assert other_profile.is_file()
+    finally:
+        engine.close()
+
+
+def test_reconciling_profile_copies_leaves_an_in_flight_siblings_wav_intact(profile, tmp_path, monkeypatch):
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic A")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    key_a = _copy_key(reference)
+    prompts = {}
+    engine = _reading_engine(profile, monkeypatch, prompts)
+    active = engine.stream_pcm("A", VoiceSettings("p", "es-ES", 1.0, reference=reference), Event())
+    try:
+        assert next(active)
+        wav.write_bytes(b"synthetic B")
+        key_b = _copy_key(reference)
+        _speak(engine, reference)
+        assert Path(key_a[0]).read_bytes() == b"synthetic A"
+        assert Path(key_b[0]).read_bytes() == b"synthetic B"
+        active.close()
+        assert not Path(key_a[0]).exists()
+        assert set(prompts) == {key_b}
+    finally:
+        active.close()
+        engine.close()
