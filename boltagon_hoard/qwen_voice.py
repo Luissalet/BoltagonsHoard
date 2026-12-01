@@ -11,7 +11,7 @@ import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, current_thread
 import time
 
 from .config import setting
@@ -25,6 +25,8 @@ WARM_TEXT = "Vale, lo apunto."
 # A personal voice prompt stays resident between replies of the same profile for this long after its last use
 # (measured: about 190 ms less to the first audio). Only one personal prompt is kept; it is dropped when another
 # profile speaks, when its reference file changes or disappears, when it expires, and when the engine closes.
+# The model reads a personal reference from a copy named by its content, inside the profile's own cache folder
+# (removed with the profile), so a resident prompt always matches the content it was checked against.
 PERSONAL_PROMPT_SECONDS = 300
 PERSONAL_PROMPT_CHECK_SECONDS = 5
 CHUNK_SIZE = 4
@@ -121,11 +123,12 @@ class QwenVoiceEngine:
         self._held = None
         self._torch = None
         self._model = None
-        self._personal = None  # (prompt key, reference file signature, expiry on the monotonic clock)
+        # (prompt key, content signature, expiry on the monotonic clock, profile reference, content copy)
+        self._personal = None
         self._personal_lock = Lock()
         self._speaking: dict[tuple, int] = {}  # prompt key -> replies using it right now
-        self._sweeper: Thread | None = None
-        self._closed = Event()
+        self._sweeper: tuple[Thread, Event] | None = None  # the sweeper and the close signal of its load
+        self._closed = Event()  # one per load: an old sweeper never acts on a reopened engine
 
     @staticmethod
     def _signature(path: str):
@@ -142,28 +145,56 @@ class QwenVoiceEngine:
         else:
             self._speaking.pop(key, None)
 
+    @staticmethod
+    def _content_copy(reference) -> tuple[str | None, str | None]:
+        """Read the reference once: its signature and a copy of exactly those bytes for the model to read."""
+        try:
+            data = Path(reference.wav).read_bytes()
+        except OSError:
+            return None, None
+        signature = hashlib.sha256(data).hexdigest()
+        copy = Path(reference.cache_dir) / "prompt" / f"{signature}.wav"
+        try:
+            if not copy.is_file() or hashlib.sha256(copy.read_bytes()).hexdigest() != signature:
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                partial = copy.with_name(f"{signature}.{os.getpid()}.partial")
+                partial.write_bytes(data)
+                os.replace(partial, copy)
+        except OSError:
+            return signature, None
+        return signature, str(copy)
+
+    @staticmethod
+    def _drop_copy(copy: str | None) -> None:
+        if copy:
+            try:
+                Path(copy).unlink(missing_ok=True)
+            except OSError:
+                pass  # removed with the profile folder in any case
+
     def _forget_personal_locked(self) -> None:
-        if self._personal is not None and self._model is not None:
-            self._model._voice_prompt_cache.pop(self._personal[0], None)
+        if self._personal is not None:
+            if self._model is not None:
+                self._model._voice_prompt_cache.pop(self._personal[0], None)
+            self._drop_copy(self._personal[4])
         self._personal = None
 
-    def _sweep(self) -> None:
+    def _sweep(self, closed: Event) -> None:
         """Drop the resident personal prompt once it expires or its reference changes or vanishes, even while other
         replies (the default voice included) are speaking; only a reply using that prompt right now defers it."""
-        while not self._closed.wait(PERSONAL_PROMPT_CHECK_SECONDS):
+        while not closed.wait(PERSONAL_PROMPT_CHECK_SECONDS):
             with self._personal_lock:
                 if self._personal is None:
-                    self._sweeper = None
-                    return
-                key, signature, expires = self._personal
+                    break
+                key, signature, expires, source, _ = self._personal
                 if self._speaking.get(key):
                     continue
-                if time.monotonic() >= expires or self._signature(key[0]) != signature:
+                if time.monotonic() >= expires or self._signature(source) != signature:
                     self._forget_personal_locked()
-                    self._sweeper = None
-                    return
+                    break
         with self._personal_lock:
-            self._sweeper = None
+            if self._sweeper is not None and self._sweeper[0] is current_thread():
+                self._sweeper = None  # only its own entry: a reopened engine may already have a new sweeper
 
     def load(self, stop: Event) -> None:
         if stop.is_set():
@@ -183,7 +214,7 @@ class QwenVoiceEngine:
     def _load_device(self, stop: Event, visible: str | None, device: int) -> None:
         if stop.is_set():
             raise VoiceStopped()
-        self._closed.clear()  # a reopened engine sweeps again
+        self._closed = Event()  # a reopened engine sweeps again, with a signal no earlier sweeper waits on
 
         import torch
         from faster_qwen3_tts import FasterQwen3TTS
@@ -216,14 +247,18 @@ class QwenVoiceEngine:
             self._torch.manual_seed(settings.seed)
         language = "Spanish" if settings.lang.lower().split("-")[0] == "es" else "English"
         reference = settings.reference
-        wav = str(reference.wav if reference else self.config.reference_wav)
         transcript = reference.transcript if reference else self.config.reference_text
+        signature = copy = None
+        if reference is None:
+            wav = str(self.config.reference_wav)
+        else:
+            signature, copy = self._content_copy(reference)
+            wav = copy or str(reference.wav)  # without a copy the prompt is used once and never kept
         key = (wav, transcript, False, True)
-        signature = self._signature(wav) if reference is not None else None
         with self._personal_lock:
             if self._personal is not None and (
-                    time.monotonic() >= self._personal[2] or self._signature(self._personal[0][0]) != self._personal[1]
-                    or (reference is not None and (self._personal[0] != key or self._personal[1] != signature))):
+                    time.monotonic() >= self._personal[2] or self._signature(self._personal[3]) != self._personal[1]
+                    or (reference is not None and self._personal[0] != key)):
                 self._forget_personal_locked()  # expired, changed, or another profile is about to speak
             self._speaking[key] = self._speaking.get(key, 0) + 1
         try:
@@ -250,17 +285,24 @@ class QwenVoiceEngine:
                 with self._personal_lock:
                     self._done_speaking_locked(key)
                     if reference is not None and self._model is not None:
-                        if signature is None or self._signature(wav) != signature:
-                            # The reference changed or vanished while speaking: never keep a stale prompt.
-                            self._model._voice_prompt_cache.pop(key, None)
-                            if self._personal is not None and self._personal[0] == key:
-                                self._personal = None
+                        if copy is None or self._signature(str(reference.wav)) != signature:
+                            # No copy, or the profile changed or vanished while speaking: never keep this prompt.
+                            if not self._speaking.get(key):
+                                self._model._voice_prompt_cache.pop(key, None)
+                                if self._personal is not None and self._personal[0] == key:
+                                    self._personal = None
+                                if copy is not None:
+                                    self._drop_copy(copy)
                         else:
                             # The default prompt is always kept; one personal prompt stays for a while.
-                            self._personal = (key, signature, time.monotonic() + PERSONAL_PROMPT_SECONDS)
-                            if self._sweeper is None:
-                                self._sweeper = Thread(target=self._sweep, name="voice-prompt-sweeper", daemon=True)
-                                self._sweeper.start()
+                            self._personal = (key, signature, time.monotonic() + PERSONAL_PROMPT_SECONDS,
+                                              str(reference.wav), copy)
+                            if self._sweeper is None or self._sweeper[1] is not self._closed:
+                                closed = self._closed
+                                sweeper = Thread(target=self._sweep, args=(closed,), name="voice-prompt-sweeper",
+                                                 daemon=True)
+                                self._sweeper = (sweeper, closed)
+                                sweeper.start()
 
     def close(self) -> None:
         self._closed.set()  # the sweeper ends now instead of at its next check

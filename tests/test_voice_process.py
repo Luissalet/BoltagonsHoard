@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import ctypes
+import hashlib
 import io
 import json
 import os
@@ -373,13 +374,16 @@ def test_voice_and_service_have_separate_python_modules_and_runtime_dlls(voice_f
         assert client.post("/api/voice/profiles/test", json=sample).json()["job"]["cached"]
 
         child = json.loads(report.read_text(encoding="utf-8"))
+        signature = hashlib.sha256((profile_dir / "reference.wav").read_bytes()).hexdigest()
+        copy = profile_dir / "cache" / "prompt" / f"{signature}.wav"  # the content the prompt was built from
+        assert copy.read_bytes() == (profile_dir / "reference.wav").read_bytes()
         assert child["pid"] == default_child["pid"]
         assert default_child["inferences"][-1] == {"text": "Process check.", "wav": str(wav), "transcript": "Fixture."}
         assert child["inferences"] == [*default_child["inferences"], {
-            "text": "Confirma veinticinco euros.", "wav": str(profile_dir / "reference.wav"), "transcript": LINE,
+            "text": "Confirma veinticinco euros.", "wav": str(copy), "transcript": LINE,
         }]
         # the personal prompt stays resident for its profile (dropped on expiry, change or deletion)
-        assert child["prompt_refs"] == [str(wav), str(profile_dir / "reference.wav")]
+        assert child["prompt_refs"] == [str(wav), str(copy)]
         assert len(child["seeds"]) == 1 and isinstance(child["seeds"][0], int)
         assert delete(client, profile).status_code == 200
         assert not profile_dir.exists()

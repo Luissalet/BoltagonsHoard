@@ -1,10 +1,12 @@
+import hashlib
 import json
 import os
 import sys
 import time
 import wave
 from io import BytesIO
-from threading import Event, current_thread
+from pathlib import Path
+from threading import Event, Lock, current_thread
 from types import SimpleNamespace
 
 import pytest
@@ -243,6 +245,12 @@ def _prompt_engine(profile, monkeypatch, prompts, calls):
     return engine
 
 
+def _copy_key(reference):
+    """The model reads a personal reference from a copy named by the content it had when the reply began."""
+    signature = hashlib.sha256(reference.wav.read_bytes()).hexdigest()
+    return str(reference.cache_dir / "prompt" / f"{signature}.wav"), reference.transcript, False, True
+
+
 def _speak(engine, reference):
     profile_id = "default" if reference is None else "profile:" + reference.profile_id
     return engine.synthesize("Hello.", VoiceSettings(profile_id, "en", 1.0, reference), Event())
@@ -257,29 +265,32 @@ def test_personal_prompt_stays_resident_for_its_profile_and_only_one_is_kept(pro
     for name in ("a", "b"):
         (tmp_path / f"{name}.wav").write_bytes(b"synthetic " + name.encode())
         refs[name] = VoiceReference(name, tmp_path / f"{name}.wav", f"Synthetic {name}.", tmp_path / "cache")
-    key = {name: (str(ref.wav), ref.transcript, False, True) for name, ref in refs.items()}
+    key = {name: _copy_key(ref) for name, ref in refs.items()}
     prompts, calls = {default_key: object()}, []
     engine = _prompt_engine(profile, monkeypatch, prompts, calls)
 
     _speak(engine, refs["a"])
     first = prompts[key["a"]]
     assert set(prompts) == {default_key, key["a"]}  # resident after the reply
+    assert Path(key["a"][0]).read_bytes() == b"synthetic a"  # the model read a copy of that content
     _speak(engine, None)
     _speak(engine, refs["a"])
     assert prompts[key["a"]] is first  # the same profile reuses its prepared prompt
     _speak(engine, refs["b"])
     assert set(prompts) == {default_key, key["b"]}  # one personal prompt at a time
+    assert not Path(key["a"][0]).exists()  # and one copy
     refs["b"].wav.write_bytes(b"re-recorded reference")  # a new recording of the same profile
     _speak(engine, refs["b"])
-    assert prompts[key["b"]] is not None and set(prompts) == {default_key, key["b"]}
-    stale = prompts[key["b"]]
+    rerecorded = _copy_key(refs["b"])
+    assert set(prompts) == {default_key, rerecorded} and not Path(key["b"][0]).exists()
     refs["b"].wav.write_bytes(b"another recording, longer")
     _speak(engine, None)
-    assert key["b"] not in prompts  # changed under the resident prompt: dropped at the next use of the engine
+    assert rerecorded not in prompts  # changed under the resident prompt: dropped at the next use of the engine
     _speak(engine, refs["b"])
-    assert prompts[key["b"]] is not stale
+    assert set(prompts) == {default_key, _copy_key(refs["b"])}
     engine.close()
     assert set(prompts) == {default_key}
+    assert not list((tmp_path / "cache" / "prompt").iterdir())  # no copy outlives the resident prompt
 
 
 @pytest.mark.parametrize("ending", ["expired", "deleted"])
@@ -300,7 +311,8 @@ def test_idle_engine_drops_the_personal_prompt_on_its_own(profile, tmp_path, mon
     while len(prompts) == 2 and time.monotonic() < deadline:
         time.sleep(0.02)
     assert set(prompts) == {default_key}
-    assert engine._sweeper is None or not engine._sweeper.is_alive() or engine._personal is None
+    assert engine._sweeper is None or not engine._sweeper[0].is_alive() or engine._personal is None
+    assert not list((tmp_path / "cache" / "prompt").glob("*.wav"))
 
 
 def test_a_replaced_reference_with_the_same_size_and_time_is_not_reused(profile, tmp_path, monkeypatch):
@@ -311,12 +323,12 @@ def test_a_replaced_reference_with_the_same_size_and_time_is_not_reused(profile,
     reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
     prompts, calls = {default_key: object()}, []
     engine = _prompt_engine(profile, monkeypatch, prompts, calls)
+    first = _copy_key(reference)
     _speak(engine, reference)
-    first = prompts[(str(wav), reference.transcript, False, True)]
     wav.write_bytes(b"synthetic voice B")  # same length, other content
     os.utime(wav, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))  # and the same date
     _speak(engine, reference)
-    assert prompts[(str(wav), reference.transcript, False, True)] is not first
+    assert set(prompts) == {default_key, _copy_key(reference)} and first not in prompts
 
 
 def test_a_deleted_profile_leaves_memory_while_the_default_voice_keeps_speaking(profile, tmp_path, monkeypatch):
@@ -346,7 +358,7 @@ def test_close_ends_the_sweeper_at_once(profile, tmp_path, monkeypatch):
     prompts, calls = {default_key: object()}, []
     engine = _prompt_engine(profile, monkeypatch, prompts, calls)
     _speak(engine, reference)
-    sweeper = engine._sweeper
+    sweeper = engine._sweeper[0]
     assert sweeper is not None and sweeper.is_alive()
     engine.close()
     sweeper.join(1)
@@ -378,3 +390,84 @@ def test_prompt_and_tokenizer_changes_invalidate_cached_audio(profile):
     assert different_words.cache_revision() != first
     (profile.model_dir / "speech_tokenizer/model.safetensors").write_bytes(b"new tokenizer")
     assert profile.cache_revision() != first
+
+
+def test_a_prompt_is_built_from_the_content_it_was_checked_against(profile, tmp_path, monkeypatch):
+    """The reference is replaced and put back while the model prepares its prompt (same length and date): the
+    resident prompt still holds the content that was checked, never what the file held for a moment."""
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic voice A")
+    stamp = wav.stat()
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts = {default_key: b"default"}
+
+    def infer(**kwargs):
+        key = (kwargs["ref_audio"], kwargs["ref_text"], False, True)
+        if key not in prompts:
+            wav.write_bytes(b"synthetic voice B")  # swapped just before the model reads the reference
+            os.utime(wav, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            prompts[key] = Path(kwargs["ref_audio"]).read_bytes()
+            wav.write_bytes(b"synthetic voice A")  # and put back right after
+            os.utime(wav, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        yield [0.1], 24_000, {}
+
+    engine = QwenVoiceEngine(profile)
+    engine._model = SimpleNamespace(generate_voice_clone_streaming=infer, _voice_prompt_cache=prompts)
+    monkeypatch.setattr("boltagon_hoard.qwen_voice.pcm16le", lambda samples: b"\x34\x12")
+    _speak(engine, reference)
+    _speak(engine, reference)
+    assert wav.read_bytes() == b"synthetic voice A"
+    assert [value for key, value in prompts.items() if key != default_key] == [b"synthetic voice A"]
+
+
+class _GatedLock:
+    """A lock that holds chosen threads before they take it."""
+
+    def __init__(self):
+        self.inner, self.gate, self.waiting, self.held = Lock(), Event(), Event(), set()
+
+    def __enter__(self):
+        if current_thread() in self.held:
+            self.waiting.set()
+            self.gate.wait(5)
+        self.inner.acquire()
+
+    def __exit__(self, *_):
+        self.inner.release()
+
+
+def test_a_late_sweeper_of_a_closed_engine_never_disarms_the_reopened_one(profile, tmp_path, monkeypatch):
+    """The sweeper of a closed engine wakes, but finishes only after the same engine has been reopened and has
+    spoken again: the new resident prompt still expires on its own."""
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_CHECK_SECONDS", 0.03)
+    default_key = (str(profile.reference_wav), profile.reference_text, False, True)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts, calls = {default_key: object()}, []
+    engine = _prompt_engine(profile, monkeypatch, prompts, calls)
+    model = engine._model
+    cuda = SimpleNamespace(device_count=lambda: 1, set_device=lambda _: None, is_initialized=lambda: False)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda, bfloat16=object()))
+    monkeypatch.setitem(sys.modules, "faster_qwen3_tts", SimpleNamespace(
+        FasterQwen3TTS=SimpleNamespace(from_pretrained=lambda *a, **k: model)))
+    monkeypatch.setattr(qwen_voice, "check_voice_gpu_uuid", lambda *a: None)
+
+    _speak(engine, reference)
+    old = engine._sweeper[0] if isinstance(engine._sweeper, tuple) else engine._sweeper
+    gated = _GatedLock()
+    gated.held.add(old)
+    engine._personal_lock = gated
+    engine.close()
+    assert gated.waiting.wait(2)  # the old sweeper woke and is about to finish
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_SECONDS", 0.12)
+    engine.load_reserved(Event())
+    _speak(engine, reference)
+    gated.gate.set()
+    old.join(2)
+    deadline = time.monotonic() + 2
+    while len(prompts) == 2 and time.monotonic() < deadline:
+        time.sleep(0.03)
+    assert set(prompts) == {default_key}
+    engine.close()
