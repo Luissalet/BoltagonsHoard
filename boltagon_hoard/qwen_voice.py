@@ -131,6 +131,7 @@ class QwenVoiceEngine:
         self._speaking: dict[tuple, int] = {}  # prompt key -> replies using it right now
         self._sweeper: tuple[Thread, Event] | None = None  # the sweeper and the close signal of its load
         self._closed = Event()  # one per load: an old sweeper never acts on a reopened engine
+        self._swept_for = None  # the load whose first personal reply already looked for other profiles' leftovers
 
     @staticmethod
     def _signature(path: str):
@@ -193,6 +194,25 @@ class QwenVoiceEngine:
     def _retry_copies_locked(self) -> None:
         for copy in tuple(self._pending_copies):
             self._retire_copy_locked(copy)
+
+    @staticmethod
+    def _other_profiles_leftovers(copy: Path) -> list[Path]:
+        """Copies left in the other profiles' prompt folders (``<profiles>/<id>/cache/prompt``) by a voice process
+        that died, or that Windows would not let the last close delete. Listed outside the prompt lock."""
+        own = copy.parent.parent.parent
+        found = []
+        if copy.parent.name != "prompt" or copy.parent.parent.name != "cache" or not (own / "reference.wav").is_file():
+            return found  # not laid out as the profile store does: nothing is known about its neighbours
+        try:
+            for profile in own.parent.iterdir():
+                prompt = profile / "cache" / "prompt"
+                if profile == own or not (profile / "reference.wav").is_file() or not prompt.is_dir():
+                    continue
+                found.extend(entry for entry in prompt.iterdir()
+                             if PROMPT_COPY_NAME.fullmatch(entry.name) and entry.is_file())
+        except OSError:
+            pass  # the next load tries again
+        return found
 
     def _clean_copy_siblings_locked(self, copy: Path) -> None:
         # A previous process can stop after writing either a final copy or its temporary file.
@@ -309,6 +329,11 @@ class QwenVoiceEngine:
                 copy = Path(reference.cache_dir) / "prompt" / f"{signature}.wav"
             wav = str(copy) if copy is not None else str(reference.wav)
         key = (wav, transcript, False, True)
+        # Once per load, the first personal reply also clears what an earlier process left in other profiles: no
+        # prompt of this load comes from them, and nothing else will (a profile may never be used again).
+        leftovers = []
+        if copy is not None and self._swept_for is not self._closed:
+            leftovers = self._other_profiles_leftovers(copy)
         # Only a personal reply checks the resident reference's content (read here, outside the lock); the default
         # voice never reads a personal file, and the sweeper notices a change while it is idle.
         current = self._personal if reference is not None else None
@@ -321,6 +346,11 @@ class QwenVoiceEngine:
                     time.monotonic() >= self._personal[2] or (self._personal is current and changed)
                     or (reference is not None and self._personal[0] != key)):
                 self._forget_personal_locked()
+            if copy is not None and self._swept_for is not closed:
+                self._swept_for = closed
+                for leftover in leftovers:
+                    if not self._copy_in_use_locked(leftover):
+                        self._retire_copy_locked(leftover)
             if copy is not None:
                 self._clean_copy_siblings_locked(copy)
                 if self._materialize_locked(copy, data, signature):

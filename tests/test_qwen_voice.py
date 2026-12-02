@@ -752,3 +752,32 @@ def test_a_reply_that_fails_before_its_prompt_leaves_no_copy(profile, tmp_path, 
     folder = tmp_path / "cache" / "prompt"
     assert not folder.exists() or not list(folder.iterdir())
     engine.close()
+
+
+@pytest.mark.parametrize("left", ["published", "partial"])
+def test_a_new_load_clears_copies_left_in_profiles_that_are_not_used_again(profile, tmp_path, monkeypatch, left):
+    """A voice process died after publishing a profile's copy (or while writing it), or Windows kept the last close
+    from deleting it. That profile may never be used again: the next load's first personal reply, in another
+    profile, clears it."""
+    root = tmp_path / "profiles"
+    refs = {}
+    for name in ("a", "b"):
+        folder = root / name
+        folder.mkdir(parents=True)
+        (folder / "reference.wav").write_bytes(b"synthetic " + name.encode())
+        refs[name] = VoiceReference(name, folder / "reference.wav", f"Synthetic {name}.", folder / "cache")
+    prompt_a = root / "a" / "cache" / "prompt"
+    prompt_a.mkdir(parents=True)
+    signature = hashlib.sha256(b"synthetic a").hexdigest()
+    leftover = prompt_a / (f"{signature}.wav" if left == "published" else f"{signature}.4242.partial")
+    leftover.write_bytes(b"synthetic a")
+    unrelated = prompt_a / "notes.txt"
+    unrelated.write_bytes(b"not a copy")
+    prompts, calls = {}, []
+    engine = _prompt_engine(profile, monkeypatch, prompts, calls)
+    _speak(engine, None)
+    assert leftover.exists()  # the default voice never touches profile folders
+    _speak(engine, refs["b"])
+    engine.close()
+    assert not leftover.exists()
+    assert unrelated.exists()  # only files named like a copy are removed
