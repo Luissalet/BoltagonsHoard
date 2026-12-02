@@ -151,4 +151,4 @@ if (reply.ok) {
 }
 ```
 
-The previous `BOLTAGON_TTS_*` settings and `/boltagon-voice.js` route remain aliases during migration.
+The previous `CYRANO_TTS_*` settings and `/cyrano-voice.js` route remain aliases during migration.

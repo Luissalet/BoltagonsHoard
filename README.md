@@ -6,25 +6,26 @@
 
 ## What it is
 
-Boltagon is a local voice service for applications. It transcribes audio, interprets typed or spoken dictation, and turns text into speech. Its Python package is `boltagon_hoard` and its plugin ID is `boltagon`.
+Boltagon is a local voice service for applications. It transcribes audio, interprets typed or spoken dictation, and turns text into speech. Its Python package is `boltagon_hoard`. The manifest declares `cyrano` as its ID and `boltagon` as its canonical ID.
 
 ## What it does
 
-- **Transcription.** Recognises speech from an upload or a local audio file. [Live transcription](docs/SPEECH-STREAM.md) accepts PCM or WebM/Opus over WebSocket and returns partial transcripts and finals while the connection stays open. The caller can pass a language and vocabulary hints. The resident recogniser uses local models and can fall back to family transcription through the Hub. The response reports which route handled the audio.
-- **Dictation.** Cleans up dictated text and can interpret Spanish (Spain) corrections and editing commands. When the caller supplies a schema, Boltagon returns validated field values with quotes from the original utterance, plus missing or ambiguous fields. A separate tool suggests when to end a turn from a partial transcript.
+- **Transcription.** Recognises speech from an upload or a local audio file. [Live transcription](docs/SPEECH-STREAM.md) accepts PCM or WebM/Opus over WebSocket and returns partial transcripts and finals while the connection stays open. The caller can pass a language and vocabulary hints. The resident recogniser uses local models and can fall back to family transcription through the Hub. The response reports which route handled the audio. The resident recogniser sends identical initial prompts and vocabulary hints to the decoder as vocabulary hints only.
+- **Dictation.** Cleans up dictated text and can interpret Spanish (Spain) corrections and editing commands. When the caller supplies a schema, Boltagon returns validated field values with quotes from the original utterance, plus missing or ambiguous fields. A separate tool suggests when to end a turn from a partial transcript. With a supplied draft, it can also [propose wording changes](docs/rewrite.md) through the Hub.
 - **Dictation sessions.** Accumulate fields over several turns, including provisional results, typed corrections, cancellation and undo of the last change.
 - **Text to speech.** Queues speech, streams PCM audio as it becomes available, and returns the completed WAV. It reuses cached phrases and can pause or release its voice worker while dictation remains available. The synthesis engine is configurable.
-- **Speech preparation and voice profiles.** Normalises text for speech in Spanish (Spain) and English, including amounts, dates, times and units. It supports explicit pronunciations, timed pauses and per-person dictionaries. The **Try it** page lets you test dictation and voice, check recording levels, noise and transcript, and prepare local voice profiles from consented synthetic references.
+- **Speech preparation and voice profiles.** Normalises text for speech in Spanish (Spain) and English, including amounts, dates, times and units. [Speech preparation](docs/SPEECH-NORMALIZATION.md) supports explicit pronunciations, timed pauses and per-person dictionaries. The [**Try it** page](docs/PROBAR.md) lets you test dictation and voice, run the phrase bank, and check recording levels, noise and transcript. Guided recording can prepare local profiles from synthetic samples or your own recordings, with explicit consent and per-app grants.
 
 ## Limits
 
 - The calling application handles dialogue, confirmation and any action taken with the proposed fields.
+- Synchronous transcription and dictation accept up to 30 seconds of audio. For longer shared files, submit a `transcribe_file` job through the Hub.
 - The dictation rules are designed for Spanish (Spain). Resident speech synthesis supports Spanish (Spain) and English. The `voice_tts` gateway can route requests outside the resident's capabilities to a family provider through the Hub.
 - Resident recognition and GPU synthesis require local model weights, a compatible runtime and Hub GPU admission. Custom profiles require a compatible synthesis engine, a per-app grant and a conversation ID.
 
 ## Run
 
-Open **Boltagon's Hoard** on demand from Hoard Hub. Use **Try it** in the app to open the browser tools. The default local address is `http://127.0.0.1:5253`.
+Open **Boltagon's Hoard** on demand from Hoard Hub. Use **Try it** (`/probar`) to open the browser tools. The home and test pages are available in Spanish (Spain) and English. The default local address is `http://127.0.0.1:5253`.
 
 For development from a checkout with Python 3.11 or later:
 
@@ -34,11 +35,13 @@ python -m venv .venv
 .venv\Scripts\python -m boltagon_hoard --no-browser
 ```
 
-The default data directory is `data/`. Use `BOLTAGON_DATA_DIR` and `BOLTAGON_PORT` to select a different directory and port. Install `".[speech]"` in place of `.` for the resident recogniser. The [agent setup](FAUSTUS.md) covers recogniser configuration and model locations. The [voice guide](docs/VOICE.md) covers the separate synthesis runtime, weights and reference voice. Set `BOLTAGON_TTS_ENGINE=off` for dictation without synthesis.
+The default data directory is `data/`. Use `BOLTAGON_DATA_DIR` and `BOLTAGON_PORT`, or `--data-dir` and `--port`, to select a different directory and preferred port. Set `HOARD_HUB_URL` to use a different Hub address. Install `".[speech]"` in place of `.` for the resident recogniser. The [agent setup](FAUSTUS.md) covers recogniser configuration and model locations. The [voice guide](docs/VOICE.md) covers the separate synthesis runtime, weights and reference voice. Set `BOLTAGON_TTS_ENGINE=off` to disable resident synthesis while keeping dictation available.
 
 ## Connection with Faustus and Hoard Hub
 
-The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.py`. The bridge connects to a running instance using `BOLTAGON_URL` and `BOLTAGON_TOKEN_FILE` (normally `<data>/mcp-token`).
+The Faustus copilot is available when the service is configured to use the Hub. Set `HOARD_COPILOT=0` to disable the launcher.
+
+The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.py`. The bridge connects to a running instance without starting it. Set `BOLTAGON_URL` to override the service address, and use the same `BOLTAGON_DATA_DIR` or `BOLTAGON_TOKEN_FILE` as the service to locate its token (by default `<data>/mcp-token`).
 
 | Group | MCP tools |
 | --- | --- |
@@ -46,14 +49,16 @@ The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.
 | Dictation | `dictation_understand`, `dictation_audio`, `dictation_end_turn`, `dictation_phrase_bank` |
 | Sessions | `dictation_session_open`, `dictation_session_get`, `dictation_session_turn`, `dictation_session_fix`, `dictation_session_cancel`, `dictation_session_undo` |
 | Speech and pronunciation | `speech_normalize`, `voice_speak`, `voice_tts`, `voice_status`, `voice_cancel`, `voice_power`, `pronunciation_read`, `pronunciation_replace`, `pronunciation_undo` |
-| Voice profiles | `voice_profile_check_take`, `voice_profile_create`, `voice_profile_list`, `voice_profile_test`, `voice_profile_delete` |
+| Voice profiles | `voice_profile_check_take`, `voice_profile_create`, `voice_profile_list`, `voice_profile_test`, `voice_profile_delete`, `voice_detect_provenance` |
 
-Use `boltagon_hoard.client.DictationClient` from Python or `/boltagon-client.js` from a web app. For direct calls from another local browser origin, list the exact origin in `BOLTAGON_WEB_ORIGINS`. See the [dictation contract](docs/CONTRACT.md), [audio compatibility routes](docs/AUDIO-COMPATIBILITY.md) and [voice profile guide](docs/VOICE-PROFILES.md).
+Use `boltagon_hoard.client.DictationClient` from Python or `/boltagon-client.js` from a web app. For streaming playback, use `/boltagon-voice.js`. For direct calls from another local browser origin, list the exact origin in `BOLTAGON_WEB_ORIGINS`.
+
+Use `POST /api/dictation/understand` for one turn and `GET /api/health` for service, recogniser and voice status. `GET /.well-known/audio-capabilities.json` describes supported audio formats and limits for `POST /v1/audio/transcriptions` and `POST /v1/audio/speech`. See the [dictation contract](docs/CONTRACT.md), [audio compatibility routes](docs/AUDIO-COMPATIBILITY.md) and [voice profile guide](docs/VOICE-PROFILES.md).
 
 ## Project layout
 
 - `boltagon_hoard/` contains the service, clients, dictation rules, audio workers and browser pages.
-- `docs/` contains the API contracts. `tests/` contains the test suite.
+- `docs/` contains the API contracts. `tests/` contains the test suite, and the `dev` extra installs the test runner.
 
 ## Licence
 

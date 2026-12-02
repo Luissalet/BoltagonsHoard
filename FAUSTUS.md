@@ -16,13 +16,15 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `voice_status` | Read resident voice health or the status of a job |
 | `voice_cancel` | Cancel queued or running speech with its undo token |
 | `voice_profile_check_take` | Check and preview a take, with optional channel or solo intervals and noise reduction |
-| `voice_profile_create` | Save synthetic references, consent and per-app grants |
+| `voice_profile_create` | Save synthetic or self-recorded references, consent and per-app grants |
 | `voice_profile_list` | List profiles visible to supplied grants |
 | `voice_profile_test` | Render a sample in one granted voice for the conversation |
 | `voice_profile_delete` | Erase a profile and its own cache with the creation undo token |
+| `voice_detect_provenance` | Check a WAV for the profile audio mark |
 | `voice_power` | Pause voice and release its child, or resume it. The result supplies the reverse argument |
 | `dictation_understand` | Clean typed text and extract fields using the supplied schema |
 | `dictation_end_turn` | Choose a pause for a partial transcript using dialogue context and local rules |
+| `dictation_phrase_bank` | Read test phrases and expected dictation results |
 | `dictation_audio` | Transcribe an absolute path on the same machine and extract fields |
 | `dictation_session_open` / `dictation_session_get` | Open or inspect incremental dictation |
 | `dictation_session_turn` | Add text or a local audio file. Use `is_final:false` for a provisional result |

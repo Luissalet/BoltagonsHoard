@@ -21,8 +21,9 @@ la página te permite continuar con una frase escrita.
   selecciónalas en bloque y usa el identificador de la frase como nombre de fichero
   (por ejemplo, `initial_fillers.wav`). Solo se ejecutan los casos con fichero asociado.
   Abre cada fila para ver la salida esperada, el contrato devuelto y las claves que difieren.
-- **Grabación guiada** muestra tres lecturas en castellano. Carga un WAV de una voz sintética
-  por lectura. Los medidores muestran el nivel y el ruido. **Comprobar toma** detecta
+- **Grabación guiada** muestra tres lecturas en castellano. Graba una toma con el micrófono
+  o carga un WAV por lectura. El perfil admite muestras sintéticas o de tu propia voz.
+  Los medidores muestran el nivel y el ruido. **Comprobar toma** detecta
   saturación, silencio, ruido o palabras distintas del guion. Con las tres tomas aceptadas,
   indica quién autoriza el perfil, para qué y qué aplicaciones podrán usarlo.
 - El estado de transcripción y voz se consulta al abrir la página y con **Actualizar estado**.
@@ -30,7 +31,7 @@ la página te permite continuar con una frase escrita.
 
 ## English
 
-**Guided recording** displays a three-part Spanish script. Load one synthetic WAV per reading and open **Clean and isolate the voice** for an isolated channel, solo intervals or steady noise reduction. Use **Check take** to play and assess the prepared audio and verify its local transcript. Once all three takes pass, record who grants consent, its purpose and any additional authorised apps. Saved profiles can be tested or deleted in the same section.
+**Guided recording** displays a three-part Spanish script. Record with the microphone or upload one WAV per reading. Profiles accept synthetic samples or your own voice. Open **Clean and isolate the voice** for an isolated channel, solo intervals or steady noise reduction. Use **Check take** to play and assess the prepared audio and verify its local transcript. Once all three takes pass, record who grants consent, its purpose and any additional authorised apps. Saved profiles can be tested or deleted in the same section.
 
 Open **Try it** from the Hoard home page or visit `/probar` on its local server. Select
 **Text** to enter a phrase or **Audio** to upload a recording up to 12 MiB. Either source
