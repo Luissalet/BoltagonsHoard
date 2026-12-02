@@ -24,6 +24,12 @@ Qwen3-TTS 0.6B conditions on a single joined reference and its transcript, made 
 
 The profile store is private, including references and cached WAVs. Generic file transcription and dictation refuse these paths with `profile_private_audio`. Retrieve generated audio from the voice job API with the grant. Profile synthesis uses the Qwen child process, which receives the reference WAV and transcript for inference.
 
+## Prompt residente / Resident prompt
+
+Tras una respuesta con un perfil, su prompt queda preparado cinco minutos para la siguiente (un solo perfil a la vez). El motor lo construye desde una copia de la referencia nombrada por su contenido (`cache/prompt/<sha256>.wav` dentro del perfil); la copia se borra cuando el prompt caduca, cuando la referencia cambia, cuando se usa otro perfil, al cerrar el motor y al borrar el perfil. Una respuesta que falla antes de construir el prompt no deja copia. La voz por defecto nunca lee archivos de un perfil. Si el proceso de voz muere, o Windows impide borrar una copia en ese momento, la copia puede quedar en ese perfil hasta que se vuelva a usar o se borre.
+
+After a reply in a profile, its prompt stays prepared for five minutes (one profile at a time). The engine builds it from a copy of the reference named by its content (`cache/prompt/<sha256>.wav` inside the profile); the copy is removed when the prompt expires, when the reference changes, when another profile is used, when the engine closes and when the profile is deleted. A reply that fails before the prompt is built leaves no copy. The default voice never reads a profile's files. If the voice process dies, or Windows refuses to delete a copy at that moment, the copy can stay in that profile until it is used again or deleted.
+
 ## Procedencia del audio generado / Generated audio provenance
 
 El audio sintetizado con un perfil lleva una marca en las muestras PCM y un comentario RIFF `LIST/INFO/ICMT` en el WAV. El trabajo y los eventos `start` y `end` del stream incluyen `provenance` con `version: "cyrano.voice-provenance/v1"`, `generated: true`, `source: "voice_profile"` y `watermark: "pcm-spectrum/v2"`. El WAV se entrega con `X-Voice-Generated: true` y `X-Voice-Watermark: pcm-spectrum/v2`. La marca y los metadatos carecen de datos de la persona, el perfil o el texto. La primera solicitud tras actualizar regenera las locuciones de una caché anterior.
