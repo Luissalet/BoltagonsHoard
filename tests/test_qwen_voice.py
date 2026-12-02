@@ -284,9 +284,9 @@ def test_personal_prompt_stays_resident_for_its_profile_and_only_one_is_kept(pro
     rerecorded = _copy_key(refs["b"])
     assert set(prompts) == {default_key, rerecorded} and not Path(key["b"][0]).exists()
     refs["b"].wav.write_bytes(b"another recording, longer")
-    _speak(engine, None)
-    assert rerecorded not in prompts  # changed under the resident prompt: dropped at the next use of the engine
+    _speak(engine, None)  # the default voice never reads the personal file: the change is noticed by the profile
     _speak(engine, refs["b"])
+    assert rerecorded not in prompts  # changed under the resident prompt: dropped at its next use
     assert set(prompts) == {default_key, _copy_key(refs["b"])}
     engine.close()
     assert set(prompts) == {default_key}
@@ -312,6 +312,8 @@ def test_idle_engine_drops_the_personal_prompt_on_its_own(profile, tmp_path, mon
         time.sleep(0.02)
     assert set(prompts) == {default_key}
     assert engine._sweeper is None or not engine._sweeper[0].is_alive() or engine._personal is None
+    while list((tmp_path / "cache" / "prompt").glob("*.wav")) and time.monotonic() < deadline:
+        time.sleep(0.02)  # the prompt is dropped and its copy removed under one lock this test does not take
     assert not list((tmp_path / "cache" / "prompt").glob("*.wav"))
 
 
@@ -543,7 +545,7 @@ def test_publication_after_eviction_does_not_inherit_the_exiting_sweeper(profile
     class PauseAfterEviction(_GatedLock):
         def __exit__(self, *args):
             super().__exit__(*args)
-            if current_thread() is old and not evicted.is_set():
+            if current_thread() is old and not evicted.is_set() and engine._personal is None:  # after the eviction
                 evicted.set()
                 resume.wait(5)
 
@@ -696,3 +698,57 @@ def test_reconciling_profile_copies_leaves_an_in_flight_siblings_wav_intact(prof
     finally:
         active.close()
         engine.close()
+
+
+def test_a_slow_personal_file_never_holds_up_the_default_voice(profile, tmp_path, monkeypatch):
+    """The sweeper checks the resident reference while a reply in the default voice starts: reading that file can
+    be slow (a busy disk), and the default reply must not wait for it."""
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_SECONDS", 60)
+    monkeypatch.setattr(qwen_voice, "PERSONAL_PROMPT_CHECK_SECONDS", 0.02)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    prompts, calls = {}, []
+    engine = _prompt_engine(profile, monkeypatch, prompts, calls)
+    _speak(engine, reference)
+    reading, release = Event(), Event()
+    original = QwenVoiceEngine._signature
+
+    def slow(path):
+        if Path(path) == wav:
+            reading.set()
+            release.wait(5)
+        return original(path)
+
+    engine._signature = slow
+    try:
+        assert reading.wait(5)  # the sweeper is reading the personal file
+        done = Event()
+        from threading import Thread
+        Thread(target=lambda: (_speak(engine, None), done.set()), daemon=True).start()
+        assert done.wait(2), "the default voice waited for a personal file to be read"
+    finally:
+        release.set()
+        engine.close()
+
+
+def test_a_reply_that_fails_before_its_prompt_leaves_no_copy(profile, tmp_path, monkeypatch):
+    """The model fails while reading the reference, before a prompt exists: nothing is resident, so no copy of the
+    personal file may stay on disk as if it could be reused."""
+    def failing(**kwargs):
+        Path(kwargs["ref_audio"]).read_bytes()
+        raise RuntimeError("synthetic decoder failure")
+        yield  # pragma: no cover
+
+    engine = QwenVoiceEngine(profile)
+    prompts = {}
+    engine._model = SimpleNamespace(generate_voice_clone_streaming=failing, _voice_prompt_cache=prompts)
+    wav = tmp_path / "personal.wav"
+    wav.write_bytes(b"synthetic personal")
+    reference = VoiceReference("p", wav, "Synthetic personal.", tmp_path / "cache")
+    with pytest.raises(RuntimeError):
+        _speak(engine, reference)
+    assert prompts == {}
+    folder = tmp_path / "cache" / "prompt"
+    assert not folder.exists() or not list(folder.iterdir())
+    engine.close()

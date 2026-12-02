@@ -226,12 +226,16 @@ class QwenVoiceEngine:
         while True:
             closed.wait(PERSONAL_PROMPT_CHECK_SECONDS)
             with self._personal_lock:
+                current = self._personal if closed is self._closed and not closed.is_set() else None
+            # The reference is read outside the lock: a slow disk must not hold up replies in other voices.
+            changed = current is not None and self._signature(current[3]) != current[1]
+            with self._personal_lock:
                 if closed is self._closed and not closed.is_set():
                     self._retry_copies_locked()
                     if self._personal is not None:
                         key, signature, expires, source, _ = self._personal
                         if not self._speaking.get(key) and (
-                                time.monotonic() >= expires or self._signature(source) != signature):
+                                time.monotonic() >= expires or (self._personal is current and changed)):
                             self._forget_personal_locked()
                     if self._personal is not None or self._pending_copies:
                         continue
@@ -305,12 +309,16 @@ class QwenVoiceEngine:
                 copy = Path(reference.cache_dir) / "prompt" / f"{signature}.wav"
             wav = str(copy) if copy is not None else str(reference.wav)
         key = (wav, transcript, False, True)
+        # Only a personal reply checks the resident reference's content (read here, outside the lock); the default
+        # voice never reads a personal file, and the sweeper notices a change while it is idle.
+        current = self._personal if reference is not None else None
+        changed = current is not None and self._signature(current[3]) != current[1]
         with self._personal_lock:
             model, closed = self._model, self._closed
             assert model is not None
             # Retire an expired or superseded prompt before handing this reply its reference.
             if self._personal is not None and (
-                    time.monotonic() >= self._personal[2] or self._signature(self._personal[3]) != self._personal[1]
+                    time.monotonic() >= self._personal[2] or (self._personal is current and changed)
                     or (reference is not None and self._personal[0] != key)):
                 self._forget_personal_locked()
             if copy is not None:
@@ -344,7 +352,10 @@ class QwenVoiceEngine:
             finally:
                 with self._personal_lock:
                     same_load = self._closed is closed and not closed.is_set()
+                    # Keep the copy only if the model really built a prompt from it (a failure before that leaves
+                    # nothing to reuse).
                     keep = (same_load and reference is not None and copy is not None and blocks is not None
+                            and key in getattr(model, "_voice_prompt_cache", ())
                             and self._signature(str(reference.wav)) == signature)
                     if keep:
                         if self._personal is not None and self._personal[0] != key:

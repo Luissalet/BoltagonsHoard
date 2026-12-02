@@ -146,6 +146,16 @@ class Lease:
                 "gpu": "any" if self.gpu_request is None else self.gpu_request, "priority": self.priority,
                 "ttl_s": self.ttl_s, "wait": False, "pid": os.getpid()}
 
+    def _renewal_refused(self, reply: Any) -> None:
+        """A 404 on renewal. Only the hub's own answer for this lease (it names the lease) means it was reaped:
+        then it is lost and there is nothing to release. Any other 404 (a proxy, another server on the port) stops
+        the renewals as in the hub's own client, and the lease is still released when it ends."""
+        if isinstance(reply, dict) and reply.get("lease_id") == self.lease_id:
+            self.state = "lost"
+            log.warning("GPU lease %s was reaped by the hub while in use (%s)", self.lease_id, self.purpose)
+        else:
+            log.warning("GPU lease %s renewal got an unexpected 404 (%s); renewals stop", self.lease_id, self.purpose)
+
     def _renew_every(self) -> float:
         return max(2.0, min(self.ttl_s / 3.0, 300.0))
 
@@ -252,8 +262,7 @@ class Lease:
                 if self._stop.is_set():
                     return
                 if status == 404:
-                    self.state = "lost"
-                    log.warning("GPU lease %s was reaped by the hub while in use (%s)", self.lease_id, self.purpose)
+                    self._renewal_refused(reply)
                     return
                 if isinstance(reply, dict) and reply.get("ok"):
                     self.info = reply
@@ -361,8 +370,7 @@ class Lease:
             await asyncio.sleep(self._renew_every())
             status, reply = await self._apost("/api/lease/renew", {"lease_id": self.lease_id, "ttl_s": self.ttl_s})
             if status == 404:
-                self.state = "lost"
-                log.warning("GPU lease %s was reaped by the hub while in use (%s)", self.lease_id, self.purpose)
+                self._renewal_refused(reply)
                 return
             if isinstance(reply, dict) and reply.get("ok"):
                 self.info = reply
