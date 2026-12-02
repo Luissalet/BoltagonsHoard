@@ -19,7 +19,7 @@ Boltagon is a local voice service for applications. It transcribes audio, interp
 ## Limits
 
 - The calling application handles dialogue, confirmation and any action taken with the proposed fields.
-- Synchronous transcription and dictation accept up to 30 seconds of audio. For longer shared files, submit a `transcribe_file` job through the Hub.
+- Synchronous transcription and dictation reject audio longer than 30 seconds when its duration can be determined. When the duration is unknown, the request proceeds to recognition. This can happen when the audio format needs the optional decoder and it is unavailable. For longer shared files, submit a `transcribe_file` job through the Hub and follow it with `transcribe_status`.
 - The dictation rules are designed for Spanish (Spain). Resident speech synthesis supports Spanish (Spain) and English. The `voice_tts` gateway can route requests outside the resident's capabilities to a family provider through the Hub.
 - Resident recognition and GPU synthesis require local model weights, a compatible runtime and Hub GPU admission. Custom profiles require a compatible synthesis engine, a per-app grant and a conversation ID.
 
@@ -41,7 +41,7 @@ The default data directory is `data/`. Use `BOLTAGON_DATA_DIR` and `BOLTAGON_POR
 
 The Faustus copilot is available when the service is configured to use the Hub. Set `HOARD_COPILOT=0` to disable the launcher.
 
-The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.py`. The bridge connects to a running instance without starting it. Set `BOLTAGON_URL` to override the service address, and use the same `BOLTAGON_DATA_DIR` or `BOLTAGON_TOKEN_FILE` as the service to locate its token (by default `<data>/mcp-token`).
+The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.py`. The bridge connects to a running instance without starting it. Set `BOLTAGON_URL` to override the service address. When the service uses its default `<data>/mcp-token` file, match its `BOLTAGON_DATA_DIR` in the bridge. If the service sets `BOLTAGON_TOKEN_FILE`, configure the same file path in the bridge.
 
 | Group | MCP tools |
 | --- | --- |

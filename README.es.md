@@ -19,7 +19,7 @@ Boltagon es un servicio local de voz para aplicaciones. Transcribe audio, interp
 ## Límites
 
 - La aplicación que llama al servicio gestiona el diálogo, la confirmación y cualquier acción que use los campos propuestos.
-- La transcripción y el dictado síncronos admiten hasta 30 segundos de audio. Para archivos compartidos más largos, encola la transcripción con `transcribe_file` a través del Hub.
+- La transcripción y el dictado síncronos rechazan audios de más de 30 segundos cuando se puede calcular su duración. Si la duración es desconocida, la solicitud pasa a la fase de reconocimiento. Esto puede ocurrir si el formato de audio necesita el decodificador opcional y este no está disponible. Para archivos compartidos más largos, encola la transcripción con `transcribe_file` a través del Hub y consulta su estado con `transcribe_status`.
 - Las reglas de dictado están pensadas para castellano de España. La síntesis residente admite castellano de España e inglés. La pasarela `voice_tts` puede derivar peticiones que queden fuera de las capacidades del motor residente a un proveedor de la familia a través del Hub.
 - El reconocimiento residente y la síntesis por GPU requieren pesos locales, un entorno compatible y una reserva de GPU del Hub. Los perfiles personalizados necesitan un motor de síntesis compatible, un permiso por aplicación y un identificador de conversación.
 
@@ -41,7 +41,7 @@ La carpeta de datos predeterminada es `data/`. Usa `BOLTAGON_DATA_DIR` y `BOLTAG
 
 El copiloto de Faustus está disponible cuando el servicio está configurado para usar el Hub. Configura `HOARD_COPILOT=0` para desactivar su botón.
 
-El manifiesto del plugin registra el servicio y su puente MCP por stdio, `mcp_server.py`. El puente se conecta a una instancia en marcha sin iniciarla. Configura `BOLTAGON_URL` para cambiar la dirección del servicio y usa la misma `BOLTAGON_DATA_DIR` o el mismo `BOLTAGON_TOKEN_FILE` que en el servicio para localizar su token (por defecto, `<data>/mcp-token`).
+El manifiesto del plugin registra el servicio y su puente MCP por stdio, `mcp_server.py`. El puente se conecta a una instancia en marcha sin iniciarla. Configura `BOLTAGON_URL` para cambiar la dirección del servicio. Cuando el servicio usa su fichero predeterminado `<data>/mcp-token`, indica al puente la misma `BOLTAGON_DATA_DIR`. Si el servicio fija `BOLTAGON_TOKEN_FILE`, configura en el puente la misma ruta al fichero.
 
 | Grupo | Herramientas MCP |
 | --- | --- |
