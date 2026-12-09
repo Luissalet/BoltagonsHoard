@@ -39,9 +39,10 @@ class HubClient:
             )
         except RecursionError:
             raise _unreadable_reply(app, tool) from None
+        # A reply cut short may still carry an HTTP status: the outcome of a submission is unknown either way.
+        if reason == "response_lost" and tool in SUBMISSION_TOOLS:
+            raise _tool_error("outcome_unknown", app, tool, "The Hub response was lost", receipt=response)
         if status is None:
-            if reason == "response_lost" and tool in SUBMISSION_TOOLS:
-                raise _tool_error("outcome_unknown", app, tool, "The Hub response was lost", receipt=response)
             code = "timeout" if reason == "timeout" else "hub_down"
             raise _tool_error(code, app, tool, receipt=response)
         if not isinstance(response, dict):
