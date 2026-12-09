@@ -64,3 +64,7 @@ Use `POST /api/dictation/understand` for one turn and `GET /api/health` for serv
 ## Licence
 
 [MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Central memory
+
+The manifest's `x-knowledge` block declares central-memory writes (none) and events available for indexing (none).

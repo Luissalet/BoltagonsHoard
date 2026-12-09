@@ -61,6 +61,10 @@ Usa `POST /api/dictation/understand` para un solo turno y `GET /api/health` para
 - `boltagon_hoard/` contiene el servicio, los clientes, las reglas de dictado, los motores de audio y las páginas web.
 - `docs/` contiene los contratos de API. `tests/` contiene la suite de pruebas y el extra `dev` instala el ejecutor de pruebas.
 
+## Memoria central
+
+El bloque `x-knowledge` del manifiesto declara los tipos de escritura en la memoria central (ninguno) y los eventos que se pueden indexar (ninguno).
+
 ## Licencia
 
 [MIT](LICENSE). Consulta los [avisos de terceros](THIRD_PARTY_NOTICES.md).

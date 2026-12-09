@@ -83,9 +83,7 @@
   },
   "notes": "Use speech_transcribe for a turn, transcribe_file/status/cancel for file jobs, and voice_tts for a WAV. Use dictation_understand, dictation_audio or dictation_session_open for structured dictation. The caller chooses follow-up questions and application actions.",
   "x-knowledge": {
-    "writes": [
-      "note"
-    ],
+    "writes": [],
     "events": []
   }
 }
