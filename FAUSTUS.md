@@ -47,4 +47,6 @@ The voice engine sets a five-minute expiry for the single resident personal prom
 
 An error with `outcome_unknown` means submission might have reached the provider. The client keeps complete IDs it can read from a truncated Hub reply, including after an HTTP error status. Use the returned provider and any available job or request ID to check its state before resubmitting.
 
+Family pieces: none. The app stores no dictation and no transcript (sessions live in memory for 15 minutes; a transcription goes back to the caller), so the manifest declares no `x-family.open`, and "Related across the family" and "Family links" are not mounted. A URI of this app opens the home page. An app that keeps a transcript gives it an address in its own manifest and asks about it with its title, never with the transcribed text.
+
 See the [dictation contract](docs/CONTRACT.md) for the result, exact field validation and HTTP integration.

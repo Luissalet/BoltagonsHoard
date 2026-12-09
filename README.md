@@ -22,6 +22,7 @@ Boltagon is a local voice service for applications. It transcribes audio, interp
 - Synchronous transcription and dictation reject audio longer than 30 seconds when its duration can be determined. When the duration is unknown, the request proceeds to recognition. This can happen when the audio format needs the optional decoder and it is unavailable. For longer shared files, submit a `transcribe_file` job through the Hub and follow it with `transcribe_status`.
 - The dictation rules are designed for Spanish (Spain). Resident speech synthesis supports Spanish (Spain) and English. The `voice_tts` gateway can route requests outside the resident's capabilities to a family provider through the Hub.
 - Resident recognition and GPU synthesis require local model weights, a compatible runtime and Hub GPU admission. Custom profiles require a compatible synthesis engine, a per-app grant and a conversation ID.
+- No dictation or transcript has an address of its own. Dictation sessions live in memory for 15 minutes and a transcription is returned to the caller without being stored, so the manifest declares no `x-family.open` and the app mounts neither "Related across the family" nor "Family links". Voice profiles and pronunciation dictionaries belong to one person and are edited on the single test page. A URI of this app opens the home page.
 
 ## Run
 

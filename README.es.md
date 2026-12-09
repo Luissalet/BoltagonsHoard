@@ -22,6 +22,7 @@ Boltagon es un servicio local de voz para aplicaciones. Transcribe audio, interp
 - La transcripción y el dictado síncronos rechazan audios de más de 30 segundos cuando se puede calcular su duración. Si la duración es desconocida, la solicitud pasa a la fase de reconocimiento. Esto puede ocurrir si el formato de audio necesita el decodificador opcional y este no está disponible. Para archivos compartidos más largos, encola la transcripción con `transcribe_file` a través del Hub y consulta su estado con `transcribe_status`.
 - Las reglas de dictado están pensadas para castellano de España. La síntesis residente admite castellano de España e inglés. La pasarela `voice_tts` puede derivar peticiones que queden fuera de las capacidades del motor residente a un proveedor de la familia a través del Hub.
 - El reconocimiento residente y la síntesis por GPU requieren pesos locales, un entorno compatible y una reserva de GPU del Hub. Los perfiles personalizados necesitan un motor de síntesis compatible, un permiso por aplicación y un identificador de conversación.
+- Ningún dictado ni transcripción tiene dirección propia. Las sesiones de dictado viven 15 minutos en memoria y una transcripción se devuelve a quien la pide sin guardarse, así que el manifiesto no declara `x-family.open` y la aplicación no monta «Relacionado en la familia» ni «Enlaces de la familia». Los perfiles de voz y los diccionarios de pronunciación son de una persona y se editan en la única página de pruebas. Una URI de esta aplicación abre la portada.
 
 ## Arrancar
 
