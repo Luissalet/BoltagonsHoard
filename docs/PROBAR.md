@@ -12,6 +12,8 @@ la página te permite continuar con una frase escrita.
   Fuera de una sesión, **Ver tiempos por palabra** transcribe el fichero y muestra los
   intervalos estimados en segundos y la confianza disponible. Pulsa una palabra para
   escuchar desde ese punto. **Procesar** sigue aplicando las reglas del dictado.
+  **Descargar tiempos para Dorian (JSON)** guarda el idioma y las palabras con sus intervalos y confianza.
+  Abre **Analizar el ritmo de una transcripción** en la ficha del reflejo e importa el archivo.
 - En modo **Libre**, el Hoard limpia el texto y devuelve las operaciones de edición. En modo
   **Estructurado**, puedes editar el esquema JSON de campos. En **Contexto del turno** puedes
   indicar el campo activo (`field`) o pasar un borrador (`draft`).
@@ -45,6 +47,8 @@ If the transcription engine is unavailable, you can continue with a typed phrase
 - In **Audio**, enter hints in **Optional vocabulary**. Outside a session, **Show word
   timings** transcribes the file and displays estimated intervals in seconds and available
   confidence. Select a word to play from that point. **Process** still applies dictation rules.
+  **Download timings for Dorian (JSON)** saves the language, words, intervals and confidence scores.
+  Open **Analyze transcript rhythm** on the reflection sheet and import the file.
 - **Free** mode cleans text and returns edit operations. **Structured** mode lets you edit
   the JSON field schema. In **Turn context**, provide the active field (`field`) or a
   draft (`draft`).

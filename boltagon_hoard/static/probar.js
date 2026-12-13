@@ -35,6 +35,7 @@ const copy = {
     chooseFile: "Elegir fichero", chooseFiles: "Elegir ficheros", noFile: "Ningún fichero",
     vocabulary: "Vocabulario opcional, separado por comas", align: "Ver tiempos por palabra",
     timings: "Palabra, intervalo y confianza", seek: "Pulsa una palabra para escuchar desde ese punto.",
+    downloadTimings: "Descargar tiempos para Dorian (JSON)",
     noTiming: "El motor no devolvió tiempos por palabra.", playbackError: "El navegador no puede reproducir este archivo.",
     selectedFiles: count => `${count} ficheros seleccionados`,
     audioHelp: "WAV, WebM, Ogg, MP3, M4A, MP4, AAC o FLAC. Hasta 12 MiB.",
@@ -95,6 +96,7 @@ const copy = {
     source: "Source", text: "Text", audio: "Audio", utterance: "Dictated text", audioFile: "Audio file",
     vocabulary: "Optional vocabulary, separated by commas", align: "Show word timings",
     timings: "Word, interval and confidence", seek: "Select a word to play from that point.",
+    downloadTimings: "Download timings for Dorian (JSON)",
     noTiming: "The recogniser returned no word timings.", playbackError: "The browser cannot play this file.",
     chooseFile: "Choose file", chooseFiles: "Choose files", noFile: "No file selected",
     selectedFiles: count => `${count} files selected`,
@@ -290,6 +292,7 @@ function renderAlignment(result) {
   el("alignment").hidden = !aligned;
   el("dictation-text").hidden = aligned;
   el("word-list").replaceChildren();
+  el("download-timings").hidden = !aligned || !result?.words?.length;
   if (!aligned) return;
   renderMessage("timing-help", [result.words?.length ? "seek" : result.text ? "noTiming" : "noSpeech"]);
   const seconds = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -640,6 +643,17 @@ el("refresh").addEventListener("click", refreshHealth);
 el("voice-power").addEventListener("click", changeVoicePower);
 el("input-form").addEventListener("change", renderInput);
 el("align").addEventListener("click", () => withInput(alignAudio));
+el("download-timings").addEventListener("click", () => {
+  const { language, words } = state.result ?? {};
+  if (!state.alignedFile || !words?.length) return;
+  const transcript = { language, words: words.map(({ word, start, end, probability }) =>
+    ({ word, start, end, probability })) };
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(transcript)], { type: "application/json" }));
+  link.download = "speech-timings.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+});
 el("input-form").addEventListener("submit", event => {
   event.preventDefault();
   withInput(processInput);
