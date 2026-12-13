@@ -177,8 +177,15 @@
                       aria-describedby="pronunciation-text-help"></textarea>
           </label>
           <p id="pronunciation-text-help" class="meta" data-pronunciation-copy="textHelp">Usa [[ONU|o ene u]] para esta aparición y [[pause:350ms]] para una pausa.</p>
+          <label><input id="pronunciation-sync" type="checkbox">
+            <span data-pronunciation-copy="sync">Sincronizar los labios</span>
+          </label>
           <button id="pronunciation-play" type="submit" data-pronunciation-copy="play">Generar muestra</button>
           <audio id="pronunciation-audio" controls preload="metadata" hidden></audio>
+          <div id="pronunciation-marks" hidden>
+            <p class="meta" data-pronunciation-copy="marks">Gestos estimados. Pulsa uno para escucharlo.</p>
+            <div id="pronunciation-cues"></div>
+          </div>
         </form>
       </div>
       <p id="pronunciation-status" class="meta" role="status"></p>

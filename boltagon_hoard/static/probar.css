@@ -107,6 +107,12 @@ summary { color: var(--hoard-accent-strong); cursor: pointer; }
 #word-list { display: flex; flex-wrap: wrap; gap: .4rem; }
 #word-list button { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
 #word-list small { display: block; color: var(--hoard-text-muted); font-variant-numeric: tabular-nums; }
+#pronunciation-sample { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+#pronunciation-audio { width: 100%; }
+#pronunciation-cues { display: flex; gap: .3rem; overflow-x: auto; padding: .35rem; }
+#pronunciation-cues button { font-variant-numeric: tabular-nums; font-size: .85rem; }
+#pronunciation-cues button[aria-current] { background: var(--hoard-accent); color: var(--hoard-accent-ink); }
+#pronunciation-cues small { display: block; white-space: nowrap; }
 .source {
   display: flex;
   gap: .25rem;

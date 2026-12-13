@@ -134,6 +134,24 @@ El apartado `stt` de la misma respuesta de salud indica por qué la transcripci�
 
 Choose **Release voice VRAM** in Probar to pause just voice while playing. It cancels active and queued voice jobs and waits for the child to exit. Voice stays paused until **Resume voice** or the matching `voice_power` call. Resume follows the configured warm or lazy startup policy. The API returns an `undo` argument when its pause state changes. Dictation, transcription, completed audio and the phrase cache remain available.
 
+## Lip sync
+
+Install `.[lip-sync]` in the service environment to enable local Spanish and English phonemization. The Kokoro extra also includes the two dependencies. Check `lip_sync` on `voice_status` or `GET /api/voice/status`. In **Try it**, select **Include lip sync** in the pronunciation sample, then generate a sample. Play the audio to follow the highlighted shape or select a shape to seek.
+
+Send `{"text":"Mamá. [[pause:350ms]] Foto.","lang":"es-ES","lip_sync":true}` with `voice_speak` or `POST /api/voice/speak`. This buffers each clause before streaming it. Normal requests keep packet-level playback. The worker converts prepared text to IPA locally using eSpeak NG. It estimates relative phone lengths from vowel stress and length, fits them to the audible portions of the actual PCM and adjusts nearby word boundaries at pauses. The timing resolution is 10 ms within a clause. Cue boundaries are estimates and can shift in quiet speech. Recent cached jobs reuse their cues. Older WAVs are aligned again from their audio.
+
+Each `audio` event contains `visemes`, for example `[{"frame":720,"shape":"MBP"}]`. Frames are absolute, increasing mono sample offsets from the first stream sample. Divide by the `start` event's `sample_rate` for seconds. A change belongs to the half-open interval from `offset_frames` to `offset_frames + frames`. Hold the last shape across empty arrays and return to rest at the end. Completed jobs include `sample_rate` and the full `visemes` list unless the duration guard cut the stream. On `lip_sync_error: "alignment_unavailable"`, keep playing audio without relying on cues.
+
+| Shape | Mouth gesture |
+| --- | --- |
+| `rest` | Silence |
+| `MBP`, `FV` | Lips together, lower lip against upper teeth |
+| `A`, `E`, `I`, `O`, `U` | Open, mid front, spread, rounded, pursed |
+| `L`, `S` | Liquid consonants, sibilants |
+| `T`, `K` | Dental and alveolar consonants, velar and glottal consonants |
+
+En **Probar**, marca **Sincronizar los labios** y pulsa **Generar muestra**. Durante la reproducción se resalta el gesto estimado. Pulsa cualquier marca para volver a escucharla. La opción `lip_sync` espera a tener el audio de cada frase y calcula las marcas a la velocidad de la voz generada.
+
 ## Streaming and playback
 
 The worker splits text at sentence and clause boundaries and at word boundaries when a clause is long. RTF is synthesis time divided by produced audio duration. Above 1, health reports degraded performance and the worker uses shorter clauses. It still forwards each available block. The job estimates the gaps a player would see if it played as soon as the first PCM was available. A buffered player can avoid those gaps.

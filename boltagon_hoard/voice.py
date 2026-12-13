@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
+from importlib.util import find_spec
 from itertools import chain
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -274,6 +275,9 @@ class VoiceJob:
     duration_retries: int = 0
     wav_truncated: bool = False
     retry_duration_limit: bool = True
+    lip_sync: bool = False
+    visemes: list[dict] = field(default_factory=list)
+    lip_sync_error: str | None = None
 
 
 class ResidentVoice:
@@ -456,6 +460,7 @@ class ResidentVoice:
         self, text: str, settings: VoiceSettings, engine_id: str | None = None,
         *, conversation_id: str | None = None, profile_app: str | None = None,
         dictionary: Mapping[str, str] | None = None, retry_duration_limit: bool = True,
+        lip_sync: bool = False,
     ) -> VoiceJob:
         with self._condition:
             if self._closing or self._closed:
@@ -495,7 +500,8 @@ class ResidentVoice:
                 except OSError as exc:
                     raise VoiceError("voice_conversation_storage", error=exc) from exc
             self._start_locked()
-            job = VoiceJob(body, settings, profile_app=profile_app, retry_duration_limit=retry_duration_limit)
+            job = VoiceJob(body, settings, profile_app=profile_app, retry_duration_limit=retry_duration_limit,
+                           lip_sync=lip_sync)
             self._jobs[job.id] = job
             self._queue.append(job)
             self._condition.notify_all()
@@ -860,6 +866,9 @@ class ResidentVoice:
 
         clip = live
         if job is not None and live.duration_limited:
+            if job.lip_sync:
+                # The bounded prefix is all the stream will receive, even if the WAV is retried.
+                self._publish(job, live, speech=text)
             self._seal_blocks(job, first_published, live)
             with self._condition:
                 if not job.retry_duration_limit:
@@ -902,7 +911,18 @@ class ResidentVoice:
         return live, clip, elapsed, issue
 
     def _publish(self, job: VoiceJob, clip: Clip | PcmBlock, *, remaining_chars: int = 0,
-                 max_next_chars: int = 0) -> None:
+                 max_next_chars: int = 0, speech: str = "") -> None:
+        if job.lip_sync and job.stream_cut_at is None and not job.lip_sync_error and not (job.cached and job.visemes):
+            try:
+                from .visemes import align
+                offset = round(job.buffered_s * self.sample_rate)
+                cues = align(speech, job.settings.lang, clip.pcm(), self.sample_rate, offset)
+                if job.visemes and cues and job.visemes[-1]["shape"] == cues[0]["shape"]:
+                    cues = cues[1:]
+                job.visemes.extend(cues)
+            except Exception:
+                # Alignment is optional. Do not log the phonemizer's input or drop any audio.
+                job.lip_sync_error = "alignment_unavailable"
         now = monotonic()
         duration = clip.frames / self.sample_rate
         with self._condition:
@@ -997,8 +1017,15 @@ class ResidentVoice:
         if hit is not None:
             with self._condition:
                 job.cached = True
+                if job.lip_sync:
+                    # Preserve clause boundaries on replay, without changing the shared WAV cache.
+                    previous = next((other for other in reversed(self._jobs.values())
+                                     if other.result == hit and other.state == "succeeded" and other.visemes
+                                     and not other.lip_sync_error and other.stream_cut_at is None), None)
+                    if previous is not None:
+                        job.visemes = previous.visemes.copy()
                 job.result = hit
-            self._publish(job, hit, remaining_chars=0, max_next_chars=0)
+            self._publish(job, hit, remaining_chars=0, max_next_chars=0, speech=job.text)
             return
 
         limit = SLOW_CHARS if (self._rtf or 0.0) > 1 else NORMAL_CHARS
@@ -1030,7 +1057,8 @@ class ResidentVoice:
             first = len(job.clips)
             live, clip, elapsed, issue = self._render(
                 text, job.settings, cache.path(text, job.settings), stop=job.stop, cache=cache,
-                publish=partial(self._publish, job, remaining_chars=len(remaining), max_next_chars=max_chunk_chars),
+                publish=None if job.lip_sync else partial(
+                    self._publish, job, remaining_chars=len(remaining), max_next_chars=max_chunk_chars),
                 job=job,
             )
             final_clips.append(clip)
@@ -1045,7 +1073,7 @@ class ResidentVoice:
                 chunks = split_text(remaining, limit)
                 max_chunk_chars = max((len(text) for text, _ in chunks if isinstance(text, str)), default=0)
             if len(job.clips) == first:
-                self._publish(job, live, remaining_chars=len(remaining), max_next_chars=max_chunk_chars)
+                self._publish(job, live, remaining_chars=len(remaining), max_next_chars=max_chunk_chars, speech=text)
             elif not live.duration_limited:
                 self._seal_blocks(job, first, live)
             if self._check_takes:
@@ -1203,6 +1231,7 @@ class ResidentVoice:
             slow = self._rtf is not None and self._rtf > 1
             return {
                 "version": VERSION, "state": state, "engine_id": self.engine_id or None,
+                "lip_sync": all(find_spec(name) is not None for name in ("phonemizer", "espeakng_loader")),
                 "loaded": self._engine is not None and not lost, "load_ms": self._load_ms,
                 "paused": self._paused, "power_available": bool(self._factory), "child": child,
                 "rtf": self._rtf, "degraded": slow, "queue_length": len(self._queue),
@@ -1235,6 +1264,9 @@ class ResidentVoice:
             "version": VERSION, "job_id": job.id, "state": state,
             "ok": state not in {"error", "cancelled"}, "engine_id": self.engine_id,
             "cached": job.cached, "rtf": job.rtf, "duration_s": job.buffered_s,
+            **({"lip_sync": True, "sample_rate": self.sample_rate} if job.lip_sync else {}),
+            **({"visemes": job.visemes} if job.lip_sync and result and job.stream_cut_at is None else {}),
+            **({"lip_sync_error": job.lip_sync_error} if job.lip_sync_error else {}),
             **({"provenance": provenance()} if job.profile_app is not None else {}),
             **({"duration_guard": duration_guard} if duration_guard is not None else {}),
             **({"truncated": True, "reason": "duration_guard"} if result is not None and job.wav_truncated else {}),

@@ -44,6 +44,7 @@ class VoiceArguments(WireModel):
     lang: str = Field(default="es-ES", min_length=2, max_length=5)
     speed: float = Field(default=1.0, ge=MIN_VOICE_SPEED, le=MAX_VOICE_SPEED, allow_inf_nan=False)
     engine: str | None = Field(default=None, min_length=1, max_length=128)
+    lip_sync: bool = Field(False, description="Include estimated mouth shapes at absolute PCM frame offsets.")
     wait: bool = Field(default=False, description="Wait up to 55 seconds for the WAV. / Esperar hasta 55 segundos por el WAV.")
     conversation_id: ConversationId | None = None
     person_id: PersonId | None = None
@@ -126,6 +127,7 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
 
     index = -1
     frame_offset = 0
+    cue = 0
     while True:
         item = voice.stream_item(job, index)
         if item is None:
@@ -134,6 +136,7 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
         kind, value = item
         if kind == "end":
             assert isinstance(value, dict)
+            value.pop("visemes", None)  # Already sent alongside the corresponding PCM.
             yield line({"type": "end", **job_links(value)})
             return
         if kind == "start":
@@ -142,6 +145,7 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
                 "type": "start", "version": VERSION, "job_id": job.id, "encoding": "pcm_s16le",
                 **({"provenance": provenance()} if job.profile_app is not None else {}),
                 "sample_rate": voice.sample_rate, "channels": 1, "buffer_ms": value * 1000,
+                **({"lip_sync": True} if job.lip_sync else {}),
                 "buffer_frames": round(value * voice.sample_rate),
                 "buffer_target_ms": job.buffer_target_s * 1000, "buffer_rtf": job.buffer_rtf,
             })
@@ -156,8 +160,16 @@ async def voice_events(voice: ResidentVoice, job: VoiceJob) -> AsyncIterator[byt
                     pcm = await run_in_threadpool(voice.read_profile_pcm, job, value, offset, frames)
                 if not pcm or job.stop.is_set():
                     break
-                yield line({"type": "audio", "offset_frames": frame_offset, "frames": frames,
-                            "data_base64": b64encode(pcm).decode("ascii")})
+                event = {"type": "audio", "offset_frames": frame_offset, "frames": frames,
+                         "data_base64": b64encode(pcm).decode("ascii")}
+                if job.lip_sync:
+                    first = cue
+                    while cue < len(job.visemes) and job.visemes[cue]["frame"] < frame_offset + frames:
+                        cue += 1
+                    event["visemes"] = job.visemes[first:cue]
+                    if job.lip_sync_error:
+                        event["lip_sync_error"] = job.lip_sync_error
+                yield line(event)
                 frame_offset += frames
         index += 1
 
@@ -178,14 +190,15 @@ def voice_entry_points(
                     raise access_denied()
                 job = voice.submit(args.text, VoiceSettings(args.voice, args.lang, args.speed), args.engine,
                                    conversation_id=args.conversation_id, dictionary=dictionary,
-                                   retry_duration_limit=args.wait)
+                                   retry_duration_limit=args.wait, lip_sync=args.lip_sync)
             else:
                 grant = args.profile
                 with profiles.lock:
                     reference = profiles.reference(grant.profile_id, grant)
                     settings = VoiceSettings(PROFILE_PREFIX + grant.profile_id, args.lang, args.speed, reference)
                     job = voice.submit(args.text, settings, args.engine, conversation_id=args.conversation_id,
-                                       profile_app=grant.app_id, dictionary=dictionary, retry_duration_limit=args.wait)
+                                       profile_app=grant.app_id, dictionary=dictionary, retry_duration_limit=args.wait,
+                                       lip_sync=args.lip_sync)
         except VoiceError as exc:
             raise as_app_error(exc) from exc
         view = voice.view(job, wait_s=WAIT_S if args.wait else 0)

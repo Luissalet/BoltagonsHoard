@@ -12,7 +12,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `speech_transcribe` | Transcribe uploaded audio or an absolute path. Pass `word_timestamps: true` for `words` with estimated `start` and `end` in original audio seconds, `word` and optional confidence `probability`. |
 | `transcribe_file` / `transcribe_status` / `transcribe_cancel` | Queue, follow or cancel a file transcription by job ID |
 | `voice_tts` | Synthesize to a shared WAV. Requests outside the resident's language, engine or voice support go to Prospero |
-| `voice_speak` | Queue text for speech or wait for the finished WAV |
+| `voice_speak` | Queue speech or wait for a WAV. When `voice_status` advertises `lip_sync`, pass `lip_sync: true` to request [mouth shapes at absolute PCM frames](docs/VOICE.md#lip-sync). |
 | `voice_status` | Read resident voice health or the status of a job |
 | `voice_cancel` | Cancel queued or running speech with its undo token |
 | `voice_profile_check_take` | Check and preview a take, with optional channel or solo intervals and noise reduction |

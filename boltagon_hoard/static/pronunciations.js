@@ -13,6 +13,9 @@ const copy = {
     text: "Texto para escuchar",
     textHelp: "Usa [[ONU|o ene u]] para esta aparición y [[pause:350ms]] para una pausa.",
     play: "Generar muestra",
+    sync: "Sincronizar los labios",
+    marks: "Gestos estimados. Pulsa uno para escuchar desde ese punto.",
+    noMarks: "Muestra lista. No se pudo obtener la sincronización labial.",
     none: "El dictado y la muestra usan la pronunciación general.",
     using: id => "Diccionario activo para el dictado y la muestra: " + id,
     saved: "Diccionario guardado.",
@@ -38,6 +41,9 @@ const copy = {
     text: "Text to listen to",
     textHelp: "Use [[UN|you en]] for this occurrence and [[pause:350ms]] to insert a pause.",
     play: "Generate sample",
+    sync: "Include lip sync",
+    marks: "Estimated mouth shapes. Select one to listen from that point.",
+    noMarks: "Sample ready. Lip sync was unavailable.",
     none: "Dictation and the sample use the general pronunciation.",
     using: id => "Dictionary active for dictation and the sample: " + id,
     saved: "Dictionary saved.",
@@ -59,6 +65,50 @@ export function mountPronunciations(client, getLanguage) {
   let undo = null;
   let message = "";
   let busy = false;
+  const player = el("audio");
+  const strip = el("cues");
+  let times = [];
+  let current = -1;
+  let animation;
+
+  function followAudio() {
+    cancelAnimationFrame(animation);
+    if (!times.length) return;
+    const time = player.currentTime;
+    let next = current;
+    while (next >= 0 && times[next] > time) next--;
+    while (times[next + 1] <= time) next++;
+    if (player.ended) next = -1;
+    if (current !== next) {
+      strip.children[current]?.removeAttribute("aria-current");
+      current = next;
+      const active = strip.children[current];
+      if (active) {
+        active.setAttribute("aria-current", "true");
+        strip.scrollLeft += active.getBoundingClientRect().left - strip.getBoundingClientRect().left
+          - (strip.clientWidth - active.offsetWidth) / 2;
+      }
+    }
+    if (!player.paused && !player.ended) animation = requestAnimationFrame(followAudio);
+  }
+  for (const event of ["play", "seeked", "pause", "ended"]) player.addEventListener(event, followAudio);
+
+  function showMarks(job) {
+    times = job.visemes.map(mark => mark.frame / job.sample_rate);
+    strip.replaceChildren(...job.visemes.map(({ shape }, i) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      const time = document.createElement("small");
+      time.textContent = times[i].toFixed(2) + " s";
+      button.append(shape, time);
+      button.onclick = () => {
+        player.currentTime = times[i];
+        player.play().catch(() => {});
+      };
+      return button;
+    }));
+    el("marks").hidden = false;
+  }
 
   function render() {
     el("active").textContent = view ? t().using(view.person_id) : t().none;
@@ -69,6 +119,7 @@ export function mountPronunciations(client, getLanguage) {
     el("clear").disabled = busy || !view;
     el("undo").disabled = busy || !undo;
     el("play").disabled = busy;
+    el("sync").disabled = busy;
   }
 
   function setLocale() {
@@ -79,6 +130,11 @@ export function mountPronunciations(client, getLanguage) {
   }
 
   function resetAudio() {
+    cancelAnimationFrame(animation);
+    times = [];
+    current = -1;
+    strip.replaceChildren();
+    el("marks").hidden = true;
     el("audio").pause();
     el("audio").removeAttribute("src");
     el("audio").load();
@@ -159,11 +215,16 @@ export function mountPronunciations(client, getLanguage) {
         text: el("text").value,
         lang: getLanguage(),
         person_id: view?.person_id,
+        ...(el("sync").checked ? { lip_sync: true } : {}),
         wait: true,
       }, AbortSignal.timeout(60_000));
       if (job.state !== "succeeded") return "failed";
       el("audio").src = job.audio_url;
       el("audio").hidden = false;
+      if (el("sync").checked) {
+        if (job.lip_sync_error || !job.visemes?.length) return "noMarks";
+        showMarks(job);
+      }
       return "audio";
     });
   });
