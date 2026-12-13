@@ -6,7 +6,8 @@ The service owns the FIFO queue, WAV cache and buffered PCM stream. Qwen3-TTS 0.
 
 | Environment variable | Default | Effect |
 |---|---|---|
-| `BOLTAGON_TTS_ENGINE` | `qwen3-tts` | Set `voxcpm2` for the alternative, `off` to disable synthesis, or `tone-double` for synthetic audio checks |
+| `BOLTAGON_TTS_ENGINE` | `qwen3-tts` | Set `kokoro` for stock voices on CPU, `voxcpm2` for another GPU engine, `off` to disable synthesis, or `tone-double` for synthetic audio checks |
+| `BOLTAGON_KOKORO_DIR` | `<data>/models/kokoro` | Absolute directory containing the local ONNX model and voice bank |
 | `BOLTAGON_TTS_PREWARM` | `1` for `qwen3-tts`, `0` for other engines | Set `1` to load on startup and synthesize a short warm-up utterance on Qwen3-TTS or VoxCPM2. With `0`, the first cache miss loads the engine |
 | `BOLTAGON_TTS_PRELOAD` | `0` | Set `1` to prepare “Vale.”, “Un momento.”, “Okay.” and “One moment.” on startup in the default voice at speed 1 |
 | `BOLTAGON_TTS_CACHE_DIR` | `<data>/voice-cache` | Directory for reusable mono PCM16 WAV files |
@@ -47,6 +48,32 @@ Tras publicar el audio, el servicio comprueba la saturación, los silencios segu
 Una toma sin PCM16 utilizable se repite una vez. Si las dos tomas carecen de PCM16 utilizable, el trabajo devuelve `voice_quality_failed` con su causa. Si llega un bloque inválido después de haberse reproducido audio válido, el trabajo conserva ese audio e indica el aviso. El identificador de conversación fija la primera semilla y el reintento usa otra semilla reproducible.
 
 Una pausa explícita añade silencio PCM al flujo y al WAV con la duración indicada, con independencia de la velocidad. La comprobación de la unión examina la voz sintetizada a ambos lados de la marca.
+
+## Kokoro on CPU / Kokoro en CPU
+
+Install `python -m pip install ".[kokoro]"` in the service environment. Put
+[`kokoro-v1.0.int8.onnx` and `voices-v1.0.bin`](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0)
+in `<data>/models/kokoro` and set `BOLTAGON_TTS_ENGINE=kokoro` before starting the service.
+Synthesis runs locally on CPU at 24 kHz. The first uncached phrase loads the model.
+Cancellation takes effect between phrases or as soon as the current inference returns.
+Personal voice profiles require the default engine.
+
+Para usar las voces de serie en CPU, instala el extra `.[kokoro]` en el entorno del servicio,
+guarda los dos archivos anteriores en `<data>/models/kokoro` e inicia con `BOLTAGON_TTS_ENGINE=kokoro`.
+En **Probar → Pronunciación por persona**, escribe una frase y pulsa **Generar muestra**.
+El modelo se carga al solicitar la primera frase sin caché. Los perfiles personales utilizan el motor predeterminado.
+
+| `lang` | `voice=default` | Other voices / Otras voces |
+|---|---|---|
+| `es-ES` | `ef_dora` | `em_alex`, `em_santa` |
+| `en-US` | `af_heart` | `am_michael` |
+| `en-GB` | `bf_emma` | `bm_george` |
+
+Use the same arguments with `voice_speak` or `POST /api/voice/speak`.
+
+```json
+{"text":"La biblioteca abre a las diez.","lang":"es-ES","voice":"em_alex","wait":true}
+```
 
 ## Configure Qwen3-TTS 0.6B
 

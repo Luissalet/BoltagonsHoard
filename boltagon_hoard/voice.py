@@ -357,7 +357,7 @@ class ResidentVoice:
             return cls(fallback)
         try:
             folder = Path(setting("TTS_CACHE_DIR") or fallback)
-            return cls._configured(engine, folder, hub_client, cache_transcriber)
+            return cls._configured(engine, folder, hub_client, cache_transcriber, data_dir)
         except (OSError, ValueError, OverflowError) as exc:
             LOG.exception("Voice engine configuration failed")
             error = VoiceError("voice_config_invalid", cause=failure_cause(exc), error=exc)
@@ -365,7 +365,7 @@ class ResidentVoice:
 
     @classmethod
     def _configured(cls, engine: str, folder: Path, hub_client: HubClient,
-                    cache_transcriber: CacheTranscriber | None) -> ResidentVoice:
+                    cache_transcriber: CacheTranscriber | None, data_dir: Path) -> ResidentVoice:
         prewarm = setting("TTS_PREWARM", "1" if engine == DEFAULT_ENGINE else "0")
         if prewarm not in ("0", "1"):
             raise ValueError("BOLTAGON_TTS_PREWARM must be 0 or 1")
@@ -385,6 +385,15 @@ class ResidentVoice:
                 engine_id=engine, cache_revision="1-silence" if silence else "1-tone",
                 sample_rate=ToneVoiceEngine.sample_rate, **common,
             )
+        if engine == "kokoro":
+            from .kokoro_voice import KokoroVoice, model_files
+
+            model, bank, revision = model_files(setting("KOKORO_DIR") or str(data_dir.resolve() / "models" / "kokoro"))
+            return cls(
+                folder, factory=lambda: KokoroVoice(model, bank), engine_id=engine,
+                cache_revision=revision, sample_rate=KokoroVoice.sample_rate,
+                voices=KokoroVoice.voices, **common,
+            )
         if engine == "voxcpm2":
             from .vox_voice import GPU_INDEX, VoxConfig as Config, VoxVoiceEngine as Backend
 
@@ -394,7 +403,7 @@ class ResidentVoice:
 
             warmup = WARM_TEXT
         else:
-            raise ValueError("BOLTAGON_TTS_ENGINE must be off, tone-double, voxcpm2 or qwen3-tts")
+            raise ValueError("BOLTAGON_TTS_ENGINE must be off, tone-double, kokoro, voxcpm2 or qwen3-tts")
         if not hub_client.available:
             return cls(folder, engine_id=Backend.engine_id, sample_rate=Backend.sample_rate,
                        startup_error=VoiceError("no_hub"), **common)
