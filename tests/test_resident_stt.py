@@ -33,6 +33,50 @@ class LeaseDouble:
         self.state = "released"
 
 
+def test_long_silence_is_removed_from_word_start_without_clipping_quiet_words():
+    pytest.importorskip("faster_whisper")
+    import numpy as np
+    from boltagon_hoard.live_whisper import _trim_leading_silence
+
+    samples = np.zeros(2000)
+    samples[500:900] = 0.1
+    segment = SimpleNamespace(words=[SimpleNamespace(start=0.1, end=0.7),
+                                     SimpleNamespace(start=0.7, end=0.9),
+                                     SimpleNamespace(start=1.5, end=1.8)])
+    result = list(_trim_leading_silence(iter([segment]), samples, 1000))
+    assert [w.start for w in result[0].words] == [0.47, 0.7, 1.5]
+
+
+def test_word_times_are_opt_in_and_discard_failed_model_alignment(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    calls = []
+
+    def load(name, *_):
+        def transcribe(audio, **options):
+            calls.append((name, options["word_timestamps"]))
+
+            def segments():
+                word = SimpleNamespace(word=" " + name, start=0.25, end=0.7, probability=0.9)
+                yield SimpleNamespace(text=name, words=[word])
+                if name == "first":
+                    raise RuntimeError("interrupted")
+
+            return segments(), SimpleNamespace(language="es", duration=0.8)
+        return SimpleNamespace(transcribe=transcribe)
+
+    resident = resident_stt.ResidentSpeech("first", tmp_path, fallback_model="second", loader=load,
+                                          hub_client=hub_double(lambda **_: LeaseDouble()))
+    app = main.create_app(59452, data_dir=tmp_path, resident_stt=resident)
+    with TestClient(app, base_url=ORIGIN) as client:
+        body = {"audio": AUDIO, "word_timestamps": True}
+        timed = client.post("/api/speech/transcribe", json=body).json()
+        assert timed["text"] == "second"
+        assert timed["words"] == [{"word": "second", "start": 0.25, "end": 0.7, "probability": 0.9}]
+        plain = client.post("/api/speech/transcribe", json={"audio": AUDIO}).json()
+        assert plain["text"] == "second" and "words" not in plain
+        assert calls == [("first", True), ("second", True), ("second", False)]
+
+
 def test_one_resident_model_drives_http_dictation_and_agent_audio(tmp_path, monkeypatch):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     reservations, loads, decodes = [], [], []

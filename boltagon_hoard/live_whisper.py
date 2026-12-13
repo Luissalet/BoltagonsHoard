@@ -5,12 +5,36 @@ from contextlib import contextmanager
 from time import monotonic
 
 from faster_whisper import WhisperModel
+from faster_whisper.audio import decode_audio
+import numpy as np
+
+
+def _trim_leading_silence(segments, samples, rate):
+    """Keep 30 ms of context when a word starts in a long, near-silent pause."""
+    for segment in segments:
+        for word in segment.words or ():
+            start = max(0, int(word.start * rate))
+            stop = min(len(samples), int(word.end * rate))
+            if stop - start < rate * 0.12:
+                continue
+            audible = np.flatnonzero(np.abs(samples[start:stop]) >= 0.001)
+            if audible.size and audible[0] >= rate * 0.12:
+                word.start = round((start + int(audible[0])) / rate - 0.03, 3)
+        yield segment
 
 
 class LiveWhisperModel(WhisperModel):
     _live_frames: int | None = None
     _live_check = None
     _live_phases = None
+
+    def transcribe(self, audio, *args, **kwargs):
+        if not kwargs.get("word_timestamps"):
+            return super().transcribe(audio, *args, **kwargs)
+        rate = self.feature_extractor.sampling_rate
+        samples = audio if isinstance(audio, np.ndarray) else decode_audio(audio, sampling_rate=rate)
+        segments, info = super().transcribe(samples, *args, **kwargs)
+        return _trim_leading_silence(segments, samples, rate), info
 
     @contextmanager
     def live_window(self, samples: int, *, check=None, phases=None):

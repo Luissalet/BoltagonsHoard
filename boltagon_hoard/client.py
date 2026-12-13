@@ -100,6 +100,9 @@ class DictationClient:
         return self._request("POST", "/api/dictation/understand",
                              {**options, "version": VERSION, "audio": _encode_audio(audio, mime_type)})
 
+    def transcribe_audio(self, audio: bytes | str | Path, *, mime_type: str | None = None, **options: Any) -> dict[str, Any]:
+        return self._request("POST", "/api/speech/transcribe", {**options, "audio": _encode_audio(audio, mime_type)})
+
     def open_session(self, **options: Any) -> dict[str, Any]:
         return self._request("POST", "/api/dictation/sessions", {**options, "version": VERSION})
 

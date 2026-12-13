@@ -33,6 +33,9 @@ const copy = {
     contextHelp: "Puedes pasar un borrador o un campo activo, por ejemplo { \"field\": \"concept\" }.",
     source: "Origen", text: "Texto", audio: "Audio", utterance: "Texto dictado", audioFile: "Fichero de audio",
     chooseFile: "Elegir fichero", chooseFiles: "Elegir ficheros", noFile: "Ningún fichero",
+    vocabulary: "Vocabulario opcional, separado por comas", align: "Ver tiempos por palabra",
+    timings: "Palabra, intervalo y confianza", seek: "Pulsa una palabra para escuchar desde ese punto.",
+    noTiming: "El motor no devolvió tiempos por palabra.", playbackError: "El navegador no puede reproducir este archivo.",
     selectedFiles: count => `${count} ficheros seleccionados`,
     audioHelp: "WAV, WebM, Ogg, MP3, M4A, MP4, AAC o FLAC. Hasta 12 MiB.",
     process: "Procesar", addTurn: "Añadir turno", processing: "Procesando…", processed: "Resultado actualizado.",
@@ -90,6 +93,9 @@ const copy = {
     es: "Spanish (Spain)", en: "English", schema: "Field schema (JSON)", context: "Turn context (JSON)",
     contextHelp: "You can pass a draft or an active field, for example { \"field\": \"concept\" }.",
     source: "Source", text: "Text", audio: "Audio", utterance: "Dictated text", audioFile: "Audio file",
+    vocabulary: "Optional vocabulary, separated by commas", align: "Show word timings",
+    timings: "Word, interval and confidence", seek: "Select a word to play from that point.",
+    noTiming: "The recogniser returned no word timings.", playbackError: "The browser cannot play this file.",
     chooseFile: "Choose file", chooseFiles: "Choose files", noFile: "No file selected",
     selectedFiles: count => `${count} files selected`,
     audioHelp: "WAV, WebM, Ogg, MP3, M4A, MP4, AAC or FLAC. Up to 12 MiB.",
@@ -256,6 +262,9 @@ function renderInput() {
   for (const id of ["mode", "dictation-language", "schema"]) el(id).disabled = active || state.inputBusy;
   el("text-panel").hidden = audio;
   el("audio-panel").hidden = !audio;
+  el("align").hidden = !audio || active;
+  el("align").disabled = state.inputBusy;
+  el("vocabulary").disabled = active || state.inputBusy;
   el("audio-selection").textContent = el("audio").files[0]?.name ?? t().noFile;
   el("process").textContent = active ? t().addTurn : t().process;
   el("start-session").hidden = active;
@@ -268,11 +277,42 @@ function renderInput() {
   renderMessage("input-status", state.inputMessage, state.inputError);
 }
 
+function renderAlignment(result) {
+  const player = el("timing-player");
+  if (state.playingFile !== state.alignedFile) {
+    player.pause();
+    if (player.src) URL.revokeObjectURL(player.src);
+    player.removeAttribute("src");
+    if (state.alignedFile) player.src = URL.createObjectURL(state.alignedFile);
+    state.playingFile = state.alignedFile;
+  }
+  const aligned = Boolean(state.alignedFile);
+  el("alignment").hidden = !aligned;
+  el("dictation-text").hidden = aligned;
+  el("word-list").replaceChildren();
+  if (!aligned) return;
+  renderMessage("timing-help", [result.words?.length ? "seek" : result.text ? "noTiming" : "noSpeech"]);
+  const seconds = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  for (const { word, start, end, probability } of result.words ?? []) {
+    const button = document.createElement("button");
+    const caption = document.createElement("small");
+    const confidence = probability == null ? "" : ` · ${Math.round(probability * 100)} %`;
+    caption.textContent = `${seconds.format(start)}–${seconds.format(end)} s${confidence}`;
+    button.append(word, caption);
+    button.onclick = () => {
+      player.currentTime = start;
+      player.play().catch(() => renderMessage("timing-help", ["playbackError"], true));
+    };
+    el("word-list").append(button);
+  }
+}
+
 function renderResult() {
   const { result } = state;
+  renderAlignment(result);
   el("no-result").hidden = Boolean(result);
   el("result").hidden = !result;
-  renderMessage("result-status", [result ? result.is_final ? "final" : "partial" : ""]);
+  renderMessage("result-status", [result ? state.alignedFile || result.is_final ? "final" : "partial" : ""]);
   if (!result) return;
   el("clean-result").textContent = result.text_clean || t().empty;
   el("raw-result").textContent = result.raw_transcript || t().empty;
@@ -302,10 +342,16 @@ function jsonObject(id, label) {
   throw new Error(t().badJson(t()[label]));
 }
 
-function options() {
+function speechOptions() {
   const language = el("dictation-language").value;
+  const vocabulary = el("input-form").elements.source.value === "audio"
+    ? el("vocabulary").value.split(",").map(term => term.trim()).filter(Boolean) : [];
+  return { language, person_id: pronunciations.personId(), vocabulary };
+}
+
+function options() {
   const schema = el("mode").value === "structured" ? jsonObject("schema", "schema") : undefined;
-  return { language, schema, person_id: pronunciations.personId() };
+  return { ...speechOptions(), schema };
 }
 
 function showSession(view, settings = state.session?.settings) {
@@ -318,6 +364,7 @@ function showSession(view, settings = state.session?.settings) {
     if (settings.schema) el("schema").value = json(settings.schema);
   }
   state.result = view.result;
+  state.alignedFile = null;
 }
 
 function errorNotice(error) {
@@ -362,6 +409,14 @@ function audioOptions(file) {
   return { mimeType: audioTypes.get(suffix(file)) ?? file.type };
 }
 
+async function alignAudio() {
+  const file = el("audio").files[0];
+  state.result = await client.transcribeAudio(file, {
+    ...audioOptions(file), ...speechOptions(), context: jsonObject("context", "context"), word_timestamps: true,
+  });
+  state.alignedFile = file;
+}
+
 async function processInput() {
   const session = state.session?.state === "active" ? state.session : null;
   const text = el("text").value;
@@ -380,6 +435,7 @@ async function processInput() {
       : client.sessionText(session.session_id, text, args)));
   } else {
     state.result = await (useAudio ? client.understandAudio(file, args) : client.understandText(text, args));
+    state.alignedFile = null;
   }
 }
 
@@ -583,6 +639,7 @@ el("ui-language").addEventListener("click", () => {
 el("refresh").addEventListener("click", refreshHealth);
 el("voice-power").addEventListener("click", changeVoicePower);
 el("input-form").addEventListener("change", renderInput);
+el("align").addEventListener("click", () => withInput(alignAudio));
 el("input-form").addEventListener("submit", event => {
   event.preventDefault();
   withInput(processInput);

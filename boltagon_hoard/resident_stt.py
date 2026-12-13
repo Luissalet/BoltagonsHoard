@@ -61,6 +61,7 @@ class ResidentAttempt:
     model: str | None = None
     fallback_reason: str | None = None
     live_phases: LiveSpeechPhases | None = None
+    words: list[dict] | None = None
 
     @property
     def queue_ms(self) -> float | None:
@@ -263,7 +264,7 @@ class ResidentSpeech:
 
     def _decode(
         self, audio, language, prompt, hotwords, vad, deadline, *,
-        beam_size=5, streaming=False, stop=None, live_phases=None,
+        beam_size=5, streaming=False, stop=None, live_phases=None, words=None,
     ):
         def check():
             if stop is not None and stop.is_set():
@@ -305,7 +306,7 @@ class ResidentSpeech:
                     # Interrupt long decoder loops while allowing short repeated sequences.
                     no_repeat_ngram_size=64,
                     vad_filter=vad, vad_parameters={"min_silence_duration_ms": 500} if vad else None,
-                    word_timestamps=False, condition_on_previous_text=False,
+                    word_timestamps=words is not None, condition_on_previous_text=False,
                     initial_prompt=initial_prompt, hotwords=hotwords or None, **options,
                 )
                 if (
@@ -328,6 +329,9 @@ class ResidentSpeech:
                         check()
                         if part := segment.text.strip():
                             parts.append(part)
+                            if words is not None:
+                                words.extend(dict(word=w.word, start=w.start, end=w.end, probability=w.probability)
+                                             for w in segment.words or ())
                 finally:
                     close = getattr(segments, "close", None)
                     if close is not None:
@@ -364,9 +368,11 @@ class ResidentSpeech:
                 if prewarm:
                     # VAD can discard the entire sample before it reaches the decoder.
                     self._decode(audio, language, prompt, hotwords, False, deadline)
+                # Discard partial alignments if a failed decoder needs a second model.
+                aligned = [] if attempt is not None and attempt.words is not None else None
                 result = self._decode(
                     audio, language, prompt, hotwords, vad, deadline, beam_size=beam_size, streaming=streaming, stop=stop,
-                    live_phases=attempt.live_phases if attempt is not None else None,
+                    live_phases=attempt.live_phases if attempt is not None else None, words=aligned,
                 )
                 if prewarm and getattr(self._model, "live_window", None) is not None:
                     self._decode(audio, "es", prompt, hotwords, False, deadline, beam_size=1, streaming=True)
@@ -385,6 +391,7 @@ class ResidentSpeech:
                 self._state = "ready"
                 if attempt is not None:
                     attempt.model = name
+                    attempt.words = aligned
                     attempt.fallback_reason = self._candidate_failure
                 return result
             log.warning("Resident speech model %s failed on GPU %s (%s)", name, self.gpu, self._candidate_failure)

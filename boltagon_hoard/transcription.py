@@ -12,7 +12,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from .contract import Audio, SpeechOptions, SpeechResult, SpeechTrace
+from .contract import Audio, SpeechOptions, SpeechResult, SpeechTrace, SpeechWord, TimedSpeechResult
 from .hoard_link.agentkit import AppError
 from .hoard_link.paths import is_inside, unsafe_file
 from .resident_stt import ResidentAttempt, ResidentSpeech, ResidentUnavailable
@@ -176,6 +176,27 @@ def _hints(options: SpeechOptions, initial_prompt: str, words: dict[str, str]) -
     return prompt, hotwords
 
 
+def _speech_result(words, **values) -> SpeechResult:
+    if words is None:
+        return SpeechResult(**values)
+    aligned = []
+    duration = values["duration_s"]
+    for item in words:
+        if not isinstance(item, dict) or not isinstance(item.get("word"), str):
+            continue
+        try:
+            word = SpeechWord(word=item["word"].strip(), start=item.get("start", item.get("start_s")),
+                              end=item.get("end", item.get("end_s")), probability=item.get("probability", item.get("p")))
+        except ValueError:
+            # Missing or malformed provider metadata must not lose the transcript.
+            continue
+        if duration is not None:
+            word.end = min(word.end, duration)
+        if word.word and word.end - word.start >= 1e-6:
+            aligned.append(word)
+    return TimedSpeechResult(words=aligned, **values)
+
+
 def require_text(result: SpeechResult) -> str:
     if not result.text.strip():
         raise AppError("no_speech", "No speech detected. Try again or type your dictation.", status=422,
@@ -226,7 +247,7 @@ class SpeechTranscription:
 
     def _recognize(
         self, source, suffix, options, *, start, initial_prompt="", vad=True,
-        fallback=True, timeout_s=TIMEOUT_S, streaming=False, stop=None, live_phases=None,
+        fallback=True, timeout_s=TIMEOUT_S, streaming=False, stop=None, live_phases=None, word_timestamps=False,
     ):
         if not streaming:
             _check_short_audio(source, suffix)
@@ -247,7 +268,7 @@ class SpeechTranscription:
                     content = source
             except OSError as exc:
                 raise _invalid_audio("The audio file cannot be read.") from exc
-            attempt = ResidentAttempt(live_phases=live_phases)
+            attempt = ResidentAttempt(live_phases=live_phases, words=[] if word_timestamps else None)
             resident_start = perf_counter()
             trace.input_ms = (resident_start - start) * 1000
             try:
@@ -272,14 +293,14 @@ class SpeechTranscription:
             if trace.queue_ms is not None:
                 trace.resident_ms = max(0.0, elapsed_ms - trace.queue_ms)
             if trace.route == "resident":
-                return SpeechResult(text=text, language=spoken, duration_s=duration, trace=trace,
+                return _speech_result(attempt.words, text=text, language=spoken, duration_s=duration, trace=trace,
                                     ms=(end - start) * 1000, engine="faster-whisper",
                                     model=trace.model, gpu=trace.gpu)
         trace.fallback_reason = cause
         if fallback and self.common is not None:
             family_start = perf_counter()
             remaining = max(0.5, timeout_s - (family_start - start))
-            arguments = dict(language=language, initial_prompt=prompt, word_timestamps=False,
+            arguments = dict(language=language, initial_prompt=prompt, word_timestamps=word_timestamps,
                              timeout_s=remaining, local_fallback=False)
             if not vad:
                 arguments["vad"] = False
@@ -294,7 +315,11 @@ class SpeechTranscription:
             trace.family_ms = (end - family_start) * 1000
             if result.get("ok"):
                 trace.route = "family"
-                return SpeechResult(text=result.get("text") or "", language=result.get("language") or language,
+                aligned = None
+                if word_timestamps:
+                    aligned = [w for s in result.get("segments") or [] if isinstance(s, dict)
+                               for w in s.get("words") or []]
+                return _speech_result(aligned, text=result.get("text") or "", language=result.get("language") or language,
                                     duration_s=result.get("duration_s"), ms=(end - start) * 1000,
                                     engine="family", trace=trace)
             cause = result.get("cause", result.get("kind", "unknown"))

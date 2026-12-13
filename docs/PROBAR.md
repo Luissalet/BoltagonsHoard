@@ -8,6 +8,10 @@ Los dos orígenes usan el contrato de dictado normal. El selector de idioma de l
 es independiente del idioma del dictado. Si el motor de transcripción no está disponible,
 la página te permite continuar con una frase escrita.
 
+- En **Audio**, escribe los términos que quieras sugerir en **Vocabulario opcional**.
+  Fuera de una sesión, **Ver tiempos por palabra** transcribe el fichero y muestra los
+  intervalos estimados en segundos y la confianza disponible. Pulsa una palabra para
+  escuchar desde ese punto. **Procesar** sigue aplicando las reglas del dictado.
 - En modo **Libre**, el Hoard limpia el texto y devuelve las operaciones de edición. En modo
   **Estructurado**, puedes editar el esquema JSON de campos. En **Contexto del turno** puedes
   indicar el campo activo (`field`) o pasar un borrador (`draft`).
@@ -38,6 +42,9 @@ Open **Try it** from the Hoard home page or visit `/probar` on its local server.
 uses the standard dictation contract. The page and dictation languages are set separately.
 If the transcription engine is unavailable, you can continue with a typed phrase.
 
+- In **Audio**, enter hints in **Optional vocabulary**. Outside a session, **Show word
+  timings** transcribes the file and displays estimated intervals in seconds and available
+  confidence. Select a word to play from that point. **Process** still applies dictation rules.
 - **Free** mode cleans text and returns edit operations. **Structured** mode lets you edit
   the JSON field schema. In **Turn context**, provide the active field (`field`) or a
   draft (`draft`).

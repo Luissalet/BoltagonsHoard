@@ -9,7 +9,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `pronunciation_undo` | Restore the dictionary from the last change's undo receipt |
 | `audio_capabilities` | Read the [audio capabilities document](docs/AUDIO-COMPATIBILITY.md) with local URLs, engines, languages, voices and limits |
 | `speech_normalize` | Prepare text for speech in Spanish (Spain) or English using the read-only [speech normalization contract](docs/SPEECH-NORMALIZATION.md) |
-| `speech_transcribe` | Transcribe uploaded audio or an absolute path into text, language, duration and elapsed time |
+| `speech_transcribe` | Transcribe uploaded audio or an absolute path. Pass `word_timestamps: true` for `words` with estimated `start` and `end` in original audio seconds, `word` and optional confidence `probability`. |
 | `transcribe_file` / `transcribe_status` / `transcribe_cancel` | Queue, follow or cancel a file transcription by job ID |
 | `voice_tts` | Synthesize to a shared WAV. Requests outside the resident's language, engine or voice support go to Prospero |
 | `voice_speak` | Queue text for speech or wait for the finished WAV |

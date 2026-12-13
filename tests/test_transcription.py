@@ -37,6 +37,32 @@ def test_upload_uses_family_transcription_and_cleans_temporary_audio(tmp_path):
     assert seen["options"]["local_fallback"] is False
 
 
+def test_family_word_times_preserve_silence_and_ignore_invalid_metadata(tmp_path):
+    def provider(path, **options):
+        assert options["word_timestamps"] is True
+        return {"ok": True, "text": "Dos pasos", "duration_s": 4.0, "segments": [
+            {"words": [{"word": " Dos", "start_s": 0, "end_s": 0.25, "p": 0.7}]},
+            {"words": [{"word": " ", "start_s": 1, "end_s": 2}, {"word": "bad", "start_s": 2, "end_s": 1}]},
+            {"words": [{"word": "zero", "start_s": 2, "end_s": 2},
+                       {"word": "tiny", "start_s": 2, "end_s": 2.0000001},
+                       {"word": " pasos", "start_s": 3.5, "end_s": 4.1},
+                       {"word": "clipped", "start_s": 4, "end_s": 4.1}]},
+        ]}
+
+    app = main.create_app(data_dir=tmp_path, transcriber=provider)
+    with TestClient(app, base_url=BASE_URL) as client:
+        token = (tmp_path / "mcp-token").read_text().strip()
+        audio = {"mime_type": "audio/wav", "data_base64": "UklGRg=="}
+        reply = client.post("/api/agent/call", headers={"Authorization": f"Bearer {token}"}, json={
+            "name": "speech_transcribe", "arguments": {"audio": audio, "word_timestamps": True},
+        })
+        assert reply.status_code == 200 and reply.json()["text"] == "Dos pasos"
+        assert reply.json()["words"] == [
+            {"word": "Dos", "start": 0, "end": 0.25, "probability": 0.7},
+            {"word": "pasos", "start": 3.5, "end": 4.0, "probability": None},
+        ]
+
+
 def test_invalid_audio_and_unavailable_provider_preserve_text(tmp_path):
     calls = []
 

@@ -93,9 +93,12 @@
               <span id="audio-selection" class="meta" aria-hidden="true"></span>
             </div>
             <p id="audio-help" class="meta" data-copy="audioHelp">WAV, WebM, Ogg, MP3, M4A, MP4, AAC o FLAC. Hasta 12 MiB.</p>
+            <label for="vocabulary" data-copy="vocabulary">Vocabulario opcional, separado por comas</label>
+            <textarea id="vocabulary" rows="2"></textarea>
           </div>
           <div class="toolbar">
             <button type="submit" id="process" class="primary" data-copy="process">Procesar</button>
+            <button type="button" id="align" data-copy="align" hidden>Ver tiempos por palabra</button>
             <p id="input-status" class="meta" role="status"></p>
           </div>
         </form>
@@ -117,7 +120,13 @@
         </div>
         <p id="no-result" class="empty" data-copy="noResult">Aquí aparecerá el contrato al procesar una entrada.</p>
         <div id="result" hidden>
-          <div class="transcripts">
+          <div id="alignment" hidden>
+            <h3 data-copy="timings">Palabra, intervalo y confianza</h3>
+            <p class="meta" id="timing-help"></p>
+            <audio id="timing-player" controls preload="metadata"></audio>
+            <div id="word-list"></div>
+          </div>
+          <div class="transcripts" id="dictation-text">
             <div><h3 data-copy="clean">Texto limpio</h3><code>text_clean</code><p id="clean-result"></p></div>
             <div><h3 data-copy="raw">Transcripción original</h3><code>raw_transcript</code><p id="raw-result"></p></div>
           </div>

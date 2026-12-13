@@ -102,6 +102,11 @@ input[type="file"]:focus-visible + .file-trigger { outline: 2px solid var(--hoar
 input[type="file"]:disabled + .file-trigger { opacity: .58; cursor: default; }
 summary { color: var(--hoard-accent-strong); cursor: pointer; }
 .context[open] summary { margin-bottom: .4rem; }
+#audio-help { margin-block: .35rem .7rem; }
+#timing-player { width: 100%; margin-block: .6rem; }
+#word-list { display: flex; flex-wrap: wrap; gap: .4rem; }
+#word-list button { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+#word-list small { display: block; color: var(--hoard-text-muted); font-variant-numeric: tabular-nums; }
 .source {
   display: flex;
   gap: .25rem;

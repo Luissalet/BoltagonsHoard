@@ -89,6 +89,11 @@ export class DictationClient {
     return this.request("/api/dictation/understand", "POST", { ...options, version: VERSION, audio }, signal);
   }
 
+  async transcribeAudio(blob, { signal, mimeType, ...options } = {}) {
+    const audio = await encodeAudio(blob, mimeType);
+    return this.request("/api/speech/transcribe", "POST", { ...options, audio }, signal);
+  }
+
   openSession({ signal, ...options } = {}) {
     return this.request("/api/dictation/sessions", "POST", { ...options, version: VERSION }, signal);
   }

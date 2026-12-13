@@ -43,6 +43,18 @@ def test_python_client_encodes_audio_and_translates_errors():
         assert error.value.code == "transcription_unavailable" and error.value.status == 503
 
 
+def test_python_client_requests_timed_transcription():
+    def route(request):
+        assert request.url.path == "/api/speech/transcribe"
+        assert json.loads(request.content) == {
+            "word_timestamps": True, "audio": {"mime_type": "audio/wav", "data_base64": "UklGRg=="},
+        }
+        return httpx.Response(200, json={"words": [], "text": ""})
+
+    with DictationClient(transport=httpx.MockTransport(route)) as client:
+        assert client.transcribe_audio(b"RIFF", mime_type="audio/wav", word_timestamps=True)["words"] == []
+
+
 def test_session_client_constructs_routes_and_undo():
     calls = []
 

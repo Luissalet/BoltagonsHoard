@@ -56,6 +56,7 @@ class SpeechRequest(SpeechOptions):
     audio: Audio | None = None
     path: str | None = Field(default=None, min_length=1, max_length=4096)
     initial_prompt: str = Field(default="", max_length=1000)
+    word_timestamps: bool = Field(default=False, description="Include estimated word intervals in seconds and confidence.")
     vad: bool = True
     fallback: bool = True
     timeout_s: float = Field(default=45.0, ge=0.5, le=45, allow_inf_nan=False)
@@ -87,6 +88,17 @@ class SpeechResult(WireModel):
     model: str | None = None
     gpu: int | None = None
     trace: SpeechTrace
+
+
+class SpeechWord(WireModel):
+    word: str
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(ge=0, allow_inf_nan=False)
+    probability: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+
+
+class TimedSpeechResult(SpeechResult):
+    words: list[SpeechWord]
 
 
 class DictationOptions(SpeechOptions):

@@ -27,7 +27,7 @@ from .config import setting
 from .contract import (
     Ambiguity, AudioArguments, DictationOptions, DictationRequest, DictationResult, FieldValue,
     RulesResult, SessionAgentFix, SessionAgentTurn, SessionAgentUndo, SessionFix, SessionOpen,
-    SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments,
+    SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments, TimedSpeechResult,
     Timings, UploadTurn, WireModel,
     checked_fields, checked_operations,
 )
@@ -283,13 +283,14 @@ def create_app(
         return understand_turn(require_text(transcription), options, start, transcription, is_final)
 
     def raw_speech(args: SpeechRequest) -> SpeechResult:
-        settings = dict(initial_prompt=args.initial_prompt, vad=args.vad, fallback=args.fallback, timeout_s=args.timeout_s)
+        settings = dict(initial_prompt=args.initial_prompt, vad=args.vad, fallback=args.fallback,
+                        timeout_s=args.timeout_s, word_timestamps=args.word_timestamps)
         if args.path is not None:
             return speech.file(args.path, args, **settings)
         assert args.audio is not None
         return speech.upload(args.audio, args, **settings)
 
-    @app.post("/api/speech/transcribe", response_model=SpeechResult)
+    @app.post("/api/speech/transcribe", response_model=TimedSpeechResult | SpeechResult)
     def speech_endpoint(args: SpeechRequest, request: Request) -> SpeechResult:
         if args.path is not None and not check_bearer(request.headers.get("authorization"), token):
             raise AppError("unauthorized", "A family token is required to read a local audio file.", status=401)
@@ -356,7 +357,7 @@ def create_app(
         Tool("speech_normalize", "Prepare text for speech / Preparar texto para voz.",
              SpeechNormalizeArguments, ann(read_only=True),
              lambda _, args: speech_normalize(args, dictionaries.words(args.person_id)), capped=False),
-        Tool("speech_transcribe", "Transcribe audio to text / Transcribir audio a texto.",
+        Tool("speech_transcribe", "Transcribe with optional word timings / Transcribir con tiempos por palabra opcionales.",
              SpeechRequest, ann(read_only=True), lambda _, args: raw_speech(args), timeout_s=65, capped=False),
         Tool("dictation_end_turn",
              "Propose an end-of-turn pause from provisional text / Proponer el corte con texto provisional.",
