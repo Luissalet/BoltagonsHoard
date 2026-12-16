@@ -27,6 +27,14 @@ class HubClient:
             raise RuntimeError("No Hub configured")
         return lease(hub_url=self.url, **options)
 
+    def start_app(self, app: str, *, token: str) -> bool:
+        """Ask the Hub to open a family app. ``False`` when the Hub did not accept it."""
+        if not self.available:
+            return False
+        status, _, _ = fetch_detailed(f"{self.url.rstrip('/')}/api/apps/{app}/start", {}, timeout=60,
+                                      headers={"Authorization": f"Bearer {token}"})
+        return status is not None and status < 300
+
     def call_app(self, app: str, tool: str, arguments: dict[str, Any], *, token: str, timeout_s: float) -> dict:
         if not self.available:
             raise AppError("no_hub", "No Hub configured / Sin Hub", status=503)

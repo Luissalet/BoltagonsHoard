@@ -9,7 +9,7 @@ import tempfile
 import wave
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Any
 
 from .contract import Audio, SpeechOptions, SpeechResult, SpeechTrace, SpeechWord, TimedSpeechResult
@@ -217,6 +217,8 @@ class SpeechTranscription:
         self.cancel_common = cancel_common
         self.private_audio_root = private_audio_root
         self.pronunciations = pronunciations
+        # Long recordings give way while a person is dictating.
+        self.last_live_at = float("-inf")
 
     def audio_bytes(self, content: bytes, suffix: str, options: SpeechOptions, **settings) -> SpeechResult:
         return self._recognize(content, suffix, options, start=perf_counter(), **settings)
@@ -248,7 +250,10 @@ class SpeechTranscription:
     def _recognize(
         self, source, suffix, options, *, start, initial_prompt="", vad=True,
         fallback=True, timeout_s=TIMEOUT_S, streaming=False, stop=None, live_phases=None, word_timestamps=False,
+        batch=False, resident_wait_s=RESIDENT_WAIT_S,
     ):
+        if not batch:
+            self.last_live_at = monotonic()
         if not streaming:
             _check_short_audio(source, suffix)
         language = options.language.partition("-")[0].partition("_")[0].lower()
@@ -277,7 +282,7 @@ class SpeechTranscription:
                     resident_options["stop"] = stop
                 text, spoken, duration = self.resident.recognize(
                     content, language=language, prompt=prompt, hotwords=hotwords, vad=vad, attempt=attempt,
-                    timeout=min(RESIDENT_WAIT_S, timeout_s / 2 if fallback else timeout_s),
+                    timeout=min(resident_wait_s, timeout_s / 2 if fallback else timeout_s),
                     **resident_options,
                 )
             except ResidentUnavailable as exc:

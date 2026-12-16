@@ -31,7 +31,7 @@ from .contract import (
     Timings, UploadTurn, WireModel,
     checked_fields, checked_operations,
 )
-from .hoard_link import skills
+from .hoard_link import skills, where
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool, make_agent_router, tool_catalog
 from .hoard_link.copilot import install_copilot
 from .hoard_link.guard import FaustusOrigins, install_guard
@@ -39,6 +39,7 @@ from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
 from .hub_audit import HubAudit, env_enabled
 from .hub_client import NO_HUB, HubClient
+from .longform import FileJobs, LongTranscriber
 from .pronunciations import PronunciationDictionaries
 from .resident_stt import ResidentSpeech, ResidentUnavailable
 from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
@@ -47,6 +48,8 @@ from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .speech_stream import speech_stream_routes
 from .transcription import SpeechTranscription, Transcriber, require_text
+from .transcripts import TranscriptLibrary
+from .transcripts_api import PreferenceStore, transcript_entry_points
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
 from .voice_api import PROFILE_TOOLS, voice_entry_points
 from .voice_gateway import FILE_PROVIDER, TTS_PROVIDER, VoiceGateway
@@ -183,6 +186,14 @@ def create_app(
     dictionaries = PronunciationDictionaries(folder / "pronunciations")
     speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common,
                                  private_audio_root=profiles.folder, pronunciations=dictionaries.words)
+    long_speech = LongTranscriber(speech)
+    files = FileJobs(long_speech)
+    library = TranscriptLibrary(
+        folder / "transcripts", long_speech,
+        call=(lambda app, tool, arguments, timeout_s: hub_client.call_app(
+            app, tool, arguments, token=token, timeout_s=timeout_s)) if hub_client.available else None,
+        start_app=partial(hub_client.start_app, token=token), app_url=lambda app: where.app_url(app, None),
+    )
     store = sessions if sessions is not None else SessionStore()
     model = rewrite_model if rewrite_model is not None else HubRewriteModel(token, hub_address)
     understand_turn = partial(_understand, rewrite_model=model)
@@ -209,8 +220,14 @@ def create_app(
                     # When the resident cannot start, text and common speech stay available.
                     pass
             voice.start()
+            await run_in_threadpool(library.start)
             yield
         finally:
+            try:
+                await run_in_threadpool(library.close)
+                await run_in_threadpool(files.close)
+            except Exception:
+                log.warning("The transcript work did not stop cleanly", exc_info=True)
             try:
                 await run_in_threadpool(voice.close, drain=drain_voice)
             finally:
@@ -228,7 +245,7 @@ def create_app(
     if origins:
         app.add_middleware(
             CORSMiddleware, allow_origins=origins,
-            allow_methods=["GET", "POST", "PATCH", "DELETE"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
             allow_headers=["Content-Type", "X-Voice-App", "X-Voice-Key"],
             expose_headers=["Server-Timing"],
         )
@@ -343,7 +360,9 @@ def create_app(
     voice_router, voice_tools = voice_entry_points(voice, profiles, speech, dictionaries)
     voice_speak = next(tool for tool in voice_tools if tool.name == "voice_speak")
     gateway = VoiceGateway(hub_client, token, resident=voice, voice_speak=voice_speak,
-                           private_audio_root=profiles.folder, pronunciations=dictionaries.words)
+                           private_audio_root=profiles.folder, pronunciations=dictionaries.words, files=files)
+    transcript_router, transcript_tools = transcript_entry_points(library, PreferenceStore(folder / "dictation.json"))
+    app.include_router(transcript_router)
     app.include_router(pronunciation_router)
     app.include_router(speech_stream_routes(speech))
     app.include_router(voice_router)
@@ -382,7 +401,7 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + pronunciation_tools + voice_tools + gateway.tools()
+    ) + transcript_tools + pronunciation_tools + voice_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "id": APP_ID, "name": name, "audio_capabilities_url": CAPABILITIES_PATH,
@@ -413,6 +432,7 @@ def create_app(
         instructions=(
             "Use the versioned dictation result. In free mode, use context.draft and context.edit_mode to propose edits. "
             "Session changes return undo_token. The caller owns dialogue and actions. "
+            "Use transcript_create for a recording that has to be kept, corrected, exported as subtitles or sent to minutes. "
             "Use voice_status to follow voice jobs and voice_cancel to cancel queued or active speech. "
             "Voice profiles require synthetic or self-recorded references, recorded consent and a per-app grant."
         ),

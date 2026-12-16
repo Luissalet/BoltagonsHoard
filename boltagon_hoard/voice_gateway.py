@@ -16,9 +16,11 @@ from .contract import PersonId
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool
 from .hoard_link.tokens import check_bearer
 from .hub_client import HubClient
+from .longform import FileJobs
 from .rules.pronunciation import InvalidSpeechMarkup
 from .rules.speech import apply_pronunciations, pause_spans
 from .speech_api import invalid_markup
+from .hoard_link.paths import unsafe_file
 from .transcription import add_pronunciation_hints, reject_private_audio
 from .voice import ResidentVoice
 from .voice_api import LANGUAGES
@@ -78,13 +80,15 @@ class _CompatibilityRoute(APIRoute):
 
 class VoiceGateway:
     def __init__(self, hub_client: HubClient, token: str, *, resident: ResidentVoice, voice_speak: Tool,
-                 private_audio_root: Path, pronunciations: Callable[[str | None], dict[str, str]]):
+                 private_audio_root: Path, pronunciations: Callable[[str | None], dict[str, str]],
+                 files: FileJobs | None = None):
         self.hub_client = hub_client
         self.token = token
         self.resident = resident
         self.voice_speak = voice_speak
         self.private_audio_root = private_audio_root
         self.pronunciations = pronunciations
+        self.files = files
 
     def _call(self, app: str, tool: str, arguments: dict, timeout_s: float) -> dict:
         if not self.hub_client.available:
@@ -112,6 +116,13 @@ class VoiceGateway:
         reject_private_audio(args.path, self.private_audio_root)
         arguments = args.model_dump(exclude={"person_id"})
         arguments["initial_prompt"] = add_pronunciation_hints(args.initial_prompt, self.pronunciations(args.person_id))
+        path = Path(args.path)
+        # Work that names another engine or model, or finds no local recogniser, goes to the shared service.
+        if (self.files is not None and args.engine != "whistle" and not args.model and self.files.transcriber.available
+                and path.is_absolute() and not unsafe_file(path, lang="en") and path.is_file()):
+            job = self.files.submit(path, language=args.language, initial_prompt=arguments["initial_prompt"],
+                                    vad=args.vad, word_timestamps=args.word_timestamps)
+            return self.files.view(job["job_id"], args.wait_s) if args.wait_s else job
         first = self._start(arguments)
         if args.wait_s == 0 or first["status"] not in NONTERMINAL:
             return first
@@ -122,10 +133,14 @@ class VoiceGateway:
             return {**first, "wait_error": exc.to_dict()}
 
     def transcribe_status(self, args: TranscribeStatusArgs) -> dict:
+        if self.files is not None and self.files.owns(args.job_id):
+            return self.files.view(args.job_id, args.wait_s)
         result = self._call(FILE_PROVIDER, "transcribe_status", args.model_dump(), args.wait_s + 3)
         return self._job(result, args.job_id)
 
     def transcribe_cancel(self, args: TranscribeCancelArgs) -> dict:
+        if self.files is not None and self.files.owns(args.job_id):
+            return self.files.cancel(args.job_id)
         arguments = {**args.model_dump(), "reason": "Cancel the requested transcription job"}
         return self._job(self._call(FILE_PROVIDER, "transcribe_cancel", arguments, 8), args.job_id)
 
