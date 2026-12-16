@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from . import APP_ID, DEFAULT_PORT, SERVICE, VERSION, __version__, display_name, manifest_path
 from . import probar
 from .audio_compat import CAPABILITIES_PATH, audio_capabilities, audio_routes
+from .compose import ComposeRequest, ComposeResult, NoteComposer
 from .config import setting
 from .contract import (
     Ambiguity, AudioArguments, DictationOptions, DictationRequest, DictationResult, FieldValue,
@@ -192,7 +193,8 @@ def create_app(
         folder / "transcripts", long_speech,
         call=(lambda app, tool, arguments, timeout_s: hub_client.call_app(
             app, tool, arguments, token=token, timeout_s=timeout_s)) if hub_client.available else None,
-        start_app=partial(hub_client.start_app, token=token), app_url=lambda app: where.app_url(app, None),
+        start_app=partial(hub_client.start_app, token=token), app_url=lambda app: where.app_url(app, "", hub=hub_address),
+        open_uri=partial(hub_client.open_uri, token=token),
     )
     store = sessions if sessions is not None else SessionStore()
     model = rewrite_model if rewrite_model is not None else HubRewriteModel(token, hub_address)
@@ -347,6 +349,12 @@ def create_app(
     def undo_session(session_id: str, args: SessionUndo) -> SessionView:
         return store.undo(session_id, args.undo_token)
 
+    composer = NoteComposer(token, hub_address)
+
+    @app.post("/api/dictation/compose", response_model=ComposeResult)
+    def compose(args: ComposeRequest) -> ComposeResult:
+        return composer.compose(args)
+
     def tool_turn(_: object, args: SessionAgentTurn) -> SessionView:
         options, revision = store.begin_turn(args.session_id, args.revision, args.context)
         if args.path is not None:
@@ -386,6 +394,9 @@ def create_app(
              "Limpiar dictado, extraer campos o proponer cambios de tono sobre context.draft.",
              TextArguments, ann(read_only=True),
              lambda _, args: understand_turn(args.text, args, perf_counter(), None, args.is_final), capped=False),
+        Tool("dictation_compose", "Turn a note into polished text, a message, an email, a task list or a summary / "
+             "Convertir una nota en texto pulido, mensaje, correo, lista o resumen.",
+             ComposeRequest, ann(read_only=True), lambda _, args: composer.compose(args), timeout_s=85, capped=False),
         Tool("dictation_audio", "Transcribe local audio and extract fields / Transcribir audio y extraer campos.",
              AudioArguments, ann(read_only=True),
              lambda _, args: from_file(args.path, args, args.is_final), timeout_s=65, capped=False),

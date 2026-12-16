@@ -2,17 +2,27 @@
   "schema": 1,
   "id": "cyrano",
   "name": "Boltagon's Hoard",
-  "purpose": "Local voice input with natural dictation and structured extraction.",
+  "purpose": "Local dictation, timed transcripts of recordings, subtitles and text to speech.",
   "capabilities": [
     "dictation",
     "voice-input",
     "speech-to-text",
     "text-to-speech",
-    "structured-dictation"
+    "structured-dictation",
+    "transcript-library",
+    "subtitles"
   ],
   "x-family": {
     "copilot": true,
     "canonical_id": "boltagon",
+    "open": [
+      {"uri": "hoard://boltagon/transcript/{id}", "locator": "phrase:{phrase}", "path": "/#/t/{id}?phrase={phrase}"},
+      {"uri": "hoard://boltagon/transcript/{id}", "locator": "ms:{at}", "path": "/#/t/{id}?at={at}"},
+      {"uri": "hoard://boltagon/transcript/{id}", "path": "/#/t/{id}"}
+    ],
+    "handoffs": [
+      {"v": 1, "tool": "timed_transcript", "accepts": ["hoard://atlas/file/*"], "result_kind": "atlas/file"}
+    ],
     "stream_routes": [
       {"route": "voice/speak", "method": "POST", "path": "/api/voice/speak", "body": "json"},
       {"route": "voice/jobs/{job_id}/stream", "method": "GET", "path": "/api/voice/jobs/{job_id}/stream", "response": "ndjson", "cancel": "voice/jobs/{job_id}/cancel"},
@@ -81,7 +91,7 @@
       "CYRANO_TOKEN_FILE"
     ]
   },
-  "notes": "Use speech_transcribe for a turn, transcribe_file/status/cancel for file jobs, and voice_tts for a WAV. Use dictation_understand, dictation_audio or dictation_session_open for structured dictation. The caller chooses follow-up questions and application actions.",
+  "notes": "Use speech_transcribe for a turn, transcribe_file/status/cancel for file jobs whose result is not kept, and transcript_create/get/edit/export/send for a recording that is reviewed, turned into subtitles or sent to minutes. Use voice_tts for a WAV. Use dictation_understand, dictation_audio or dictation_session_open for structured dictation. The caller chooses follow-up questions and application actions.",
   "x-knowledge": {
     "writes": [],
     "events": []

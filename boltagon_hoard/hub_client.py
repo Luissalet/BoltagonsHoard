@@ -35,6 +35,16 @@ class HubClient:
                                       headers={"Authorization": f"Bearer {token}"})
         return status is not None and status < 300
 
+    def open_uri(self, uri: str, *, token: str) -> dict:
+        """Open a family address in its own app, starting the app when it is closed."""
+        if not self.available:
+            return {"ok": False, "reason": "no_hub"}
+        status, answer, _ = fetch_detailed(f"{self.url.rstrip('/')}/api/open", {"uri": uri, "start": True}, timeout=60,
+                                           headers={"Authorization": f"Bearer {token}"})
+        if status is None or not isinstance(answer, dict):
+            return {"ok": False, "reason": "hub_unavailable"}
+        return {**answer, "ok": status == 200 and answer.get("ok", True) is True}
+
     def call_app(self, app: str, tool: str, arguments: dict[str, Any], *, token: str, timeout_s: float) -> dict:
         if not self.available:
             raise AppError("no_hub", "No Hub configured / Sin Hub", status=503)

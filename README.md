@@ -10,6 +10,8 @@ Boltagon is a local voice service for applications. It transcribes audio, interp
 
 ## What it does
 
+- **Dictate.** The home page takes dictation continuously: it finds the pauses, shows partial text, cleans hesitations and repeated starts, applies corrections said aloud and spoken layout, and follows orders such as «cambia A por B» or «borra eso». The finished text is copied to the clipboard and kept with its audio. The same note can be turned into polished text, a message, an email, a task list or a summary with the family's text model. Names and terms, the pause that closes a phrase and automatic copying are saved as settings.
+- **Transcripts.** Recordings and dictations are kept in a searchable library as timed phrases. A recording of any length is transcribed on the resident recogniser in windows cut at silence, and gives way while somebody is dictating. Each phrase can be played, corrected, given a speaker, joined, split or recognised again without losing its times, and every change can be undone. Transcripts export as SRT or WebVTT subtitles, text, Markdown or JSON phrases, and can be sent to Talos as meeting minutes or to an Atlas project with the recording.
 - **Transcription.** Recognises speech from an upload or a local audio file. [Live transcription](docs/SPEECH-STREAM.md) accepts PCM or WebM/Opus over WebSocket and returns partial transcripts and finals while the connection stays open. The caller can pass a language and vocabulary hints. In **Try it**, choose **Audio** and **Show word timings** to review confidence and play from a word. The API and MCP accept `word_timestamps: true` for these intervals. The resident recogniser uses local models and can fall back to family transcription through the Hub. The response reports which route handled the audio. The resident recogniser sends identical initial prompts and vocabulary hints to the decoder as vocabulary hints only.
 - **Dictation.** Cleans up dictated text and can interpret Spanish (Spain) corrections and editing commands. When the caller supplies a schema, Boltagon returns validated field values with quotes from the original utterance, plus missing or ambiguous fields. A separate tool suggests when to end a turn from a partial transcript. With a supplied draft, it can also [propose wording changes](docs/rewrite.md) through the Hub.
 - **Dictation sessions.** Accumulate fields over several turns, including provisional results, typed corrections, cancellation and undo of the last change.
@@ -19,10 +21,10 @@ Boltagon is a local voice service for applications. It transcribes audio, interp
 ## Limits
 
 - The calling application handles dialogue, confirmation and any action taken with the proposed fields.
-- Synchronous transcription and dictation reject audio longer than 30 seconds when its duration can be determined. When the duration is unknown, the request proceeds to recognition. This can happen when the audio format needs the optional decoder and it is unavailable. For longer shared files, submit a `transcribe_file` job through the Hub and follow it with `transcribe_status`.
+- Synchronous transcription and dictation reject audio longer than 30 seconds when its duration can be determined. When the duration is unknown, the request proceeds to recognition. This can happen when the audio format needs the optional decoder and it is unavailable. For longer recordings use the transcript library, or submit a `transcribe_file` job and follow it with `transcribe_status` when the result does not have to be kept. Both use the resident recogniser; a file job goes to the family's shared service when the resident is unavailable.
 - The dictation rules are designed for Spanish (Spain). Resident speech synthesis supports Spanish (Spain) and English. The `voice_tts` gateway can route requests outside the resident's capabilities to a family provider through the Hub.
 - Resident recognition and GPU synthesis require local model weights, a compatible runtime and Hub GPU admission. Custom profiles require a compatible synthesis engine, a per-app grant and a conversation ID.
-- No dictation or transcript has an address of its own. Dictation sessions live in memory for 15 minutes and a transcription is returned to the caller without being stored, so the manifest declares no `x-family.open` and the app mounts neither "Related across the family" nor "Family links". Voice profiles and pronunciation dictionaries belong to one person and are edited on the single test page. A URI of this app opens the home page.
+- A transcript has the address `hoard://boltagon/transcript/{id}`, with an optional `phrase:{key}` or `ms:{time}` locator. Dictation sessions opened by other apps live in memory for 15 minutes, and a one-turn transcription is returned without being stored. Deleted transcripts can be restored for 30 days.
 
 ## Run
 
@@ -47,7 +49,8 @@ The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.
 | Group | MCP tools |
 | --- | --- |
 | Transcription | `audio_capabilities`, `speech_transcribe`, `transcribe_file`, `transcribe_status`, `transcribe_cancel` |
-| Dictation | `dictation_understand`, `dictation_audio`, `dictation_end_turn`, `dictation_phrase_bank` |
+| Transcripts | `transcript_create`, `transcript_list`, `transcript_get`, `transcript_edit`, `transcript_export`, `transcript_send`, `timed_transcript`, `family_delivery_get` |
+| Dictation | `dictation_understand`, `dictation_compose`, `dictation_audio`, `dictation_end_turn`, `dictation_phrase_bank` |
 | Sessions | `dictation_session_open`, `dictation_session_get`, `dictation_session_turn`, `dictation_session_fix`, `dictation_session_cancel`, `dictation_session_undo` |
 | Speech and pronunciation | `speech_normalize`, `voice_speak`, `voice_tts`, `voice_status`, `voice_cancel`, `voice_power`, `pronunciation_read`, `pronunciation_replace`, `pronunciation_undo` |
 | Voice profiles | `voice_profile_check_take`, `voice_profile_create`, `voice_profile_list`, `voice_profile_test`, `voice_profile_delete`, `voice_detect_provenance` |

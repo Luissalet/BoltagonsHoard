@@ -277,3 +277,18 @@ def test_minutes_are_sent_to_talos_opening_it_when_closed(family, monkeypatch):
     assert envelope["origin"]["uri"] == view["uri"] and envelope["scope"] == {"sphere": "work"}
     assert envelope["payload"]["segments"][0]["start_ms"] == view["segments"][0]["start_ms"] and envelope["payload"]["media"]["sha256"]
     assert family.client.get("/api/transcripts/projects").json()["items"][0]["id"] == "demo"
+
+
+def test_a_note_becomes_an_email_and_survives_a_silent_model(family, monkeypatch):
+    asked = []
+
+    def answer(url, body, **_):
+        asked.append(body)
+        return 200, {"ok": True, "text": "```json\n{\"text\": \"Hola, Marta:\\n\\nMando la factura.\"}\n```"}
+
+    monkeypatch.setattr("boltagon_hoard.compose.fetch", answer)
+    sent = family.client.post("/api/dictation/compose", json={"text": "dile a marta que mando la factura", "style": "email"})
+    assert sent.json()["text"] == "Hola, Marta:\n\nMando la factura." and "email body" in asked[0]["messages"][1]["content"]
+    monkeypatch.setattr("boltagon_hoard.compose.fetch", lambda *_, **__: (None, None))
+    silent = family.client.post("/api/dictation/compose", json={"text": "algo", "style": "list"})
+    assert silent.status_code == 503 and "sigue igual" in silent.json()["detail"]["details"]["message_es"]

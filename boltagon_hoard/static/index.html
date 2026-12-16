@@ -1,80 +1,172 @@
 <!doctype html>
-<html lang="es">
+<html lang="es-ES" data-hoard-app="boltagon">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>Dictado local</title>
+  <title>Boltagon's Hoard</title>
   <link rel="icon" href="/app-icon.png" type="image/png">
-  <style>
-    :root { font-family: system-ui, sans-serif; line-height: 1.55; color-scheme: light dark; }
-    * { box-sizing: border-box; }
-    body { margin: 0; background: light-dark(#f8f6f0, #10151c); color: light-dark(#242630, #f1eee5); }
-    main { margin: clamp(2rem, 8vw, 6rem) auto; max-width: 42rem; padding: 0 1.25rem; }
-    header { display: flex; align-items: center; gap: 1.25rem; margin-bottom: 2rem; }
-    header img { width: 4rem; height: 4rem; border-radius: 17%; }
-    h1 { margin: 0; font-size: clamp(1.55rem, 6vw, 2.25rem); line-height: 1.15; }
-    header p { margin: .25rem 0 0; }
-    section { border-block: 1px solid light-dark(#d0cbc1, #495360); padding: .8rem 0; }
-    dl { display: grid; grid-template-columns: 1fr auto; gap: .7rem 1rem; margin: 0; }
-    dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
-    nav { margin-top: 1.25rem; }
-    button { background: transparent; font: inherit; color: inherit; border: 1px solid currentColor; border-radius: .35rem; padding: .3rem .65rem; cursor: pointer; }
-    :focus-visible { outline: 2px solid light-dark(#6b3c09, #ffc76e); outline-offset: .25rem; }
-  </style>
+  <link rel="stylesheet" href="/hoard-theme.css">
+  <link rel="stylesheet" href="/probar.css">
+  <link rel="stylesheet" href="/home.css">
+  <script type="module" src="/home.js"></script>
 </head>
 <body>
-  <main>
-    <header>
-      <img src="/app-icon.png" alt="">
-      <div><h1 id="name">Dictado local</h1><p id="description">Entrada por voz y extracción de campos.</p></div>
-    </header>
-    <section aria-label="Estado" id="status-panel">
-      <dl>
-        <dt id="availability-label">Servicio</dt><dd id="availability" role="status">Consultando…</dd>
-        <dt id="version-label">Contrato</dt><dd id="version">—</dd>
-        <dt id="rules-label">Reglas de dictado</dt><dd id="rules">—</dd>
-      </dl>
+  <header class="masthead">
+    <div class="frame masthead-inner">
+      <a class="brand" href="#/dictar">
+        <img src="/app-icon.png" alt="" width="36" height="36">
+        <span id="app-name">Boltagon's Hoard</span>
+      </a>
+      <nav class="toolbar views" aria-label="Secciones" data-aria="sections">
+        <a href="#/dictar" data-view="dictar" data-copy="dictate">Dictar</a>
+        <a href="#/transcripciones" data-view="transcripciones" data-copy="transcripts">Transcripciones</a>
+        <a href="/probar" id="try" data-copy="tryLabel">Probar</a>
+        <button type="button" id="language" lang="en">English</button>
+      </nav>
+    </div>
+  </header>
+  <main class="frame home">
+    <p id="service" class="service" role="status" hidden></p>
+
+    <section id="view-dictar" class="dictate" aria-labelledby="dictate-heading" hidden>
+      <div class="note">
+        <div class="note-head">
+          <h1 id="dictate-heading" data-copy="dictate">Dictar</h1>
+          <label class="inline"><span data-copy="language">Idioma</span>
+            <select id="note-language">
+              <option value="es-ES" data-copy="spanish">Castellano</option>
+              <option value="en" data-copy="english">Inglés</option>
+            </select>
+          </label>
+        </div>
+        <label for="note-text" class="visually-hidden" data-copy="noteText">Texto de la nota</label>
+        <textarea id="note-text" rows="10" spellcheck="true"></textarea>
+        <p id="note-partial" class="partial"></p>
+        <div class="capture">
+          <button type="button" id="mic" class="mic" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>
+            </svg>
+            <span class="visually-hidden" id="mic-label">Empezar a dictar</span>
+          </button>
+          <div class="capture-text">
+            <p id="capture-state" role="status">Pulsa para dictar</p>
+            <p id="capture-help" class="meta"></p>
+          </div>
+        </div>
+        <div class="toolbar note-actions">
+          <button type="button" id="note-copy" class="primary" data-copy="copy">Copiar</button>
+          <button type="button" id="note-undo" data-copy="undo">Deshacer</button>
+          <label class="inline"><span class="visually-hidden" data-copy="turnInto">Convertir en…</span>
+            <select id="note-style">
+              <option value="" data-copy="turnInto">Convertir en…</option>
+              <option value="clean" data-copy="styleClean">Texto pulido</option>
+              <option value="message" data-copy="styleMessage">Mensaje</option>
+              <option value="email" data-copy="styleEmail">Correo</option>
+              <option value="list" data-copy="styleList">Lista de tareas</option>
+              <option value="brief" data-copy="styleBrief">Resumen</option>
+            </select>
+          </label>
+          <button type="button" id="note-new" data-copy="newNote">Nota nueva</button>
+          <a id="note-open" href="#/transcripciones" data-copy="openPhrases" hidden>Ver frases y audio</a>
+        </div>
+        <p id="note-status" class="meta" role="status"></p>
+        <details class="preferences">
+          <summary data-copy="preferences">Ajustes del dictado</summary>
+          <label for="vocabulary" data-copy="vocabulary">Nombres y términos que debe reconocer, separados por comas</label>
+          <textarea id="vocabulary" rows="2" spellcheck="false"></textarea>
+          <label for="pause"><span data-copy="pause">Pausa que cierra una frase</span> <output id="pause-value"></output>
+            <input id="pause" type="range" min="400" max="2500" step="100">
+          </label>
+          <label class="check"><input type="checkbox" id="auto-copy"><span data-copy="autoCopy">Copiar el texto al terminar</span></label>
+          <label class="check"><input type="checkbox" id="commands"><span data-copy="commands">Entender órdenes sobre el texto</span></label>
+          <label class="check"><input type="checkbox" id="keep"><span data-copy="keep">Guardar cada dictado con su audio</span></label>
+        </details>
+      </div>
+      <aside class="recent" aria-labelledby="recent-heading">
+        <h2 id="recent-heading" data-copy="recent">Recientes</h2>
+        <ul id="recent-list" class="items"></ul>
+      </aside>
     </section>
-    <nav><a href="/probar" id="try">Probar</a> · <button type="button" id="language" lang="en">English</button></nav>
+
+    <section id="view-transcripciones" aria-labelledby="library-heading" hidden>
+      <div class="library-head">
+        <h1 id="library-heading" data-copy="transcripts">Transcripciones</h1>
+        <label class="search"><span class="visually-hidden" data-copy="search">Buscar en lo dicho</span>
+          <input type="search" id="library-search">
+        </label>
+      </div>
+      <div class="drop" id="drop">
+        <p><strong data-copy="dropTitle">Suelta aquí una grabación</strong></p>
+        <p class="meta" data-copy="dropHelp">Audio o vídeo, también de varias horas. Se transcribe en este equipo.</p>
+        <div class="toolbar">
+          <label class="inline"><span data-copy="language">Idioma</span>
+            <select id="upload-language">
+              <option value="auto" data-copy="detect">Detectar</option>
+              <option value="es" data-copy="spanish">Castellano</option>
+              <option value="en" data-copy="english">Inglés</option>
+            </select>
+          </label>
+          <input id="upload" class="visually-hidden" type="file" multiple accept="audio/*,video/*,.mkv,.opus,.m4a">
+          <label for="upload" class="file-trigger" data-copy="chooseFiles">Elegir ficheros</label>
+        </div>
+        <p id="upload-status" class="meta" role="status"></p>
+      </div>
+      <ul id="library-list" class="items"></ul>
+      <p id="library-empty" class="empty" hidden></p>
+    </section>
+
+    <section id="view-t" class="review" aria-labelledby="review-title" hidden>
+      <p><a href="#/transcripciones" data-copy="back">Volver a las transcripciones</a></p>
+      <div class="review-head">
+        <input id="review-title" class="title-input" maxlength="200" aria-label="Título" data-aria="titleLabel">
+        <p id="review-meta" class="meta"></p>
+      </div>
+      <div id="review-progress" class="progress" hidden><progress max="1" value="0"></progress><span role="status"></span>
+        <button type="button" id="review-cancel" data-copy="cancel">Cancelar</button></div>
+      <div id="review-error" class="problem" hidden><p></p><button type="button" id="review-retry" data-copy="retry">Volver a transcribir</button></div>
+      <div id="review-document" hidden>
+        <h2 data-copy="finalText">Texto final</h2>
+        <p id="review-document-text" class="document"></p>
+      </div>
+      <div class="review-tools" id="review-tools">
+        <div id="player"></div>
+        <div class="toolbar">
+          <button type="button" id="review-copy" data-copy="copyText">Copiar texto</button>
+          <label class="inline"><span class="visually-hidden" data-copy="download">Descargar…</span>
+            <select id="review-export">
+              <option value="" data-copy="download">Descargar…</option>
+              <option value="srt" data-copy="srt">Subtítulos SRT</option>
+              <option value="vtt" data-copy="vtt">Subtítulos WebVTT</option>
+              <option value="txt" data-copy="txt">Texto</option>
+              <option value="md">Markdown</option>
+              <option value="json" data-copy="json">Frases con tiempos (JSON)</option>
+            </select>
+          </label>
+          <button type="button" id="review-undo" data-copy="undo">Deshacer</button>
+          <button type="button" id="review-delete" data-copy="remove">Borrar</button>
+        </div>
+        <form id="replace-form" class="replace">
+          <label><span data-copy="replaceFind">Cambiar</span><input id="replace-find" maxlength="200" required></label>
+          <label><span data-copy="replaceBy">por</span><input id="replace-by" maxlength="200"></label>
+          <button type="submit" data-copy="replaceAll">En toda la transcripción</button>
+        </form>
+        <form id="send-form" class="replace">
+          <label><span data-copy="sendTo">Enviar a</span>
+            <select id="send-target">
+              <option value="minutes" data-copy="sendMinutes">Acta de reunión (Talos)</option>
+              <option value="atlas" data-copy="sendAtlas">Archivos del proyecto (Atlas)</option>
+            </select>
+          </label>
+          <label><span data-copy="project">Proyecto</span><select id="send-project"></select></label>
+          <button type="submit" id="send" data-copy="send">Enviar</button>
+        </form>
+        <ul id="sends" class="sends"></ul>
+        <p id="review-status" class="meta" role="status"></p>
+      </div>
+      <ol id="phrases" class="phrases"></ol>
+      <p id="phrases-empty" class="empty" data-copy="noPhrases" hidden>No se ha reconocido ninguna frase.</p>
+    </section>
   </main>
-  <script type="module">
-    import { DictationClient } from "/boltagon-client.js";
-    const el = id => document.getElementById(id);
-    const strings = {
-      es: {title:"Dictado local", description:"Entrada por voz y extracción de campos.", service:"Servicio",
-        waiting:"Consultando…", up:"Disponible", down:"Sin conexión", version:"Contrato", rules:"Reglas de dictado",
-        ready:"Disponibles", absent:"Sin cargar", tryLabel:"Probar", switchLabel:"English", other:"en"},
-      en: {title:"Local dictation", description:"Voice input and field extraction.", service:"Service",
-        waiting:"Checking…", up:"Available", down:"Unavailable", version:"Contract", rules:"Dictation rules",
-        ready:"Available", absent:"Unloaded", tryLabel:"Try it", switchLabel:"Castellano", other:"es"},
-    };
-    const preferred = new URLSearchParams(location.search).get("lang");
-    let language = Object.hasOwn(strings, preferred) ? preferred : navigator.language.startsWith("es") ? "es" : "en";
-    let health;
-    function render() {
-      const copy = strings[language];
-      document.documentElement.lang = language;
-      document.title = health?.name || copy.title;
-      el("name").textContent = document.title;
-      el("description").textContent = copy.description;
-      el("status-panel").setAttribute("aria-label", copy.service);
-      el("availability-label").textContent = copy.service;
-      el("availability").textContent = health === undefined ? copy.waiting : health ? copy.up : copy.down;
-      el("version-label").textContent = copy.version;
-      el("version").textContent = health?.dictation_version?.split("/").at(-1) || "—";
-      el("rules-label").textContent = copy.rules;
-      el("rules").textContent = health ? (health.rules_ready ? copy.ready : copy.absent) : "—";
-      el("try").textContent = copy.tryLabel;
-      el("try").href = "/probar?lang=" + language;
-      el("language").textContent = copy.switchLabel;
-      el("language").lang = copy.other;
-    }
-    el("language").addEventListener("click", () => { language = strings[language].other; render(); });
-    render();
-    new DictationClient().health({signal: AbortSignal.timeout(4000)})
-      .then(result => { health = result; render(); })
-      .catch(() => { health = null; render(); });
-  </script>
 </body>
 </html>

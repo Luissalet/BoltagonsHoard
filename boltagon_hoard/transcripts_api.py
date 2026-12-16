@@ -95,6 +95,10 @@ class SendRequest(Model):
     start: bool = Field(True, description="Open the destination app from the Hub when it is closed.")
 
 
+class OpenRequest(Model):
+    uri: str = Field(pattern=r"^hoard://", max_length=2000)
+
+
 class RetryRequest(Model):
     language: str | None = Field(None, min_length=2, max_length=35)
 
@@ -307,6 +311,10 @@ def transcript_entry_points(library: TranscriptLibrary, preferences: PreferenceS
     @router.get("/transcripts/projects")
     def projects():
         return {"items": library.reachable_projects()}
+
+    @router.post("/transcripts/open")
+    def open_destination(args: OpenRequest):
+        return library.open_uri(args.uri) if library.open_uri else {"ok": False, "reason": "no_hub"}
 
     @router.get("/transcripts/{transcript_id}")
     def view(transcript_id: str, words: bool = False):

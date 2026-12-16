@@ -88,7 +88,7 @@ class TranscriptLibrary:
     def __init__(
         self, folder: Path, transcriber: LongTranscriber, *, call: Callable[..., dict] | None = None,
         start_app: Callable[[str], bool] | None = None, app_url: Callable[[str], str | None] | None = None,
-        fetch: Callable[[str, int], bytes] = atlas_bytes,
+        fetch: Callable[[str, int], bytes] = atlas_bytes, open_uri: Callable[[str], dict] | None = None,
     ):
         self.folder = Path(folder)
         self.media = self.folder / "media"
@@ -98,6 +98,7 @@ class TranscriptLibrary:
         self.start_app = start_app
         self.app_url = app_url
         self.fetch = fetch
+        self.open_uri = open_uri
         self._lock = RLock()
         # Atlas transfers can take a while: they never hold the library itself.
         self._delivery_lock = RLock()
@@ -306,11 +307,19 @@ class TranscriptLibrary:
 
     def attach(self, transcript_id: str, file: Path, name: str, sha256: str) -> dict:
         row = self._row(transcript_id)
-        if row["media"]:
+        previous = json.loads(row["media"] or "null")
+        # A dictation grows while the person continues it; an uploaded recording is never replaced.
+        if previous and row["source"] != "dictation":
             raise problem("media_present", "This transcript already has a recording.", "Esta transcripción ya tiene grabación.", 409)
         media = {"file": file.name, "name": name, "mime": MIMES.get(file.suffix.lower(), "application/octet-stream"),
                  "size_bytes": file.stat().st_size, "sha256": sha256}
         self._update(transcript_id, media=json.dumps(media, ensure_ascii=False))
+        if previous and previous.get("file"):
+            try:
+                (self.media / previous["file"]).unlink(missing_ok=True)
+            except OSError:
+                # Someone is still listening to the earlier version.
+                log.info("An earlier dictation recording is in use and stays on disk")
         return self.view(transcript_id)
 
     def _submit(self, transcript_id: str) -> None:

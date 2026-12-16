@@ -11,6 +11,13 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `speech_normalize` | Prepare text for speech in Spanish (Spain) or English using the read-only [speech normalization contract](docs/SPEECH-NORMALIZATION.md) |
 | `speech_transcribe` | Transcribe uploaded audio or an absolute path. Pass `word_timestamps: true` for `words` with estimated `start` and `end` in original audio seconds, `word` and optional confidence `probability`. |
 | `transcribe_file` / `transcribe_status` / `transcribe_cancel` | Queue, follow or cancel a file transcription by job ID |
+| `transcript_create` | Keep a local recording (`path`), existing phrases or a text, and transcribe it with phrase times. `start_ms` and `end_ms` limit the interval; times are always those of the original |
+| `transcript_list` / `transcript_get` | Search the library and read phrases, speakers, final text and deliveries. `words: true` adds word intervals |
+| `transcript_edit` | `edit`, `merge`, `split`, `remove` or `recognise` a phrase by `key`; `replace` a name everywhere; `rename`, `undo`, `retry`, `cancel`, `delete` and `restore`. Pass `revision` to detect a concurrent change |
+| `transcript_export` | Return SRT, WebVTT, text, Markdown or JSON phrases |
+| `transcript_send` | `target: "minutes"` sends the phrases to Talos; `target: "atlas"` files the recording and its phrases in `project_id` |
+| `timed_transcript` / `family_delivery_get` | Family handoff v1: transcribe an interval of an Atlas recording and file `{language, media, segments}` as JSON in the project. The same `request_id` returns the same receipt |
+| `dictation_compose` | Turn a note into polished text (`clean`), `message`, `email`, `list` or `brief` with the family's text model |
 | `voice_tts` | Synthesize to a shared WAV. Requests outside the resident's language, engine or voice support go to Prospero |
 | `voice_speak` | Queue speech or wait for a WAV. When `voice_status` advertises `lip_sync`, pass `lip_sync: true` to request [mouth shapes at absolute PCM frames](docs/VOICE.md#lip-sync). |
 | `voice_status` | Read resident voice health or the status of a job |
@@ -47,6 +54,6 @@ The voice engine sets a five-minute expiry for the single resident personal prom
 
 An error with `outcome_unknown` means submission might have reached the provider. The client keeps complete IDs it can read from a truncated Hub reply, including after an HTTP error status. Use the returned provider and any available job or request ID to check its state before resubmitting.
 
-Family pieces: none. The app stores no dictation and no transcript (sessions live in memory for 15 minutes; a transcription goes back to the caller), so the manifest declares no `x-family.open`, and "Related across the family" and "Family links" are not mounted. A URI of this app opens the home page. An app that keeps a transcript gives it an address in its own manifest and asks about it with its title, never with the transcribed text.
+Family pieces: `x-family.open` resolves `hoard://boltagon/transcript/{id}` (locators `phrase:{key}` and `ms:{time}`) to the review page, and `x-family.handoffs` declares `timed_transcript`. Dictation sessions of other apps stay in memory for 15 minutes.
 
 See the [dictation contract](docs/CONTRACT.md) for the result, exact field validation and HTTP integration.

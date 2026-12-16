@@ -72,6 +72,8 @@ A bare correction marker such as «no, mejor» or «perdón» supplies no concep
 
 ## Draft edit commands
 
+Free dictation keeps a conservative cleanup by default. Send `context.cleanup: "full"` for notes in Spanish or English: it also drops repeated starts and asides, applies spoken corrections («los movimientos, no, perdón, las facturas»), and turns spoken layout («punto y aparte», «nueva línea», «nueva viñeta», «abre paréntesis», “new paragraph”) into layout. Quoted passages stay literal. In this mode, `context.draft` also enables «cambia A por B» when A appears once in the draft, «borra la última frase», and «borra eso» or “scratch that”, which restore `context.edit_history.before`. Use `context.edit_mode: "dictation"` to turn orders off.
+
 Free dictation (omit `schema`) can propose an edit to the text snapshot in `context.draft`. Choose the mode per utterance with `context.edit_mode`.
 
 | Mode | Behaviour |
