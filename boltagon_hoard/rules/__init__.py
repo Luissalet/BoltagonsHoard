@@ -77,6 +77,10 @@ def _analyze(
     """Clean one turn and propose values for properties declared by its caller."""
     output: dict[str, Any] = {"text_clean": text.strip(), "fields": {}, "ambiguous": [], "warnings": []}
     context = context or {}
+    if schema is None and context.get("cleanup") == "full":
+        from .prose import compose
+
+        return compose(text, language, context)
     command_mode = schema is None and context.get("edit_mode") == "command"
     if language.lower().replace("_", "-").split("-", 1)[0] != "es":
         if command_mode:
