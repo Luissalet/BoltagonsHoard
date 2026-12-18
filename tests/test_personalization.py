@@ -10,6 +10,8 @@ def test_error_rate_counts_word_edits_and_accents():
     assert training.edits(training.words("¡CAFÉ, uno!"), training.words("café uno")) == 0
     assert training.edits(training.words("café con leche"), training.words("cafe leche")) == 2
     assert training.edits(["one"], []) == 1
+    for contraction in ("can't", "can’t"):
+        assert training.edits(training.words(contraction), training.words("can t")) == 2
 
 
 def publish(root, **records):

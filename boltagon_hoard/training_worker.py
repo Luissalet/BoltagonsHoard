@@ -44,7 +44,9 @@ def watchdog(path):
 
 
 def words(text):
-    return re.findall(r"[^\W_]+", unicodedata.normalize("NFC", text).casefold())
+    # Keep the studio's word boundaries, including contractions, when gating deployment.
+    tokens = re.findall(r"[^\W_]+(?:['’][^\W_]+)*", unicodedata.normalize("NFC", text))
+    return [word.casefold() for word in tokens]
 
 
 def edits(expected, actual):
