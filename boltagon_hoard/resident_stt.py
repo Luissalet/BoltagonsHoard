@@ -18,6 +18,7 @@ from .config import setting
 from .hoard_link.lease import LeaseError, LeaseTimeout
 from .hoard_link.media.stt import cuda_dll_dirs, whisper_vram_mb
 from .hub_client import NO_HUB, HubClient
+from .personalization import artifact
 
 log = logging.getLogger(__name__)
 GPU_INDEX = 1
@@ -124,6 +125,7 @@ class ResidentSpeech:
         self._model = None
         self._active_name = None
         self._lease = None
+        self._personal = self._rejected = None
         self._retry_at = 0.0
         self._candidate_index = 0
         self._candidate_failure = None
@@ -155,6 +157,10 @@ class ResidentSpeech:
             reason = request_reason
         status = {"engine": "faster-whisper", "model": self._active_name or self.models[0], "gpu": self.gpu,
                   "warm": state == "ready", "state": state}
+        if self._personal is not None and self._model is not None:
+            status["personalized"] = True
+        if self._rejected is not None:
+            status["personalization_error"] = True
         if reason is not None:
             status["reason"] = reason
             if messages := _GPU_HEALTH_MESSAGES.get(reason):
@@ -258,7 +264,14 @@ class ResidentSpeech:
             raise ResidentUnavailable("resident_lease_error") from exc
         if self._lease.via != "hub" or self._lease.gpu != GPU_INDEX or self._lease.state != "granted":
             raise ResidentUnavailable("resident_lease_not_granted")
-        self._model = self.loader(name, self.models_dir, GPU_INDEX)
+        if self._personal and name == DEFAULT_MODEL:
+            try:
+                self._model = self.loader(str(self._personal), self.models_dir, GPU_INDEX)
+            except Exception:
+                log.warning("Personal speech model failed to load, recovering the base model")
+                self._rejected, self._personal = self._personal, None
+        if self._model is None:
+            self._model = self.loader(name, self.models_dir, GPU_INDEX)
         self._active_name = name
         self._state = "warming"
 
@@ -358,6 +371,16 @@ class ResidentSpeech:
             self._failure_reason = "resident_gpu_unavailable"
             self._state = "unavailable"
             raise ResidentUnavailable("resident_gpu_unavailable")
+        if self.models[0] == DEFAULT_MODEL:
+            selected = artifact("asr")
+            if self._rejected != selected:
+                self._rejected = None
+            elif selected:
+                selected = None
+            if selected != self._personal:
+                self._release()
+                self._candidate_index = 0
+                self._personal = selected
         failure = None
         for index in range(self._candidate_index, len(self.models)):
             _check_deadline(deadline)
@@ -396,6 +419,11 @@ class ResidentSpeech:
                 return result
             log.warning("Resident speech model %s failed on GPU %s (%s)", name, self.gpu, self._candidate_failure)
             self._release()
+            if self._personal and index == 0:
+                self._rejected, self._personal = self._personal, None
+                self._candidate_index = 0
+                return self._infer(audio, language, prompt, hotwords, vad, deadline, attempt=attempt,
+                                   beam_size=beam_size, streaming=streaming, stop=stop, prewarm=prewarm)
             self._candidate_index = index + 1
             self._state = "cold"
         self._state = "unavailable"

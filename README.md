@@ -18,6 +18,12 @@ Boltagon is a local voice service for applications. It transcribes audio, interp
 - **Text to speech.** Queues speech, streams PCM audio as it becomes available, and returns the completed WAV. It reuses cached phrases and can pause or release its voice worker while dictation remains available. The synthesis engine is configurable. Optional [lip sync](docs/VOICE.md#lip-sync) estimates mouth shapes from local phonemes and the generated audio. In **Try it**, select **Include lip sync** to follow and replay each gesture.
 - **Speech preparation and voice profiles.** Normalises text for speech in Spanish (Spain) and English, including amounts, dates, times and units. [Speech preparation](docs/SPEECH-NORMALIZATION.md) supports explicit pronunciations, timed pauses and per-person dictionaries. The [**Try it** page](docs/PROBAR.md) lets you test dictation and voice, run the phrase bank, and check recording levels, noise and transcript. Guided recording can prepare local profiles from synthetic samples or your own recordings, with explicit consent and per-app grants.
 
+## Local personalization
+
+With `BOLTAGON_LEARNING_DIR` set, the resident Whisper Large V3 Turbo decoder reads the active revision at request boundaries. It reloads under the same reservation policy and recovers the base model on failure. Recognizer health reports `personalized` or `personalization_error`. The Qwen3-TTS adapter retains the reference audio and replaces the speaker vector only for its authorized profile. Each revision has a separate cache. Other profiles and the default voice keep their own settings.
+
+Hyde Studio schedules the isolated `boltagon_hoard/training_worker.py` process. It uses a local environment with CUDA PyTorch, torchaudio, Transformers, SoundFile, Qwen3-TTS and speech recognition dependencies. Whisper adapts the last decoder layer’s query and value projections. Evaluation compares the converted CTranslate2 model against the base and active revision by word error rate. Voice adaptation fits a regularized speaker vector and compares cosine distance on held-out takes. It does not measure naturalness or change synthesis weights. Both original models remain intact.
+
 ## Limits
 
 - The calling application handles dialogue, confirmation and any action taken with the proposed fields.

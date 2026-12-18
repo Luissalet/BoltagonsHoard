@@ -295,7 +295,8 @@ def voice_factory(tmp_path, monkeypatch):
 
     return SimpleNamespace(build=build, grants=grants, releases=releases, instances=instances,
                            requests=requests, resume=log.with_suffix(".resume"),
-                           hub_client=SimpleNamespace(available=True, url="http://127.0.0.1:9", reserve=reserve))
+                           hub_client=SimpleNamespace(available=True, url="http://127.0.0.1:9", reserve=reserve,
+                                                      start_app=lambda *a, **k: False, open_uri=lambda *a, **k: {}))
 
 
 @pytest.mark.parametrize("mask", ["2", "GPU-00112233-4455-6677-8899-aabbccddeeff"])

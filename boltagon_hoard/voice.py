@@ -26,6 +26,7 @@ from uuid import uuid4
 from .hoard_link.atomic import write_json_atomic
 from .hoard_link.lease import LeaseError
 from .config import setting
+from .personalization import voice_revision
 from .hub_client import NO_HUB, HubClient
 from .rules.pronunciation import InvalidSpeechMarkup
 from .rules.speech import SYNTHESIS_PROFILE, pause_spans, prepare_for_synthesis
@@ -1010,7 +1011,7 @@ class ResidentVoice:
     def _perform(self, job: VoiceJob) -> None:
         reference = job.settings.reference
         cache = self.cache if reference is None else PhraseCache(
-            reference.cache_dir, self.cache.namespace, self.sample_rate, generated=True,
+            reference.cache_dir, self.cache.namespace + voice_revision(reference), self.sample_rate, generated=True,
         )
         path = cache.path(job.text, job.settings)
         hit = cache.lookup(path)

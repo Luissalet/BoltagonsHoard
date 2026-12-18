@@ -18,6 +18,12 @@ Boltagon es un servicio local de voz para aplicaciones. Transcribe audio, interp
 - **Síntesis de voz.** Encola locuciones, transmite audio PCM a medida que se genera y devuelve el WAV completo. Reutiliza frases de la caché y permite pausar o liberar el proceso de voz mientras sigue disponible el dictado. Se puede elegir el motor de síntesis en la configuración. La [sincronización labial](docs/VOICE.md#lip-sync) estima gestos a partir de los fonemas y el audio generado en el equipo. En **Probar**, activa **Sincronizar los labios** para seguir cada gesto y escucharlo.
 - **Preparación de texto y perfiles de voz.** Normaliza texto para locutar en castellano de España y en inglés, incluidos importes, fechas, horas y unidades. La [preparación de texto para locución](docs/SPEECH-NORMALIZATION.md) admite pronunciaciones explícitas, pausas con duración y diccionarios por persona. En [**Probar**](docs/PROBAR.md) puedes probar el dictado y la voz, ejecutar el banco de frases y comprobar el nivel, el ruido y la transcripción de una grabación. La grabación guiada permite preparar perfiles locales con muestras sintéticas o grabaciones de tu propia voz, con consentimiento explícito y permisos por aplicación.
 
+## Ajustes personales locales
+
+Con `BOLTAGON_LEARNING_DIR`, el dictado residente de Whisper Large V3 Turbo lee la revisión activa al empezar cada petición. Si cambia, descarga la anterior y carga la nueva con la misma reserva. Si falla, recupera el modelo original. La salud del reconocedor indica `personalized` o `personalization_error`. La revisión de Qwen3-TTS conserva el audio de referencia y solo modifica el vector de hablante del perfil autorizado. Cada revisión separa su caché. Los demás perfiles y la voz predeterminada siguen usando su configuración.
+
+El Estudio de Hyde gestiona los turnos de ajuste del proceso aislado `boltagon_hoard/training_worker.py`. Usa un entorno local con PyTorch CUDA, torchaudio, Transformers, SoundFile, Qwen3-TTS y las dependencias de reconocimiento. Whisper adapta las proyecciones de consulta y valor de la última capa del decodificador. La evaluación compara el modelo convertido a CTranslate2 con la base y la revisión activa mediante errores por palabra. La voz ajusta un vector regularizado y compara distancias de coseno en tomas reservadas. No mide la naturalidad del habla ni cambia los pesos de síntesis. Los pesos iniciales se conservan.
+
 ## Límites
 
 - La aplicación que llama al servicio gestiona el diálogo, la confirmación y cualquier acción que use los campos propuestos.

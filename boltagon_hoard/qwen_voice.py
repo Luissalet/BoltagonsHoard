@@ -15,6 +15,7 @@ from threading import Event, Lock, Thread, current_thread
 import time
 
 from .config import setting
+from .personalization import prompt_options
 from .hoard_link._process import run_hidden
 from .hoard_link.gpu import _nvidia_smi
 from .hub_client import NO_HUB, HubClient
@@ -367,6 +368,7 @@ class QwenVoiceEngine:
             blocks = model.generate_voice_clone_streaming(
                 text=text, language=language, ref_audio=wav, ref_text=transcript,
                 xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE,
+                **prompt_options(model, reference, wav, transcript),
             )
             for samples, rate, _ in blocks:
                 if stop.is_set():
