@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import Field, StringConstraints, ValidationError, field_validator, model_validator
 
 from . import APP_ID
 from .contract import PersonId, WireModel
@@ -29,6 +29,8 @@ from .voice_provenance import VERSION as PROVENANCE_VERSION, WATERMARK, detect_w
 
 JobID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 ConversationId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,128}$")]
+VoiceDirection = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240,
+                                                  pattern=r"^[^()\r\n]+$")]
 WAIT_S = 55.0
 MAX_VOICE_TEXT_CHARS = 20_000
 MIN_VOICE_SPEED = 0.5
@@ -50,9 +52,16 @@ class VoiceArguments(WireModel):
     person_id: PersonId | None = None
     profile: ProfileGrant | None = None
     require_watermark: bool = Field(False, description="Require marked profile audio / Exigir audio de perfil marcado.")
+    style: VoiceDirection | None = None
+    demo_description: VoiceDirection | None = None
 
     @model_validator(mode="after")
     def profile_selection(self):
+        if self.demo_description is not None and (
+            self.profile is not None or self.person_id is not None or self.conversation_id is not None
+            or self.style is not None or self.voice != "default" or len(self.text) > 300
+        ):
+            raise ValueError("Use a demonstration without a profile or conversation. / Usa una demostración sin perfil ni conversación.")
         if self.profile is not None:
             expected = PROFILE_PREFIX + self.profile.profile_id
             if self.conversation_id is None or self.voice not in ("default", expected):
@@ -188,14 +197,15 @@ def voice_entry_points(
                     raise VoiceError("voice_profile_required", 422)
                 if args.voice.startswith(PROFILE_PREFIX):
                     raise access_denied()
-                job = voice.submit(args.text, VoiceSettings(args.voice, args.lang, args.speed), args.engine,
+                job = voice.submit(args.text, VoiceSettings(args.voice, args.lang, args.speed, style=args.style,
+                                                             demo_description=args.demo_description), args.engine,
                                    conversation_id=args.conversation_id, dictionary=dictionary,
                                    retry_duration_limit=args.wait, lip_sync=args.lip_sync)
             else:
                 grant = args.profile
                 with profiles.lock:
                     reference = profiles.reference(grant.profile_id, grant)
-                    settings = VoiceSettings(PROFILE_PREFIX + grant.profile_id, args.lang, args.speed, reference)
+                    settings = VoiceSettings(PROFILE_PREFIX + grant.profile_id, args.lang, args.speed, reference, style=args.style)
                     job = voice.submit(args.text, settings, args.engine, conversation_id=args.conversation_id,
                                        profile_app=grant.app_id, dictionary=dictionary, retry_duration_limit=args.wait,
                                        lip_sync=args.lip_sync)

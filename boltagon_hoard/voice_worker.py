@@ -149,11 +149,12 @@ def synthesis_blocks(engine, engine_id: str, message: dict, settings, stop: Even
     frame_budget = decode_frame_budget(text, rate)
     byte_budget = frame_budget * 2
     early_guard = EarlyRunawayDetector(rate, expected_frame_count(text, rate))
-    native = (
-        engine.stream_pcm(text, replace(settings, speed=1.0), stop)
-        if engine_id == "qwen3-tts"
-        else engine.pcm_chunks(text, stop, seed=settings.seed)
-    )
+    if engine_id == "qwen3-tts":
+        native = engine.stream_pcm(text, replace(settings, speed=1.0), stop)
+    elif settings.style is not None or settings.demo_description is not None:
+        native = engine.pcm_chunks(text, stop, seed=settings.seed, settings=settings)
+    else:
+        native = engine.pcm_chunks(text, stop, seed=settings.seed)
     forward = message["engine_stream"] and engine_id == "qwen3-tts" and settings.speed == 1.0
     buffered = bytearray()
     limited = False

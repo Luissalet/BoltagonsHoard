@@ -64,6 +64,7 @@ class VoxVoiceEngine:
         self._torch = None
         self._model = None
         self._prompt = None
+        self._style_prompt = None
 
     def load(self, stop: Event) -> None:
         if stop.is_set():
@@ -107,15 +108,28 @@ class VoxVoiceEngine:
             prompt_text=self.config.reference_text, prompt_wav_path=reference, reference_wav_path=reference,
         )
 
-    def pcm_chunks(self, text: str, stop: Event, *, steps: int | None = None,
-                   seed: int | None = None) -> Iterator[bytes]:
+    def pcm_chunks(
+        self, text: str, stop: Event, *, steps: int | None = None, settings: VoiceSettings | None = None,
+        seed: int | None = None,
+    ) -> Iterator[bytes]:
         if stop.is_set():
             raise VoiceStopped()
         assert self._model is not None and self._prompt is not None
         if seed is not None:
             self._torch.manual_seed(seed)
-        audio = self._model.tts_model.generate_with_prompt_cache_streaming(
-            target_text=text, prompt_cache=self._prompt, inference_timesteps=self.config.steps if steps is None else steps,
+        core = self._model.tts_model
+        prompt = self._prompt
+        if settings is not None and settings.demo_description is not None:
+            text = f"({settings.demo_description}){text}"
+            prompt = None
+        elif settings is not None and settings.style is not None:
+            text = f"({settings.style}){text}"
+            if self._style_prompt is None:
+                self._style_prompt = core.build_prompt_cache(reference_wav_path=str(self.config.reference_wav))
+            prompt = self._style_prompt
+
+        audio = core.generate_with_prompt_cache_streaming(
+            target_text=text, prompt_cache=prompt, inference_timesteps=self.config.steps if steps is None else steps,
             cfg_value=2.0, retry_badcase=False,
         )
         try:
@@ -129,10 +143,10 @@ class VoxVoiceEngine:
             audio.close()
 
     def synthesize(self, text: str, settings: VoiceSettings, stop: Event) -> bytes:
-        return resample_pcm16(b"".join(self.pcm_chunks(text, stop, seed=settings.seed)), settings.speed)
+        return resample_pcm16(b"".join(self.pcm_chunks(text, stop, seed=settings.seed, settings=settings)), settings.speed)
 
     def close(self) -> None:
-        self._prompt = self._model = None
+        self._prompt = self._style_prompt = self._model = None
         torch, self._torch = self._torch, None
         held, self._held = self._held, None
         try:

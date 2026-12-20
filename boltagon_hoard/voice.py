@@ -32,7 +32,7 @@ from .rules.pronunciation import InvalidSpeechMarkup
 from .rules.speech import SYNTHESIS_PROFILE, pause_spans, prepare_for_synthesis
 from .voice_engine import (ToneVoiceEngine, VoiceDurationExceeded, VoiceEngine, VoiceHubUnavailable,
                            VoiceInvalidAudio, VoiceLeaseUnavailable, VoiceSettings, VoiceStopped,
-                           VoiceWorkerUnavailable, decode_frame_budget)
+                           VoiceStyleUnavailable, VoiceWorkerUnavailable, decode_frame_budget)
 from .voice_process import ProcessVoiceEngine, configured_timeout
 from .voice_provenance import (WATERMARK, add_wav_metadata, detect_pcm_reader, detect_wav, has_cached_metadata,
                                mark_pcm, period_frames, provenance)
@@ -51,6 +51,9 @@ LOG = logging.getLogger(__name__)
 CacheTranscriber = Callable[[bytes, int, str], str | None]
 
 ERRORS = {
+    "voice_style_unavailable": ("This voice runtime does not accept style instructions.", "Este motor de voz no admite indicaciones de estilo."),
+    "voice_demo_unavailable": ("The active engine does not design demonstration voices.", "El motor activo no diseña voces de demostración."),
+    "invalid_voice_demo": ("Use a short sample without a profile, conversation or personal dictionary.", "Usa una muestra breve sin perfil, conversación ni diccionario personal."),
     "invalid_voice_text": ("Voice text must contain at least one non-whitespace character.", "El texto de voz debe contener algún carácter que no sea un espacio."),
     "voice_internal_error": ("The voice job failed.", "La solicitud de voz ha fallado."),
     "voice_disabled": ("No voice engine is configured.", "No hay un motor de voz configurado."),
@@ -197,6 +200,8 @@ class PhraseCache:
             parts.append(settings.seed)
         if self.generated:
             parts.append(WATERMARK)
+        if settings.style is not None or settings.demo_description is not None:
+            parts.extend(("phrase-style-v1", settings.style, settings.demo_description))
         key = json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return self.folder / (hashlib.sha256(key).hexdigest() + ".wav")
 
@@ -474,6 +479,14 @@ class ResidentVoice:
                 raise VoiceError("voice_disabled")
             if engine_id and engine_id != self.engine_id:
                 raise VoiceError("voice_engine_unavailable")
+            if settings.demo_description is not None:
+                if self.engine_id != "voxcpm2":
+                    raise VoiceError("voice_demo_unavailable", 422)
+                if (settings.voice != "default" or settings.reference is not None or settings.style is not None
+                        or conversation_id is not None or dictionary):
+                    raise VoiceError("invalid_voice_demo", 422)
+            if settings.style is not None and self.engine_id not in (DEFAULT_ENGINE, "voxcpm2"):
+                raise VoiceError("voice_style_unavailable", 422)
             if settings.reference is not None:
                 if settings.reference.profile_id in self._revoked_profiles:
                     raise VoiceError("voice_unknown", 422)
@@ -492,6 +505,8 @@ class ResidentVoice:
             if len(self._queue) >= self.queue_limit:
                 raise VoiceError("voice_queue_full", 429)
             body = self._speech_text(text, settings, dictionary)
+            if settings.demo_description is not None and (len(body) > 600 or next(pause_spans(body), None) is not None):
+                raise VoiceError("invalid_voice_demo", 422)
             completed = [key for key, job in self._jobs.items() if job.state in TERMINAL]
             for key in completed[:-63]:
                 del self._jobs[key]
@@ -781,8 +796,12 @@ class ResidentVoice:
                 except VoiceStopped:
                     self._recover_cancelled_process(engine)
                     raise
+                except VoiceStyleUnavailable as exc:
+                    raise VoiceError("voice_style_unavailable", 422) from exc
                 except VoiceWorkerUnavailable as exc:
                     cause = failure_cause(exc)
+                    if cause == "VoiceStyleUnavailable":
+                        raise VoiceError("voice_style_unavailable", 422) from exc
                     if isinstance(engine, ProcessVoiceEngine):
                         self._discard_process(engine)
                     if leveler is None or cause not in {"VoiceInvalidAudio", "invalid_worker_audio"}:
@@ -1031,7 +1050,8 @@ class ResidentVoice:
 
         limit = SLOW_CHARS if (self._rtf or 0.0) > 1 else NORMAL_CHARS
         remaining = job.text
-        chunks = split_text(remaining, limit)
+        chunks = (deque([(remaining, len(remaining))]) if job.settings.demo_description is not None
+                  else split_text(remaining, limit))
         max_chunk_chars = max((len(text) for text, _ in chunks if isinstance(text, str)), default=0)
         clip = None
         pause_frames = 0
@@ -1263,6 +1283,7 @@ class ResidentVoice:
         } if result is not None and job.stream_cut_at is not None else None)
         return {
             "version": VERSION, "job_id": job.id, "state": state,
+            **({"demo": True} if job.settings.demo_description is not None else {}),
             "ok": state not in {"error", "cancelled"}, "engine_id": self.engine_id,
             "cached": job.cached, "rtf": job.rtf, "duration_s": job.buffered_s,
             **({"lip_sync": True, "sample_rate": self.sample_rate} if job.lip_sync else {}),

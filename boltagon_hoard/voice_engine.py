@@ -31,10 +31,16 @@ class VoiceSettings:
     speed: float
     reference: VoiceReference | None = None
     seed: int | None = None
+    style: str | None = None
+    demo_description: str | None = None
 
 
 class VoiceStopped(Exception):
     """Cooperative shutdown between or during engine calls."""
+
+
+class VoiceStyleUnavailable(ValueError):
+    """The configured voice runtime cannot take an instruction."""
 
 
 class VoiceHubUnavailable(RuntimeError):

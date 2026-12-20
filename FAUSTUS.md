@@ -19,7 +19,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `timed_transcript` / `family_delivery_get` | Family handoff v1: transcribe an interval of an Atlas recording and file `{language, media, segments}` as JSON in the project. The same `request_id` returns the same receipt |
 | `dictation_compose` | Turn a note into polished text (`clean`), `message`, `email`, `list` or `brief` with the family's text model |
 | `voice_tts` | Synthesize to a shared WAV. Requests outside the resident's language, engine or voice support go to Prospero |
-| `voice_speak` | Queue speech or wait for a WAV. When `voice_status` advertises `lip_sync`, pass `lip_sync: true` to request [mouth shapes at absolute PCM frames](docs/VOICE.md#lip-sync). |
+| `voice_speak` | Queue speech or wait for a WAV. When `voice_status` advertises `lip_sync`, pass `lip_sync: true` to request [mouth shapes at absolute PCM frames](docs/VOICE.md#lip-sync). Optional phrase direction and short voice demos depend on the engine. |
 | `voice_status` | Read resident voice health or the status of a job |
 | `voice_cancel` | Cancel queued or running speech with its undo token |
 | `voice_profile_check_take` | Check and preview a take, with optional channel or solo intervals and noise reduction |

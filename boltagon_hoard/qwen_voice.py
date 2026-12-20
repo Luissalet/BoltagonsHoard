@@ -19,7 +19,7 @@ from .personalization import prompt_options
 from .hoard_link._process import run_hidden
 from .hoard_link.gpu import _nvidia_smi
 from .hub_client import NO_HUB, HubClient
-from .voice_engine import (VoiceHubUnavailable, VoiceInvalidAudio, VoiceSettings, VoiceStopped, check_voice_gpu_uuid, pcm16le,
+from .voice_engine import (VoiceHubUnavailable, VoiceInvalidAudio, VoiceSettings, VoiceStopped, VoiceStyleUnavailable, check_voice_gpu_uuid, pcm16le,
                            reserve_voice_gpu, resample_pcm16)
 
 WARM_TEXT = "Vale, lo apunto."
@@ -365,9 +365,16 @@ class QwenVoiceEngine:
         data = None
         blocks = None
         try:
-            blocks = model.generate_voice_clone_streaming(
+            generate = model.generate_voice_clone_streaming
+            instruction = {}
+            if settings.style is not None:
+                from inspect import signature
+                if "instruct" not in signature(generate).parameters:
+                    raise VoiceStyleUnavailable("The resident clone method has no instruct field")
+                instruction["instruct"] = settings.style
+            blocks = generate(
                 text=text, language=language, ref_audio=wav, ref_text=transcript,
-                xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE,
+                xvec_only=False, append_silence=True, chunk_size=CHUNK_SIZE, **instruction,
                 **prompt_options(model, reference, wav, transcript),
             )
             for samples, rate, _ in blocks:
