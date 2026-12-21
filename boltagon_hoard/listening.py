@@ -20,7 +20,7 @@ from uuid import uuid4
 from . import APP_ID
 from .hoard_link.media.ffmpeg import FFmpeg
 from .hoard_link.paths import unsafe_file
-from .listening_text import Phrase, guess_language, phrases, units_text
+from .listening_text import Script, guess_language, script, units_text
 from .reading import CODECS, DONE, Line, ReadingError, ReadingStudio, encode, one_line, srt
 from .reading_voices import catalogue
 from .transcripts import KEEP_DELETED, now, problem, short_title
@@ -76,6 +76,7 @@ class ListeningLibrary:
         self._ready = False
         self._stop = Event()
         self._jobs: dict[str, str] = {}
+        self._scripts: dict[str, tuple] = {}
         self._threads: list[Thread] = []
 
     @contextmanager
@@ -173,15 +174,22 @@ class ListeningLibrary:
         with self._db() as db:
             return db.execute("SELECT 1 FROM readings WHERE state IN ('queued','speaking') AND deleted_at IS NULL LIMIT 1").fetchone() is not None
 
-    def _phrases(self, row: dict) -> list[Phrase]:
-        return phrases(row["text"], title=row["title"])
+    def _script(self, row: dict) -> Script:
+        """What is read of the text and what is left out; kept while the reading does not change."""
+        key = (row["id"], row["revision"])
+        if self._scripts.get(row["id"], (None,))[0] != key:
+            if len(self._scripts) > 32:
+                self._scripts.clear()
+            self._scripts[row["id"]] = (key, script(row["text"], title=row["title"], lang=row["lang"]))
+        return self._scripts[row["id"]][1]
 
     def view(self, reading_id: str, *, text: bool = False) -> dict:
         row = self._row(reading_id)
         result = json.loads(row["result"] or "null") or {}
-        script = self._phrases(row)
-        lines = [{"index": index, "text": item.text, "kind": item.kind, "paragraph": item.paragraph, "pause_ms": item.pause_ms,
-                  **({"mark": item.mark} if item.mark else {})} for index, item in enumerate(script)]
+        made = self._script(row)
+        lines = [{"index": index, "text": item.text or item.say, "kind": item.kind, "paragraph": item.paragraph, "pause_ms": item.pause_ms,
+                  **({"mark": item.mark} if item.mark else {}), **({"say": item.say} if item.say and item.text else {})}
+                 for index, item in enumerate(made.phrases)]
         if row["state"] == "done":
             for line, (start, end) in zip(lines, result.get("times", ()), strict=False):
                 line.update(start_ms=start, end_ms=end)
@@ -192,6 +200,7 @@ class ListeningLibrary:
             except ReadingError:
                 log.info("The reading's phrases are being asked for again")
         return {**self._summary(row), "chapters": result.get("chapters", []), "lines": lines,
+                "skipped": [item.wire() for item in made.skipped],
                 "formats": ["wav", *CODECS] if FFmpeg().available() else ["wav"], **({"text": row["text"]} if text else {})}
 
     # ---------------------------------------------------------------- work --
@@ -210,7 +219,7 @@ class ListeningLibrary:
         voice = voice or self.default_voice()
         if voice not in catalogue():
             raise problem("reading_voice_unknown", "That voice is not in the reading catalogue.", "Esa voz no está en el catálogo de lectura.")
-        if not phrases(text, title=title):
+        if not script(text, title=title).phrases:
             raise problem("no_text", "There is nothing to read.", "No hay nada que leer.")
         reading_id, stamp = uuid4().hex[:16], now()
         with self._db() as db:
@@ -231,8 +240,8 @@ class ListeningLibrary:
         return "clara"
 
     def _lines(self, row: dict) -> list[Line]:
-        return [Line(item.text, row["voice"], row["lang"], row["speed"], key=str(index), pause_ms=item.pause_ms, mark=item.mark)
-                for index, item in enumerate(self._phrases(row))]
+        return [Line(item.text or item.say, row["voice"], row["lang"], row["speed"], key=str(index), pause_ms=item.pause_ms, mark=item.mark, say=item.say)
+                for index, item in enumerate(self._script(row).phrases)]
 
     def _begin(self, reading_id: str) -> None:
         row = self._row(reading_id)
@@ -317,7 +326,7 @@ class ListeningLibrary:
                 ("position_ms", position_ms), ("finished", None if finished is None else int(finished))) if value is not None})
         if voice is not None and voice not in catalogue():
             raise problem("reading_voice_unknown", "That voice is not in the reading catalogue.", "Esa voz no está en el catálogo de lectura.")
-        if text is not None and not phrases(text):
+        if text is not None and not script(text).phrases:
             raise problem("no_text", "There is nothing to read.", "No hay nada que leer.")
         wanted = {"title": one_line(title)[:200] or "—" if title is not None else None, "text": text, "voice": voice, "lang": lang,
                   "speed": speed, "engine": engine}
@@ -368,15 +377,14 @@ class ListeningLibrary:
         if kind == "md":
             return row["text"], f"{name}.md", MIMES[kind]
         if kind == "txt":
-            return "\n".join(item.text for item in self._phrases(row)), f"{name}.txt", MIMES[kind]
+            return "\n".join(item.text or item.say for item in self._script(row).phrases), f"{name}.txt", MIMES[kind]
         if kind not in MIMES:
             raise problem("invalid_format", "Use wav, mp3, m4b, opus, srt, md or txt.", "Usa wav, mp3, m4b, opus, srt, md o txt.")
         wav = self.audio(reading_id)
         result = json.loads(row["result"])
         if kind == "srt":
-            script = self._phrases(row)
-            return srt([{"text": item.text, "start_ms": start, "end_ms": end}
-                        for item, (start, end) in zip(script, result["times"], strict=False)]), f"{name}.srt", MIMES[kind]
+            return srt([{"text": item.text or item.say, "start_ms": start, "end_ms": end}
+                        for item, (start, end) in zip(self._script(row).phrases, result["times"], strict=False)]), f"{name}.srt", MIMES[kind]
         if kind == "wav":
             return wav, f"{name}.wav", MIMES[kind]
         target = wav.with_suffix("." + kind)

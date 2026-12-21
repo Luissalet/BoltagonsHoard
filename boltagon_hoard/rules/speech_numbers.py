@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
+
+# A text that is listened to says «coma ciento noventa y cinco», where a dictated figure is checked digit by digit.
+NATURAL: ContextVar[bool] = ContextVar("natural_figures", default=False)
 
 ES_DIGITS = "cero uno dos tres cuatro cinco seis siete ocho nueve".split()
 EN_DIGITS = "zero one two three four five six seven eight nine".split()
@@ -68,6 +72,13 @@ def cardinal(value: int, spanish: bool, gender: str = "") -> str:
     return head + (" " + cardinal(tail, True, gender) if tail else "")
 
 
+def _decimals(fraction: str) -> str:
+    bare = fraction.lstrip("0")
+    if len(bare) > 3 or not bare:
+        return digits(fraction, True)
+    return "cero " * (len(fraction) - len(bare)) + cardinal(int(bare), True)
+
+
 def number_parts(value: str, spanish: bool) -> tuple[str, str, str] | None:
     """Return sign, integer digits and fraction digits, without rounding."""
     sign = value[0] if value and value[0] in "+-−" else ""
@@ -103,7 +114,7 @@ def say_number(parts: tuple[str, str, str], spanish: bool, gender: str = "") -> 
         head = cardinal(int(whole), spanish, "" if fraction else gender)
     if fraction:
         marker = "coma" if spanish else "point"
-        head = f"{head} {marker} {digits(fraction, spanish)}"
+        head = f"{head} {marker} {_decimals(fraction) if spanish and NATURAL.get() else digits(fraction, spanish)}"
     return signed(sign, head, spanish)
 
 

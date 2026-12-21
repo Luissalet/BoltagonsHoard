@@ -1,11 +1,13 @@
 """Local stock voices on CPU. No downloads or voice references."""
 
+import re
 from hashlib import file_digest
 from pathlib import Path
 from threading import Event
 
 import numpy as np
 
+from .rules.wording import FOREIGN, plain
 from .voice_engine import VoiceInvalidAudio, VoiceSettings, VoiceStopped
 
 
@@ -18,6 +20,10 @@ def model_files(directory: str) -> tuple[Path, Path, str]:
     with model.open("rb") as weights, bank.open("rb") as voices:
         revision = "1-" + file_digest(weights, "sha256").hexdigest() + file_digest(voices, "sha256").hexdigest()
     return model, bank, revision
+
+
+_LOCALES = {FOREIGN["en"]: "en-us", FOREIGN["fr"]: "fr-fr", FOREIGN["es"]: "es"}
+_FOREIGN_RUN = re.compile("|".join(rf"{mark}[^\W\d_]+(?:[ '’-]+{mark}[^\W\d_]+)*" for mark in _LOCALES))
 
 
 class KokoroVoice:
@@ -65,10 +71,24 @@ class KokoroVoice:
         return self._create(text, style, "es" if locale.startswith("es") else "en-gb" if locale == "en-gb" else "en-us", speed)
 
     def _create(self, text: str, voice, lang: str, speed: float) -> np.ndarray:
-        samples, rate = self.runtime.create(text, voice=voice, lang=lang, speed=speed)
+        body = self._mixed(text, lang)
+        samples, rate = self.runtime.create(body or plain(text), voice=voice, lang=lang, speed=speed, **({"is_phonemes": True} if body else {}))
         if rate != self.sample_rate or samples.ndim != 1 or not samples.size or not np.isfinite(samples).all():
             raise VoiceInvalidAudio("Expected finite 24 kHz mono samples")
         return samples
+
+    def _mixed(self, text: str, lang: str) -> str | None:
+        """The sounds of a sentence with words of another language, each said in its own; None when there are none."""
+        parts, last = [], 0
+        for run in _FOREIGN_RUN.finditer(text):
+            parts += [(lang, text[last:run.start()]), (_LOCALES[run.group()[0]], run.group())]
+            last = run.end()
+        if not parts:
+            return None
+        parts.append((lang, text[last:]))
+        sounds = [self.runtime.tokenizer.phonemize(plain(part), locale) if any(char.isalnum() for char in part) else part.strip()
+                  for locale, part in parts]
+        return re.sub(r"\s+([,.;:!?…»”)])", r"\1", " ".join(sound for sound in sounds if sound))
 
     def close(self) -> None:
         if self.runtime is not None:

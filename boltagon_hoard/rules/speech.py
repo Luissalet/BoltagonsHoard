@@ -16,7 +16,7 @@ from unicodedata import category, normalize
 from ..config import setting
 from ..hoard_link.idcheck import _IBAN_LENGTHS, luhn_ok
 from .pronunciation import MARKER, MAX_TOTAL_PAUSE_MS, InvalidSpeechMarkup, parse_control
-from .speech_numbers import cardinal, digits, number_parts, ordinal, say_number, signed
+from .speech_numbers import NATURAL, cardinal, digits, number_parts, ordinal, say_number, signed
 
 VERSION = "cyrano.speech-normalize/v1"
 SYNTHESIS_PROFILE = f"{VERSION}/figures"
@@ -377,6 +377,8 @@ def _read_time(raw: str, spanish: bool, after_article: bool) -> str | None:
         return (f"{article}{hour}, {cardinal(minutes, spanish, 'm')} {minute_unit} "
                 f"{link} {cardinal(second, spanish, 'm')} {second_unit}")
     if spanish:
+        if not minutes and NATURAL.get():
+            return f"{article}{hour}" + (" horas" if hours > 12 else "")
         minute_words = ("cero " if minutes < 10 else "") + minute if minutes else "en punto"
         return f"{article}{hour} {minute_words}"
     return f"{hour} " + (("oh " if minutes < 10 else "") + minute if minutes else "hundred")
@@ -788,6 +790,22 @@ def normalize_for_speech(
     """Expand recognized spans and preserve pauses for the audio renderer."""
     locale = _canonical_language(language)
     return apply_pronunciations(text, dictionary, lambda part: _normalize_plain(part, locale))
+
+
+def prepare_for_reading(
+    text: str, *, language: str = "es-ES", dictionary: Mapping[str, str] | None = None,
+) -> str:
+    """The words of a text that is listened to: abbreviations, units, scores, file names and figures as people say them.
+
+    The words of another language keep a private mark in front; :func:`~boltagon_hoard.rules.wording.plain` drops it."""
+    from .wording import reword
+
+    locale = _canonical_language(language)
+    natural = NATURAL.set(True)
+    try:
+        return apply_pronunciations(text, dictionary, lambda part: _prepare_plain(reword(part, language=locale), locale))
+    finally:
+        NATURAL.reset(natural)
 
 
 def prepare_for_synthesis(

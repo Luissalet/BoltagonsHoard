@@ -28,12 +28,13 @@ from .hoard_link.atomic import write_json_atomic
 from .hoard_link.media.ffmpeg import FFmpeg
 from .reading_voices import Recipe, catalogue
 from .rules.pronunciation import InvalidSpeechMarkup
-from .rules.speech import SYNTHESIS_PROFILE, prepare_for_synthesis
+from .rules.speech import SYNTHESIS_PROFILE, prepare_for_reading
+from .rules.wording import plain
 from .voice import DEFAULT_ENGINE, TERMINAL, ResidentVoice, VoiceError, normalize_text, split_text
 from .voice_engine import ToneVoiceEngine, VoiceReference, VoiceSettings, VoiceStopped
 
 VERSION = "boltagon.reading/v1"
-REVISION = 1
+REVISION = 2
 LOG = logging.getLogger(__name__)
 SAMPLE_RATE = 24_000
 IDLE_S = 600.0
@@ -101,6 +102,7 @@ class Line:
     speaker: str = ""
     pause_ms: int = 0
     mark: str = ""
+    say: str = ""       # what the voice says, when it is not the text
 
 
 @dataclass
@@ -239,7 +241,7 @@ class CpuVoices:
             if isinstance(text, int):
                 parts.append(np.zeros(round(SAMPLE_RATE * text / 1000), dtype=np.float32))
             elif self.choice == ToneVoiceEngine.engine_id:
-                pcm = ToneVoiceEngine().synthesize(text, VoiceSettings(voice, lang, rate), stop)
+                pcm = ToneVoiceEngine().synthesize(plain(text), VoiceSettings(voice, lang, rate), stop)
                 raw = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
                 parts.append(stretch(raw, ToneVoiceEngine.sample_rate / SAMPLE_RATE))
             else:
@@ -302,9 +304,9 @@ class ReadingStudio:
         voice = catalogue().get(line.voice)
         if voice is None:
             raise ReadingError("reading_voice_unknown")
-        body = normalize_text(line.text)
+        body = normalize_text(line.say or line.text)
         try:
-            body = normalize_text(prepare_for_synthesis(body, language=line.lang, dictionary=dictionary)) if body else ""
+            body = normalize_text(prepare_for_reading(body, language=line.lang, dictionary=dictionary)) if body else ""
         except InvalidSpeechMarkup as exc:
             raise ReadingError("reading_markup") from exc
         except (KeyError, TypeError, ValueError) as exc:
@@ -492,7 +494,7 @@ class ReadingStudio:
                                  style=direction if self.resident.engine_id == DEFAULT_ENGINE else None)
         while True:
             try:
-                job = self.resident.submit(clip.body, settings, conversation_id=reference.profile_id, profile_app=APP)
+                job = self.resident.submit(plain(clip.body), settings, conversation_id=reference.profile_id, profile_app=APP)
                 break
             except VoiceError as exc:
                 if exc.code == "voice_style_unavailable" and settings.style:
@@ -506,7 +508,7 @@ class ReadingStudio:
                 raise VoiceStopped()
         if job.error is not None:
             if job.error.code == "voice_style_unavailable" and settings.style:
-                job = self.resident.submit(clip.body, VoiceSettings(settings.voice, settings.lang, settings.speed, reference),
+                job = self.resident.submit(plain(clip.body), VoiceSettings(settings.voice, settings.lang, settings.speed, reference),
                                            conversation_id=reference.profile_id, profile_app=APP)
                 self.resident.view(job, wait_s=120)
             if job.error is not None:

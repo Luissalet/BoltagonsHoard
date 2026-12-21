@@ -1,0 +1,1049 @@
+{
+ "es": {
+  "titles": {
+   "sr": "señor",
+   "sra": "señora",
+   "srta": "señorita",
+   "sres": "señores",
+   "sras": "señoras",
+   "dr": "doctor",
+   "dra": "doctora",
+   "dres": "doctores",
+   "dña": "doña",
+   "d.ª": "doña",
+   "dª": "doña",
+   "d": "don",
+   "prof": "profesor",
+   "profa": "profesora",
+   "excmo": "excelentísimo",
+   "excma": "excelentísima",
+   "ilmo": "ilustrísimo",
+   "ilma": "ilustrísima",
+   "sto": "santo",
+   "sta": "santa",
+   "fr": "fray"
+  },
+  "before_number": {
+   "pág": "página",
+   "págs": "páginas",
+   "p": "página",
+   "pp": "páginas",
+   "art": "artículo",
+   "arts": "artículos",
+   "núm": "número",
+   "núms": "números",
+   "n.º": "número",
+   "nº": "número",
+   "n°": "número",
+   "no": "número",
+   "cap": "capítulo",
+   "caps": "capítulos",
+   "vol": "volumen",
+   "vols": "volúmenes",
+   "fig": "figura",
+   "figs": "figuras",
+   "ap": "apartado",
+   "min": "minuto",
+   "km": "kilómetro",
+   "ed": "edición",
+   "exp": "expediente"
+  },
+  "anywhere": {
+   "p. ej": "por ejemplo",
+   "p.ej": "por ejemplo",
+   "i. e": "es decir",
+   "i.e": "es decir",
+   "e. g": "por ejemplo",
+   "e.g": "por ejemplo",
+   "etc": "etcétera",
+   "aprox": "aproximadamente",
+   "avda": "avenida",
+   "av": "avenida",
+   "pza": "plaza",
+   "plza": "plaza",
+   "pl": "plaza",
+   "ctra": "carretera",
+   "urb": "urbanización",
+   "dcha": "derecha",
+   "dcho": "derecho",
+   "izq": "izquierda",
+   "izqda": "izquierda",
+   "izda": "izquierda",
+   "expte": "expediente",
+   "exptes": "expedientes",
+   "expdte": "expediente",
+   "fdo": "firmado",
+   "apdo": "apartado",
+   "apdos": "apartados",
+   "gral": "general",
+   "admón": "administración",
+   "dpto": "departamento",
+   "depto": "departamento",
+   "cía": "compañía",
+   "tel": "teléfono",
+   "teléf": "teléfono",
+   "tfno": "teléfono",
+   "tlf": "teléfono",
+   "máx": "máximo",
+   "mín": "mínimo",
+   "vs": "contra",
+   "cf": "compárese",
+   "cfr": "compárese",
+   "et al": "y otros",
+   "ud": "usted",
+   "uds": "ustedes",
+   "vd": "usted",
+   "vds": "ustedes",
+   "dir": "dirección",
+   "trad": "traducción",
+   "s. a": "ese a",
+   "s. l": "ese ele",
+   "s.a": "ese a",
+   "s.l": "ese ele",
+   "ee. uu": "Estados Unidos",
+   "ee.uu": "Estados Unidos",
+   "jj. oo": "Juegos Olímpicos",
+   "jj.oo": "Juegos Olímpicos",
+   "cc. aa": "comunidades autónomas",
+   "cc.aa": "comunidades autónomas",
+   "ff. aa": "Fuerzas Armadas",
+   "rr. hh": "recursos humanos",
+   "rr.hh": "recursos humanos",
+   "a. c": "antes de Cristo",
+   "a.c": "antes de Cristo",
+   "d. c": "después de Cristo",
+   "d.c": "después de Cristo"
+  },
+  "bare": {
+   "EEUU": "Estados Unidos",
+   "JJOO": "Juegos Olímpicos",
+   "RRHH": "recursos humanos",
+   "I+D+i": "i más de más i",
+   "I+D": "i más de",
+   "y/o": "y o",
+   "pH": "pe hache",
+   "C++": "ce más más",
+   "C#": "ce sharp",
+   "Wi-Fi": "wifi",
+   "WiFi": "wifi",
+   "NVMe": "ene uve eme e",
+   "24/7": "veinticuatro siete",
+   "24x7": "veinticuatro siete",
+   "s/n": "sin número"
+  },
+  "quantities": {
+   "cdta": "cucharadita",
+   "cdtas": "cucharaditas",
+   "cdita": "cucharadita",
+   "cditas": "cucharaditas",
+   "cda": "cucharada",
+   "cdas": "cucharadas",
+   "ud": "unidad",
+   "uds": "unidades",
+   "pts": "puntos",
+   "pt": "punto",
+   "hab": "habitantes",
+   "pers": "personas",
+   "pzas": "piezas",
+   "hs": "horas",
+   "hrs": "horas",
+   "seg": "segundos",
+   "mins": "minutos"
+  },
+  "units": {
+   "km": [
+    "kilómetro",
+    "kilómetros"
+   ],
+   "m": [
+    "metro",
+    "metros"
+   ],
+   "cm": [
+    "centímetro",
+    "centímetros"
+   ],
+   "mm": [
+    "milímetro",
+    "milímetros"
+   ],
+   "µm": [
+    "micra",
+    "micras"
+   ],
+   "nm": [
+    "nanómetro",
+    "nanómetros"
+   ],
+   "kg": [
+    "kilo",
+    "kilos"
+   ],
+   "g": [
+    "gramo",
+    "gramos"
+   ],
+   "mg": [
+    "miligramo",
+    "miligramos"
+   ],
+   "µg": [
+    "microgramo",
+    "microgramos"
+   ],
+   "ng": [
+    "nanogramo",
+    "nanogramos"
+   ],
+   "t": [
+    "tonelada",
+    "toneladas"
+   ],
+   "Mt": [
+    "megatonelada",
+    "megatoneladas"
+   ],
+   "l": [
+    "litro",
+    "litros"
+   ],
+   "L": [
+    "litro",
+    "litros"
+   ],
+   "ml": [
+    "mililitro",
+    "mililitros"
+   ],
+   "mL": [
+    "mililitro",
+    "mililitros"
+   ],
+   "cl": [
+    "centilitro",
+    "centilitros"
+   ],
+   "dl": [
+    "decilitro",
+    "decilitros"
+   ],
+   "dL": [
+    "decilitro",
+    "decilitros"
+   ],
+   "hl": [
+    "hectolitro",
+    "hectolitros"
+   ],
+   "h": [
+    "hora",
+    "horas"
+   ],
+   "min": [
+    "minuto",
+    "minutos"
+   ],
+   "s": [
+    "segundo",
+    "segundos"
+   ],
+   "ms": [
+    "milisegundo",
+    "milisegundos"
+   ],
+   "µs": [
+    "microsegundo",
+    "microsegundos"
+   ],
+   "d": [
+    "día",
+    "días"
+   ],
+   "día": [
+    "día",
+    "días"
+   ],
+   "año": [
+    "año",
+    "años"
+   ],
+   "semana": [
+    "semana",
+    "semanas"
+   ],
+   "°C": [
+    "grado",
+    "grados"
+   ],
+   "W": [
+    "vatio",
+    "vatios"
+   ],
+   "kW": [
+    "kilovatio",
+    "kilovatios"
+   ],
+   "MW": [
+    "megavatio",
+    "megavatios"
+   ],
+   "GW": [
+    "gigavatio",
+    "gigavatios"
+   ],
+   "TW": [
+    "teravatio",
+    "teravatios"
+   ],
+   "V": [
+    "voltio",
+    "voltios"
+   ],
+   "kV": [
+    "kilovoltio",
+    "kilovoltios"
+   ],
+   "A": [
+    "amperio",
+    "amperios"
+   ],
+   "mA": [
+    "miliamperio",
+    "miliamperios"
+   ],
+   "CV": [
+    "caballo",
+    "caballos"
+   ],
+   "J": [
+    "julio",
+    "julios"
+   ],
+   "kJ": [
+    "kilojulio",
+    "kilojulios"
+   ],
+   "kcal": [
+    "kilocaloría",
+    "kilocalorías"
+   ],
+   "cal": [
+    "caloría",
+    "calorías"
+   ],
+   "Hz": [
+    "hercio",
+    "hercios"
+   ],
+   "kHz": [
+    "kilohercio",
+    "kilohercios"
+   ],
+   "MHz": [
+    "megahercio",
+    "megahercios"
+   ],
+   "GHz": [
+    "gigahercio",
+    "gigahercios"
+   ],
+   "dB": [
+    "decibelio",
+    "decibelios"
+   ],
+   "KB": [
+    "kilobyte",
+    "kilobytes"
+   ],
+   "MB": [
+    "megabyte",
+    "megabytes"
+   ],
+   "GB": [
+    "gigabyte",
+    "gigabytes"
+   ],
+   "TB": [
+    "terabyte",
+    "terabytes"
+   ],
+   "PB": [
+    "petabyte",
+    "petabytes"
+   ],
+   "ha": [
+    "hectárea",
+    "hectáreas"
+   ],
+   "mes": [
+    "mes",
+    "meses"
+   ],
+   "°F": [
+    "grado Fahrenheit",
+    "grados Fahrenheit"
+   ],
+   "K": [
+    "kelvin",
+    "kelvin"
+   ],
+   "N": [
+    "newton",
+    "newtons"
+   ],
+   "Pa": [
+    "pascal",
+    "pascales"
+   ],
+   "hPa": [
+    "hectopascal",
+    "hectopascales"
+   ],
+   "bar": [
+    "bar",
+    "bares"
+   ],
+   "mol": [
+    "mol",
+    "moles"
+   ],
+   "mmol": [
+    "milimol",
+    "milimoles"
+   ],
+   "UI": [
+    "unidad internacional",
+    "unidades internacionales"
+   ],
+   "px": [
+    "píxel",
+    "píxeles"
+   ],
+   "mAh": [
+    "miliamperio hora",
+    "miliamperios hora"
+   ],
+   "km²": [
+    "kilómetro cuadrado",
+    "kilómetros cuadrados"
+   ],
+   "km³": [
+    "kilómetro cúbico",
+    "kilómetros cúbicos"
+   ],
+   "m²": [
+    "metro cuadrado",
+    "metros cuadrados"
+   ],
+   "m³": [
+    "metro cúbico",
+    "metros cúbicos"
+   ],
+   "cm²": [
+    "centímetro cuadrado",
+    "centímetros cuadrados"
+   ],
+   "cm³": [
+    "centímetro cúbico",
+    "centímetros cúbicos"
+   ],
+   "mm²": [
+    "milímetro cuadrado",
+    "milímetros cuadrados"
+   ],
+   "mm³": [
+    "milímetro cúbico",
+    "milímetros cúbicos"
+   ],
+   "hm²": [
+    "hectómetro cuadrado",
+    "hectómetros cuadrados"
+   ],
+   "hm³": [
+    "hectómetro cúbico",
+    "hectómetros cúbicos"
+   ],
+   "Wh": [
+    "vatio hora",
+    "vatios hora"
+   ],
+   "kWh": [
+    "kilovatio hora",
+    "kilovatios hora"
+   ],
+   "MWh": [
+    "megavatio hora",
+    "megavatios hora"
+   ],
+   "GWh": [
+    "gigavatio hora",
+    "gigavatios hora"
+   ],
+   "TWh": [
+    "teravatio hora",
+    "teravatios hora"
+   ],
+   "Kbps": [
+    "kilobit por segundo",
+    "kilobits por segundo"
+   ],
+   "kbps": [
+    "kilobit por segundo",
+    "kilobits por segundo"
+   ],
+   "Mbps": [
+    "megabit por segundo",
+    "megabits por segundo"
+   ],
+   "Gbps": [
+    "gigabit por segundo",
+    "gigabits por segundo"
+   ],
+   "rpm": [
+    "revolución por minuto",
+    "revoluciones por minuto"
+   ],
+   "fps": [
+    "fotograma por segundo",
+    "fotogramas por segundo"
+   ],
+   "ppm": [
+    "parte por millón",
+    "partes por millón"
+   ],
+   "bpm": [
+    "pulsación por minuto",
+    "pulsaciones por minuto"
+   ],
+   "lpm": [
+    "latido por minuto",
+    "latidos por minuto"
+   ],
+   "dpi": [
+    "punto por pulgada",
+    "puntos por pulgada"
+   ]
+  },
+  "currencies": {
+   "€": [
+    "euro",
+    "euros"
+   ],
+   "$": [
+    "dólar",
+    "dólares"
+   ],
+   "£": [
+    "libra",
+    "libras"
+   ]
+  },
+  "scales": {
+   "M": "millones de",
+   "MM": "millones de",
+   "m": "millones de",
+   "k": "mil",
+   "K": "mil",
+   "Mrd": "mil millones de",
+   "bn": "mil millones de"
+  },
+  "ordinals_f": "guerra edición república cruzada dinastía convocatoria legislatura jornada cumbre feria bienal conferencia asamblea semana marcha legión división brigada copa gala muestra",
+  "ordinals_m": "congreso aniversario centenario encuentro festival concurso certamen premio plan convenio torneo campeonato simposio foro reich concilio milenio cuerpo ejército salón trofeo maratón memorial",
+  "monarchs": "Alfonso Alejandro Balduino Benedicto Bonifacio Carlos Catalina Clemente Eduardo Enrique Federico Felipe Fernando Francisco Gregorio Guillermo Inocencio Isabel Iván Jacobo Jaime Jorge Juan Juana Julio León Leopoldo Luis María Nicolás Pablo Paulo Pedro Pío Ramiro Ricardo Rodolfo Sancho Ramsés Urbano Víctor",
+  "numbered": "acto anexo apartado apéndice bloque capítulo caso clase documento episodio escena fase grado grupo lección libro módulo nivel parte sección serie siglo siglos tabla tema temporada tipo título tomo volumen",
+  "saints": "Agustín Andrés Antonio Bartolomé Benito Bernardo Blas Diego Esteban Fernando Francisco Ignacio Ildefonso Isidro Jerónimo Jorge José Juan Lorenzo Marcos Martín Mateo Miguel Nicolás Pablo Pedro Roque Sebastián Vicente",
+  "words": "AVE BOE COVID EBITDA ERTE ERE ESO FIFA INEM IVA NASA OCU ONCE ONG ONU OPA OPEP OTAN OVNI PIN PIB PYME RAE RENFE SEAT SEPE SGAE SIDA SIM TAE TALGO TIC UCI UEFA UNED UNESCO UNICEF VIH AENA ADIF INE CIS IBEX LED JPEG GIF LAN WAN RADAR UVI SAMUR CERN ESA"
+ },
+ "en": {
+  "titles": {
+   "mr": "mister",
+   "mrs": "missus",
+   "ms": "miz",
+   "dr": "doctor",
+   "prof": "professor",
+   "rev": "reverend",
+   "gen": "general",
+   "sen": "senator",
+   "rep": "representative",
+   "gov": "governor",
+   "capt": "captain",
+   "lt": "lieutenant",
+   "sgt": "sergeant",
+   "col": "colonel",
+   "st": "saint",
+   "mt": "mount"
+  },
+  "after_name": {
+   "st": "street",
+   "ave": "avenue",
+   "blvd": "boulevard",
+   "rd": "road",
+   "ln": "lane",
+   "sq": "square",
+   "hwy": "highway",
+   "jr": "junior",
+   "sr": "senior",
+   "inc": "incorporated",
+   "ltd": "limited",
+   "corp": "corporation",
+   "co": "company"
+  },
+  "before_number": {
+   "no": "number",
+   "nos": "numbers",
+   "p": "page",
+   "pp": "pages",
+   "ch": "chapter",
+   "vol": "volume",
+   "fig": "figure",
+   "figs": "figures",
+   "sec": "section",
+   "art": "article",
+   "ca": "about",
+   "approx": "approximately",
+   "rm": "room",
+   "apt": "apartment",
+   "ext": "extension"
+  },
+  "anywhere": {
+   "e.g": "for example",
+   "i.e": "that is",
+   "etc": "et cetera",
+   "vs": "versus",
+   "incl": "including",
+   "excl": "excluding",
+   "approx": "approximately",
+   "est": "estimated",
+   "cf": "compare",
+   "et al": "and others",
+   "dept": "department",
+   "govt": "government",
+   "min": "minimum",
+   "max": "maximum",
+   "avg": "average",
+   "tel": "telephone",
+   "a.k.a": "also known as",
+   "jan": "January",
+   "feb": "February",
+   "mar": "March",
+   "apr": "April",
+   "jun": "June",
+   "jul": "July",
+   "aug": "August",
+   "sept": "September",
+   "sep": "September",
+   "oct": "October",
+   "nov": "November",
+   "dec": "December",
+   "mon": "Monday",
+   "tue": "Tuesday",
+   "tues": "Tuesday",
+   "wed": "Wednesday",
+   "thu": "Thursday",
+   "thurs": "Thursday",
+   "fri": "Friday",
+   "sat": "Saturday",
+   "sun": "Sunday"
+  },
+  "bare": {
+   "WWII": "World War Two",
+   "WWI": "World War One",
+   "NVMe": "N V M E",
+   "R&D": "R and D",
+   "Q&A": "Q and A",
+   "and/or": "and or",
+   "w/o": "without",
+   "C++": "C plus plus",
+   "C#": "C sharp",
+   "Wi-Fi": "wifi",
+   "24/7": "twenty-four seven",
+   "pH": "P H",
+   "JSON": "jason",
+   "README": "read me",
+   "CLI": "C L I",
+   "PATH": "path",
+   "URLs": "U R Ls",
+   "APIs": "A P Is",
+   "PDFs": "P D Fs"
+  },
+  "quantities": {
+   "yrs": "years",
+   "yr": "year",
+   "lbs": "pounds",
+   "lb": "pounds",
+   "oz": "ounces",
+   "ft": "feet",
+   "in": "inches",
+   "hrs": "hours",
+   "hr": "hours",
+   "mins": "minutes",
+   "secs": "seconds",
+   "pts": "points",
+   "pt": "point",
+   "tbsp": "tablespoons",
+   "tsp": "teaspoons",
+   "mi": "miles",
+   "yd": "yards",
+   "yds": "yards",
+   "gal": "gallons",
+   "pcs": "pieces",
+   "wks": "weeks"
+  },
+  "units": {
+   "km": [
+    "kilometre",
+    "kilometres"
+   ],
+   "m": [
+    "metre",
+    "metres"
+   ],
+   "cm": [
+    "centimetre",
+    "centimetres"
+   ],
+   "mm": [
+    "millimetre",
+    "millimetres"
+   ],
+   "µm": [
+    "micron",
+    "microns"
+   ],
+   "nm": [
+    "nanometre",
+    "nanometres"
+   ],
+   "kg": [
+    "kilo",
+    "kilos"
+   ],
+   "g": [
+    "gram",
+    "grams"
+   ],
+   "mg": [
+    "milligram",
+    "milligrams"
+   ],
+   "µg": [
+    "microgram",
+    "micrograms"
+   ],
+   "ng": [
+    "nanogram",
+    "nanograms"
+   ],
+   "l": [
+    "litre",
+    "litres"
+   ],
+   "L": [
+    "litre",
+    "litres"
+   ],
+   "mL": [
+    "millilitre",
+    "millilitres"
+   ],
+   "ml": [
+    "millilitre",
+    "millilitres"
+   ],
+   "dL": [
+    "decilitre",
+    "decilitres"
+   ],
+   "lb": [
+    "pound",
+    "pounds"
+   ],
+   "h": [
+    "hour",
+    "hours"
+   ],
+   "hr": [
+    "hour",
+    "hours"
+   ],
+   "min": [
+    "minute",
+    "minutes"
+   ],
+   "s": [
+    "second",
+    "seconds"
+   ],
+   "sec": [
+    "second",
+    "seconds"
+   ],
+   "ms": [
+    "millisecond",
+    "milliseconds"
+   ],
+   "day": [
+    "day",
+    "days"
+   ],
+   "week": [
+    "week",
+    "weeks"
+   ],
+   "month": [
+    "month",
+    "months"
+   ],
+   "year": [
+    "year",
+    "years"
+   ],
+   "yr": [
+    "year",
+    "years"
+   ],
+   "d": [
+    "day",
+    "days"
+   ],
+   "W": [
+    "watt",
+    "watts"
+   ],
+   "kW": [
+    "kilowatt",
+    "kilowatts"
+   ],
+   "MW": [
+    "megawatt",
+    "megawatts"
+   ],
+   "GW": [
+    "gigawatt",
+    "gigawatts"
+   ],
+   "TW": [
+    "terawatt",
+    "terawatts"
+   ],
+   "V": [
+    "volt",
+    "volts"
+   ],
+   "A": [
+    "amp",
+    "amps"
+   ],
+   "kcal": [
+    "kilocalorie",
+    "kilocalories"
+   ],
+   "dB": [
+    "decibel",
+    "decibels"
+   ],
+   "KB": [
+    "kilobyte",
+    "kilobytes"
+   ],
+   "MB": [
+    "megabyte",
+    "megabytes"
+   ],
+   "GB": [
+    "gigabyte",
+    "gigabytes"
+   ],
+   "TB": [
+    "terabyte",
+    "terabytes"
+   ],
+   "PB": [
+    "petabyte",
+    "petabytes"
+   ],
+   "px": [
+    "pixel",
+    "pixels"
+   ],
+   "ha": [
+    "hectare",
+    "hectares"
+   ],
+   "mol": [
+    "mole",
+    "moles"
+   ],
+   "mmol": [
+    "millimole",
+    "millimoles"
+   ],
+   "km²": [
+    "square kilometre",
+    "square kilometres"
+   ],
+   "km³": [
+    "cubic kilometre",
+    "cubic kilometres"
+   ],
+   "m²": [
+    "square metre",
+    "square metres"
+   ],
+   "m³": [
+    "cubic metre",
+    "cubic metres"
+   ],
+   "cm²": [
+    "square centimetre",
+    "square centimetres"
+   ],
+   "cm³": [
+    "cubic centimetre",
+    "cubic centimetres"
+   ],
+   "mm²": [
+    "square millimetre",
+    "square millimetres"
+   ],
+   "mm³": [
+    "cubic millimetre",
+    "cubic millimetres"
+   ],
+   "Wh": [
+    "watt hour",
+    "watt hours"
+   ],
+   "kWh": [
+    "kilowatt hour",
+    "kilowatt hours"
+   ],
+   "MWh": [
+    "megawatt hour",
+    "megawatt hours"
+   ],
+   "GWh": [
+    "gigawatt hour",
+    "gigawatt hours"
+   ],
+   "TWh": [
+    "terawatt hour",
+    "terawatt hours"
+   ],
+   "mAh": [
+    "milliamp hour",
+    "milliamp hours"
+   ],
+   "kbps": [
+    "kilobit per second",
+    "kilobits per second"
+   ],
+   "Mbps": [
+    "megabit per second",
+    "megabits per second"
+   ],
+   "Gbps": [
+    "gigabit per second",
+    "gigabits per second"
+   ],
+   "Hz": [
+    "hertz",
+    "hertz"
+   ],
+   "kHz": [
+    "kilohertz",
+    "kilohertz"
+   ],
+   "MHz": [
+    "megahertz",
+    "megahertz"
+   ],
+   "GHz": [
+    "gigahertz",
+    "gigahertz"
+   ],
+   "hp": [
+    "horsepower",
+    "horsepower"
+   ],
+   "K": [
+    "kelvin",
+    "kelvin"
+   ],
+   "°C": [
+    "degree Celsius",
+    "degrees Celsius"
+   ],
+   "°F": [
+    "degree Fahrenheit",
+    "degrees Fahrenheit"
+   ],
+   "psi": [
+    "pound per square inch",
+    "pounds per square inch"
+   ],
+   "rpm": [
+    "revolution per minute",
+    "revolutions per minute"
+   ],
+   "fps": [
+    "frame per second",
+    "frames per second"
+   ],
+   "ppm": [
+    "part per million",
+    "parts per million"
+   ],
+   "bpm": [
+    "beat per minute",
+    "beats per minute"
+   ],
+   "mph": [
+    "mile per hour",
+    "miles per hour"
+   ],
+   "mpg": [
+    "mile per gallon",
+    "miles per gallon"
+   ],
+   "dpi": [
+    "dot per inch",
+    "dots per inch"
+   ]
+  },
+  "currencies": {
+   "€": [
+    "euro",
+    "euros"
+   ],
+   "$": [
+    "dollar",
+    "dollars"
+   ],
+   "£": [
+    "pound",
+    "pounds"
+   ]
+  },
+  "scales": {
+   "M": "million",
+   "m": "million",
+   "MM": "million",
+   "mn": "million",
+   "bn": "billion",
+   "B": "billion",
+   "b": "billion",
+   "tn": "trillion",
+   "T": "trillion",
+   "k": "thousand",
+   "K": "thousand"
+  },
+  "numbered": "act appendix chapter class episode grade level lesson part phase scene season section stage title type unit volume",
+  "monarchs": "Alexander Alfonso Benedict Catherine Charles Edward Elizabeth Francis Frederick George Gregory Henry Innocent James John Leo Louis Mary Napoleon Nicholas Paul Philip Pius Richard Rudolf Wilhelm William",
+  "words": "NASA NATO UNESCO UNICEF AIDS COVID RADAR NASDAQ FIFA OPEC PIN SIM RAM ROM LAN WAN JPEG GIF GUI SWAT YAML"
+ },
+ "foreign": {
+  "en": "account airbag airbnb airport apple backend background backstage backup badge benchmark best-seller bestseller big data bitcoin blockchain bluetooth body bold boom booking branding breaking briefing broker browser brunch budget bug bugs bullying business buffer burnout cache camping cash casting catering chatbot check checklist chief cloud clickbait clown coach coaching cockpit commit community company compliance content controller cookie cookies cool copyright core coworking cracker crash creepy crossfit crowdfunding customer dashboard dataset deadline deal debug deep default delivery deploy desktop developer developers dealer discord docker download drag driver drivers dropbox early email e-mail emails engine engineer engineering ebook event facebook fake fashion fast feature features feed feedback file firewall firmware fitness flashback flow folder food framework frameworks freelance friendly front frontend full gadget gadgets gameplay gamer gaming github gmail google growth guest hacker hackers handheld hardware hashtag header heavy highlight hipster hobby holding home hosting hotfix hype insight insights instagram iphone issue issues jazz jeans jet job joystick junior junk keyboard know-how laptop laptops layout leasing library lifestyle like likes link links linkedin linux live lobby login loop machine learning mail mailing mainstream maker malware management manager managers marketing marketplace match meeting merchandising merge mindfulness microsoft mobbing model modding mouse netflix networking news newsletter night offline offshore online onboarding open source outlet outsourcing overbooking override overflow parking partner party password patch paypal performance phishing photoshop player playlist plot twist plugin plugins podcast podcasts pool popup post posts premium prime print prompt prompts proxy pull push python racing random ranking reality reddit refresh release remake render renting repository request reset retail review reviews roadmap rollback root round router royalties runner running safe scanner scheduler scooter score screenshot script scripts scroll search self selfie senior server service shell shipping shopping show showroom single singles site skate skill skills slack slideshow slot small smart smartphone smartphones smartwatch snack snippet social software sound spam speaker speech spoiler spoilers spotify sprint spyware staff stage stand standard startup startups steam stock stop storage store storyboard storytelling stream streamer streaming stress strike string style support surf switch tablet target task team tech template testing thriller thread threads ticket tickets timeline timing tips token tokens toolkit tools top track tracker tracking trading trailer trainer training trekking trending troll tuning tutorial tweet twitter underground update upgrade upload usability user username vintage warning webinar website whatsapp wearable weekend widget widgets windows wireless workflow workflows workshop workspace wrapper youtube zoom",
+  "fr": "amateur ancienne atelier attaché baguette ballet beige boulangerie boulevard bouquet boutique brioche cabaret chalet champagne chef chez chic collage consommé coulis coup coupage crème crêpe crêpes croissant croissants croûton cuisine déjà entrecôte foie gourmet gratin macaron maison mousse nouvelle pâtisserie parquet petit prêt-à-porter quiche ratatouille roulotte savoir-faire savoir faire sommelier soufflé troupe vis-à-vis voilà"
+ }
+}

@@ -16,6 +16,15 @@ Boltagon aplica reglas deterministas a cada tramo reconocido y conserva el texto
 - Los intervalos breves ascendentes se leen «diez a doce» para `10-12`. Con unidad o moneda, también admite `16-20 h` y `1.815-2.420 €`. Las fracciones sencillas como `3/4` se leen «tres cuartos» en ausencia de contexto de calendario. `2 €/ud.` se lee «dos euros por unidad».
 - `RTX 5060` → «erre te equis cincuenta sesenta». Las siglas conocidas como `D.G.T.` se deletrean. `NASA`, `NATO`, `ONU` y `OTAN` se leen como palabras. Las matrículas españolas con su etiqueta y sin guion se leen carácter a carácter. La herramienta conserva las URL, el correo, las rutas, los códigos desconocidos y los emojis compuestos.
 
+### Para escuchar
+
+`style: "listen"` recibe una página o un documento en Markdown y devuelve lo que leería una persona, un párrafo por línea, y en `skipped` lo que se ha dejado fuera con su motivo y su sitio. La biblioteca de lecturas y la lectura con reparto preparan así todo lo que leen.
+
+- Se dejan fuera los menús, los avisos, «Lee también», las direcciones, los pies de foto y de tabla, las notas al pie, las citas entre paréntesis con autor y año, la bibliografía y las cabeceras y los números de página de un PDF. Un párrafo cortado por un cambio de página se une.
+- Una tabla de hasta ocho filas se cuenta fila a fila con el nombre de cada columna; de una más larga se dicen sus columnas, las tres primeras filas y el valor más alto y el más bajo de cada columna de cifras. Un código o una fórmula se anuncia y no se lee.
+- Abreviaturas (`s. III a. C.`, `EE. UU.`, `art.`, `2.º dcha.`), unidades y ritmos (`µg/m³`, `coches/h`, `€/kWh`), fórmulas (`CO₂`), potencias, periodos (`3T de 2026`), marcadores (`3-1`), fracciones (`½ taza`), versiones (`v2.1.4`), ficheros y correos se dicen con palabras. Los decimales se leen como número: `42,195` es «cuarenta y dos coma ciento noventa y cinco».
+- Las palabras en inglés o en francés dentro de un texto en castellano, y las castellanas dentro de uno en inglés, suenan en su idioma con las voces del procesador. Las listas están en `boltagon_hoard/rules/wording.json`.
+
 ## English
 
 `speech_normalize` is a read-only MCP tool. It accepts up to 20,000 characters in `text`. Omitted `version` and `language` default to `cyrano.speech-normalize/v1` and `es-ES`. Results contain `version`, canonical `language`, normalized `text` and `changed`. Invalid arguments use the standard agent error code `invalid_arguments`.
@@ -23,6 +32,10 @@ Boltagon aplica reglas deterministas a cada tramo reconocido y conserva el texto
 English uses a decimal point and comma or space for thousands. Dates written with a leading four-digit year use year/month/day when hyphenated. Numeric dates with a trailing year use month/day/year in `en` and `en-US`, and day/month/year in `en-GB`. The letter Z is «zed» in `en-GB`. Identifiers, decimals and phone numbers keep their digit order. The English ordinal suffix has to agree with the value, as in `1st`, `22nd` and `113th`.
 
 `$5/h` reads as «five dollars per hour» and `$3/lb` as «three dollars per pound». Recognized phone formats include `+1 (212) 555 0100`. A clock time can include seconds, as in `10:30:15`. Short ascending ranges and simple fractions read «ten to twelve» and «three quarters». Known acronyms can be spelled with or without periods, and word acronyms such as NASA are spoken as words. Roman numerals are read in explicit contexts such as `Chapter IV` and `Henry VIII`.
+
+### To listen
+
+`style: "listen"` takes a page or a document in Markdown and returns what a person would read, one paragraph per line, with what was left out in `skipped`, its reason and its place. The listening library and the reading with a cast prepare everything this way: menus, notices, addresses, captions, footnotes, citations, references and page furniture are left out; a table is told row by row, or described when it is long; code and formulas are announced. Abbreviations, units, scores, versions, file names and years («1887» is «eighteen eighty-seven») are said in words, and the words of another language sound in their own with the processor voices.
 
 ## Python y MCP / Python and MCP
 
