@@ -42,12 +42,26 @@ Hyde Studio schedules the isolated `boltagon_hoard/training_worker.py` process. 
 
 Open **Boltagon's Hoard** on demand from Hoard Hub. Use **Try it** (`/probar`) to open the browser tools. The home and test pages are available in Spanish (Spain) and English. The default local address is `http://127.0.0.1:5253`.
 
-For development from a checkout with Python 3.11 or later:
+It needs Python 3.11 or later:
+
+Windows:
 
 ```powershell
+git clone https://github.com/Luissalet/BoltagonsHoard.git
+cd BoltagonsHoard
 python -m venv .venv
 .venv\Scripts\python -m pip install .
-.venv\Scripts\python -m boltagon_hoard --no-browser
+.venv\Scripts\python -m boltagon_hoard   # http://127.0.0.1:5253
+```
+
+Linux and macOS:
+
+```sh
+git clone https://github.com/Luissalet/BoltagonsHoard.git
+cd BoltagonsHoard
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/python -m boltagon_hoard   # http://127.0.0.1:5253
 ```
 
 The default data directory is `data/`. Use `BOLTAGON_DATA_DIR` and `BOLTAGON_PORT`, or `--data-dir` and `--port`, to select a different directory and preferred port. Set `HOARD_HUB_URL` to use a different Hub address. Install `".[speech]"` in place of `.` for the resident recogniser, or `".[processor]"` to work without a graphics card. The [agent setup](FAUSTUS.md) covers recogniser configuration and model locations. The [voice guide](docs/VOICE.md) covers the separate synthesis runtime, weights and reference voice. Set `BOLTAGON_TTS_ENGINE=off` to disable resident synthesis while keeping dictation available.

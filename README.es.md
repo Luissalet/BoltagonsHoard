@@ -42,12 +42,26 @@ El Estudio de Hyde gestiona los turnos de ajuste del proceso aislado `boltagon_h
 
 Abre **Boltagon's Hoard** bajo demanda desde Hoard Hub. Pulsa **Probar** (`/probar`) para abrir las herramientas del navegador. La página principal y la de pruebas están disponibles en castellano de España y en inglés. La dirección local predeterminada es `http://127.0.0.1:5253`.
 
-Para desarrollar desde el código fuente con Python 3.11 o posterior:
+Necesita Python 3.11 o posterior:
+
+Windows:
 
 ```powershell
+git clone https://github.com/Luissalet/BoltagonsHoard.git
+cd BoltagonsHoard
 python -m venv .venv
 .venv\Scripts\python -m pip install .
-.venv\Scripts\python -m boltagon_hoard --no-browser
+.venv\Scripts\python -m boltagon_hoard   # http://127.0.0.1:5253
+```
+
+Linux y macOS:
+
+```sh
+git clone https://github.com/Luissalet/BoltagonsHoard.git
+cd BoltagonsHoard
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/python -m boltagon_hoard   # http://127.0.0.1:5253
 ```
 
 La carpeta de datos predeterminada es `data/`. Usa `BOLTAGON_DATA_DIR` y `BOLTAGON_PORT`, o `--data-dir` y `--port`, para elegir otra carpeta y otro puerto preferente. Configura `HOARD_HUB_URL` para usar otra dirección del Hub. Instala `".[speech]"` en lugar de `.` para usar el reconocedor residente, o `".[processor]"` para trabajar sin tarjeta gráfica. La [guía para agentes](FAUSTUS.md) describe su configuración y dónde guardar los modelos. La [guía de voz](docs/VOICE.md) detalla el entorno de síntesis, los pesos y la voz de referencia. Configura `BOLTAGON_TTS_ENGINE=off` para desactivar la síntesis residente y seguir usando el dictado.
