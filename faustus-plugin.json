@@ -14,6 +14,7 @@
     "subtitles"
   ],
   "x-family": {
+    "hosted": {"ok": false, "why": {"es": "Las voces se quedan cargadas en la gráfica.", "en": "The voices stay loaded on the graphics card."}},
     "copilot": true,
     "canonical_id": "boltagon",
     "open": [
