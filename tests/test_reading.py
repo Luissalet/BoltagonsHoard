@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from boltagon_hoard.main import create_app
-from boltagon_hoard.reading_voices import catalogue, read_age, read_gender, read_traits, suggest
+from boltagon_hoard.reading_voices import catalogue, read_age, read_gender, read_traits, suggest, suggest_narrator
 
 BASE_URL = "http://127.0.0.1:5253"
 
@@ -156,6 +156,11 @@ def test_the_cast_follows_the_cards_without_repeating_voices():
     crowd = suggest([{"id": str(n), "name": str(n), "gender": "male" if n % 2 else "female", "lines": n} for n in range(12)], narrator="clara")
     assert len({row["voice"] for row in crowd}) == 12
     assert all(voices[row["voice"]].gender in ("male" if int(row["id"]) % 2 else "female", "neutral") for row in crowd)
+    assert suggest_narrator([]) == "clara"
+    assert suggest_narrator([{"voice": "ines"}, {"voice": "vera"}]) == "alejo"
+    assert suggest_narrator([{"voice": "clara"}, {"voice": "bruno"}]) == "alejo"
+    assert suggest_narrator([{"voice": "clara"}, {"voice": "alejo"}]) == "ariel"
+
     kept = suggest([{**people[2], "voice": "olga"}, people[0]], narrator="clara")
     assert kept[0] == {"id": "i", "voice": "olga", "kept": True, "reasons": {}, "score": None}
 

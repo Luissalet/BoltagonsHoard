@@ -201,8 +201,13 @@ def suggest(characters: list[dict], *, narrator: str | None = None) -> list[dict
 
 
 def suggest_narrator(characters: list[dict]) -> str:
-    """A calm, clear voice that no character uses and that is far from the ones who speak most."""
+    """A calm, clear voice that no character uses, the one least like theirs."""
     voices = catalogue()
     used = [voices[row["voice"]] for row in characters if row.get("voice") in voices]
     calm = [voice for voice in voices.values() if "calm" in voice.traits and voice.age == "adult"]
-    return min(calm, key=lambda voice: (max((likeness(voice, other) for other in used), default=0), voice.id != "clara")).id
+
+    def rank(voice: ReadingVoice) -> tuple:
+        # The neutral voice is an effect: it tells the story only when the plain ones are taken.
+        return (voice in used, voice.gender == "neutral", max((likeness(voice, other) for other in used), default=0), voice.id != "clara")
+
+    return min(calm, key=rank).id
