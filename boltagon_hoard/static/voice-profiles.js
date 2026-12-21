@@ -255,6 +255,7 @@ export function mountVoiceProfiles(initialLocale) {
       let button = steps.children[position];
       if (!button) {
         button = document.createElement("button");
+        button.className = "h-btn";
         button.type = "button";
         button.addEventListener("click", () => selectPass(position));
         steps.append(button);
@@ -566,6 +567,7 @@ export function mountVoiceProfiles(initialLocale) {
 
   function button(key, action, disabled) {
     const element = document.createElement("button");
+  element.className = "h-btn";
     element.type = "button";
     element.textContent = t()[key];
     element.disabled = disabled;

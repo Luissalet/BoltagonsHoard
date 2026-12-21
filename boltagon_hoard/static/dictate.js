@@ -1,6 +1,9 @@
 import { LiveDictation, wavBlob } from "/live-dictation.js";
-import { call, client, copyText, el, locale, say, state, t } from "/core.js";
+import { call, client, copyText, el, locale, node, say, state, t } from "/core.js";
 import { loadRecent } from "/library.js";
+import { Meter } from "/wave.js";
+
+let meter;
 
 const fresh = () => ({ id: null, phrases: [], blocks: [], history: [], started: null });
 const note = { ...fresh(), live: null, busy: false, work: Promise.resolve() };
@@ -24,6 +27,7 @@ function renderNote() {
   if (note.id) el("note-open").href = `#/t/${note.id}`;
   el("mic").setAttribute("aria-pressed", String(Boolean(note.live)));
   el("mic-label").textContent = t(note.live ? "micStop" : "micStart");
+  if (state.page === "dictar") el("footer-count").textContent = t("words")(text.trim().split(/\s+/).filter(Boolean).length);
   el("capture-state").textContent = t(note.phase ?? "idle");
   el("capture-help").textContent = t(note.live ? "helpOn" : "help");
 }
@@ -75,12 +79,15 @@ async function addPhrase(phrase) {
   if (warning) say("note-status", t(warning), true);
 }
 
-async function toggleMic() {
+export async function toggleMic() {
   if (note.phase === "opening" || note.phase === "finishing") return;
   if (note.live) return finishNote();
   const live = new LiveDictation({ language: settings.language, vocabulary: settings.vocabulary, pauseMs: settings.pause_ms });
   const offset = note.blocks.length * 50;
-  live.addEventListener("level", ({ detail }) => el("mic").style.setProperty("--level", Math.min(1, detail.level * 9).toFixed(2)));
+  live.addEventListener("level", ({ detail }) => {
+    meter.push(detail.level, detail.speaking);
+    if (note.phase === "listening") el("capture-state").textContent = `${t("listening")}, ${Math.floor((offset + detail.at) / 60000)}:${String(Math.floor((offset + detail.at) / 1000) % 60).padStart(2, "0")}`;
+  });
   live.addEventListener("partial", ({ detail }) => { el("note-partial").textContent = detail.text; });
   live.addEventListener("phrase", ({ detail }) => {
     const phrase = { ...detail, start_ms: detail.start_ms + offset, end_ms: detail.end_ms + offset };
@@ -88,6 +95,7 @@ async function toggleMic() {
   });
   live.addEventListener("missed", () => say("note-status", t("missed"), true));
   live.addEventListener("lost", () => { say("note-status", t("micLost"), true); finishNote(); });
+  document.dispatchEvent(new Event("boltagon-dictating"));
   note.phase = "opening";
   say("note-status", "");
   renderNote();
@@ -113,7 +121,7 @@ async function finishNote() {
   note.blocks = note.blocks.concat(live.blocks);
   note.live = null;
   note.phase = null;
-  el("mic").style.setProperty("--level", 0);
+  meter.clear();
   renderNote();
   const text = el("note-text").value.trim();
   if (text && settings.auto_copy) await copyText(text, "note-status");
@@ -195,6 +203,7 @@ async function saveSettings() {
 }
 
 export function mountDictation() {
+  meter = new Meter(el("level"));
   el("mic").onclick = toggleMic;
   el("note-copy").onclick = () => copyText(el("note-text").value.trim(), "note-status");
   el("note-undo").onclick = () => { if (note.history.length) setNote(note.history.pop(), false); };
@@ -211,7 +220,7 @@ export function mountDictation() {
   for (const id of ["note-language", "vocabulary", "auto-copy", "commands", "keep", "pause"]) el(id).addEventListener("change", saveSettings);
   el("pause").addEventListener("input", () => { el("pause-value").textContent = `${(Number(el("pause").value) / 1000).toLocaleString(locale)} s`; });
   document.addEventListener("keydown", event => {
-    if (event.code !== "Space" || !event.ctrlKey || event.repeat || state.view !== "dictar") return;
+    if (event.code !== "Space" || !event.ctrlKey || event.repeat || state.page !== "dictar") return;
     event.preventDefault();
     toggleMic();
   });
@@ -221,6 +230,7 @@ export function mountDictation() {
 
 export function renderDictation() {
   el("note-text").placeholder = t("placeholder");
+  el("orders").replaceChildren(...t("ordersList").flatMap(([order, result]) => [node("dt", { textContent: order }), node("dd", { textContent: result })]));
   renderSettings();
   renderNote();
 }

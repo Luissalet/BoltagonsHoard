@@ -1,5 +1,5 @@
 /** The listening library: what is kept to listen, and the player that follows each phrase. */
-import { call, clock, el, locale, node, say, sendFile, state, t } from "/core.js";
+import { asThing, byDay, call, clock, el, facts, iconButton, locale, node, say, sendFile, state, t, toast } from "/core.js";
 
 const audio = new Audio();
 audio.preload = "auto";
@@ -9,6 +9,7 @@ const open = { data: null, index: 0, mode: "file", playing: false, waiting: fals
 const busy = data => ["queued", "speaking"].includes(data?.state);
 const path = id => `/api/listening/${id ?? open.data.id}`;
 let voices = [];
+let onVoices = () => {};
 let listTimer;
 
 /* ---- the list ---- */
@@ -16,30 +17,30 @@ let listTimer;
 export async function loadReadings() {
   clearTimeout(listTimer);
   const query = el("listen-search").value.trim();
-  const { items } = await call(`/api/listening?query=${encodeURIComponent(query)}`, "GET").catch(() => ({ items: [] }));
-  el("listen-list").replaceChildren(...items.map(readingRow));
+  const { items, total } = await call(`/api/listening?limit=200&query=${encodeURIComponent(query)}`, "GET").catch(() => ({ items: [], total: 0 }));
+  el("listen-list").replaceChildren(...byDay(items, readingRow, "updated_at"));
   el("listen-empty").hidden = items.length > 0;
   el("listen-empty").textContent = t(query ? "noReadingMatches" : "noReadings");
-  if (state.view === "escuchar" && items.some(busy)) listTimer = setTimeout(loadReadings, 1500);
+  if (state.page === "escuchar") {
+    el("footer-count").textContent = t("countReadings")(total, clock(items.reduce((sum, item) => sum + (item.duration_ms ?? 0), 0)));
+    if (items.some(busy)) listTimer = setTimeout(loadReadings, 1500);
+  }
   return items;
 }
 
+export const newestReading = async () => (await loadReadings())[0];
+
 function readingRow(item) {
-  const left = item.duration_ms ? item.duration_ms - item.position_ms : 0;
-  const facts = [
-    item.source?.title, item.voice_name,
-    busy(item) ? t("preparing")(item.done, item.total) : item.state === "done"
-      ? item.finished ? t("heard") : item.position_ms > 3000 ? t("left")(clock(left)) : clock(item.duration_ms) : t(item.state === "error" ? "readingError" : "cancelled"),
-  ].filter(Boolean).join(" · ");
-  const row = node("li", {}, node("a", { href: `#/escuchar/${item.id}`, textContent: item.title }), node("p", { className: "meta", textContent: facts }));
-  if (item.position_ms > 3000 && item.duration_ms && !item.finished) {
-    const bar = node("progress", { max: item.duration_ms, value: item.position_ms });
-    bar.setAttribute("aria-hidden", "true");
-    row.append(bar);
-  }
-  row.dataset.id = item.id;
-  if (item.id === open.data?.id) row.setAttribute("aria-current", "true");
-  return row;
+  const started = item.position_ms > 3000 && item.duration_ms && !item.finished;
+  const share = busy(item) ? item.done / Math.max(1, item.total) : started ? item.position_ms / item.duration_ms : null;
+  const bar = share === null ? null : node("span", { className: busy(item) ? "h-prog" : "h-prog h-neutro" });
+  bar?.style.setProperty("--v", share);
+  const link = node("a", { className: "h-fila", href: `#/escuchar/${item.id}`, title: item.excerpt }, node("span", { className: "h-crece", textContent: item.title }), bar,
+    busy(item) ? null : node("small", item.state === "done" ? { textContent: item.finished ? t("heard") : started ? `−${clock(item.duration_ms - item.position_ms)}` : clock(item.duration_ms) }
+      : { className: "bad", textContent: t(item.state === "error" ? "error" : "cancelled") }));
+  asThing(link, item.uri, item.title, "audio");
+  if (item.id === state.id) link.setAttribute("aria-current", "true");
+  return node("li", {}, link);
 }
 
 /* ---- one reading ---- */
@@ -48,8 +49,8 @@ export async function showListening(id, at = null) {
   loadReadings();
   loadVoices();
   el("listen-new").hidden = Boolean(id);
-  el("listen-open").hidden = !id;
-  document.body.classList.toggle("listening-open", Boolean(id));
+  el("listen-open").hidden = el("listen-tools").hidden = !id;
+  el("voice-tools").hidden = Boolean(id);
   if (!id) return;
   try {
     const data = await call(path(id), "GET");
@@ -73,18 +74,24 @@ function show(data) {
   open.data = data;
   clearTimeout(open.timer);
   if (document.activeElement !== el("listen-title")) el("listen-title").value = data.title;
-  const voice = voices.find(item => item.id === data.voice);
   el("listen-voice").value = data.voice;
-  el("listen-meta").textContent = [data.source?.title ?? data.source?.uri, voice?.name ?? data.voice_name, data.duration_ms ? clock(data.duration_ms) : null].filter(Boolean).join(" · ");
+  document.querySelector("#view-escuchar").dataset.hoardThing = data.uri;
+  el("listen-meta").replaceChildren(...facts([
+    [t("length"), data.duration_ms ? clock(data.duration_ms) : null], [t("language"), t(data.lang.startsWith("en") ? "english" : "spanish")],
+    [t("from_"), data.source?.title ?? data.source?.uri?.split("/")[2]],
+  ]));
   el("listen-source").hidden = !data.source?.uri;
   el("listen-progress").hidden = !busy(data);
-  el("listen-progress").querySelector("progress").max = Math.max(1, data.total);
-  el("listen-progress").querySelector("progress").value = data.done;
+  el("listen-progress").querySelector(".h-prog").style.setProperty("--v", data.done / Math.max(1, data.total));
   el("listen-progress").querySelector("span").textContent = t("preparing")(data.done, data.total);
   el("listen-problem").hidden = !["error", "cancelled"].includes(data.state);
   el("listen-problem").querySelector("p").textContent = data.state === "cancelled" ? t("readingCancelled")
     : (locale === "es" ? data.error?.message_es : data.error?.message) ?? t("readingError");
-  el("listen-download").querySelectorAll("option[value]").forEach(option => { option.disabled = option.value && !["md", "txt"].includes(option.value) && data.state !== "done"; });
+  el("listen-download").replaceChildren(...[["mp3", "MP3"], ["m4b", "M4B"], ["opus", "Opus"], ["wav", "WAV"], ["srt", "SRT"], ["md", "Markdown"], ["txt", "TXT"]].map(([format, label]) => {
+    const link = node("a", { className: "h-btn h-btn-s", href: `${path()}/file?format=${format}`, download: "", textContent: label });
+    link.setAttribute("aria-disabled", String(!["md", "txt"].includes(format) && (data.state !== "done" || (format !== "srt" && !data.formats.includes(format)))));
+    return link;
+  }));
   if (redraw) drawText(data);
   drawChapters(data);
   if (busy(data)) open.timer = setTimeout(refresh, 1000);
@@ -121,13 +128,13 @@ function drawText(data) {
 
 function drawChapters(data) {
   const chapters = data.lines.filter(line => line.mark);
-  el("listen-chapters").hidden = chapters.length < 2;
+  el("listen-chapters-part").hidden = chapters.length < 2;
   const key = chapters.map(line => `${line.index}:${line.start_ms ?? ""}`).join();
   if (el("listen-chapters").dataset.key === `${data.id}${key}`) return;
   el("listen-chapters").dataset.key = `${data.id}${key}`;
   el("listen-chapters").replaceChildren(...chapters.map(line => {
-    const button = node("button", { type: "button" }, node("span", { textContent: line.mark }),
-      line.start_ms !== undefined ? node("time", { textContent: clock(line.start_ms) }) : null);
+    const button = node("button", { type: "button", className: "h-fila" }, node("span", { className: "h-crece", textContent: line.mark }),
+      line.start_ms !== undefined ? node("small", { textContent: clock(line.start_ms) }) : null);
     button.dataset.index = line.index;
     button.onclick = () => jump(line.index, true);
     return node("li", {}, button);
@@ -241,12 +248,13 @@ audio.onpause = () => { if (open.mode === "file" && open.playing && !audio.ended
 
 function paint(follow = false) {
   const data = open.data;
-  el("player-bar").hidden = !data || (state.view !== "escuchar" && !open.playing);
+  el("player-bar").hidden = !data || !(state.view === "escuchar" && state.id === data.id) && !open.playing;
   if (!data) return;
   const total = data.duration_ms ?? 0;
   const at = open.mode === "file" && total ? audio.currentTime * 1000 : 0;
   el("listen-play").setAttribute("aria-pressed", String(open.playing));
-  el("listen-play").setAttribute("aria-label", t(open.playing ? "pause" : "listen"));
+  el("listen-play").title = t(open.playing ? "pause" : "listen");
+  el("listen-play").setAttribute("aria-label", el("listen-play").title);
   el("listen-play").classList.toggle("waiting", open.waiting);
   el("player-title").textContent = data.title;
   el("player-title").href = `#/escuchar/${data.id}`;
@@ -254,15 +262,15 @@ function paint(follow = false) {
   el("listen-seek").max = total || 1;
   if (!el("listen-seek").matches(":active")) el("listen-seek").value = at;
   el("listen-seek").style.setProperty("--played", total ? at / total : 0);
-  el("listen-time").textContent = total ? `${clock(at)} / ${clock(total)}` : t("preparing")(data.done, data.total);
+  el("listen-time").textContent = total ? t("of")(clock(at), clock(total)) : t("preparing")(data.done, data.total);
   const chapter = data.lines.findLastIndex(line => line.mark && line.index <= open.index);
-  for (const button of el("listen-chapters").querySelectorAll("button")) button.toggleAttribute("aria-current", Number(button.dataset.index) === chapter);
+  for (const button of el("listen-chapters").querySelectorAll("button")) button.setAttribute("aria-current", String(Number(button.dataset.index) === chapter));
   for (const phrase of el("listen-text").querySelectorAll(".phrase-line.now")) if (Number(phrase.dataset.index) !== open.index) phrase.classList.remove("now");
   const now = el("listen-text").querySelector(`[data-index="${open.index}"]`);
   now?.classList.add("now");
   if (follow && open.playing && now && state.view === "escuchar") {
-    const box = now.getBoundingClientRect();
-    if (box.top < 90 || box.bottom > innerHeight - 170) now.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    const box = now.getBoundingClientRect(), area = el("listen-scroll").getBoundingClientRect();
+    if (box.top < area.top + 30 || box.bottom > area.bottom - 90) now.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
 }
 
@@ -310,7 +318,7 @@ async function change(values) {
 
 async function editText(start) {
   el("listen-editor").hidden = !start;
-  el("listen-text").hidden = start;
+  el("listen-scroll").hidden = start;
   if (!start) return;
   const { text } = await call(`${path()}?text=true`, "GET");
   el("listen-editor-text").value = text;
@@ -321,7 +329,26 @@ async function loadVoices() {
   if (voices.length) return;
   const answer = await call("/api/reading/voices", "GET").catch(() => null);
   voices = answer?.voices ?? [];
+  state.voices = Boolean(answer?.engines.some(engine => engine.available));
+  onVoices();
   renderListening();
+}
+
+/** A short phrase in that voice, before choosing it. */
+const probe = new Audio();
+async function sample(voice, button) {
+  if (open.playing) stop();
+  button.classList.add("waiting");
+  try {
+    const { lines } = await call("/api/reading/prepare", "POST", { lines: [{ text: el("listen-paste").value.trim().split(/(?<=[.!?…])\s/)[0]?.slice(0, 220) || t("voiceSample"), voice, lang: locale === "es" ? "es-ES" : "en-GB" }], session: "voice-sample", wait_ms: 20000 });
+    if (lines[0].state !== "ready") throw new Error((locale === "es" ? lines[0].error?.message_es : lines[0].error?.message) ?? t("failed"));
+    probe.src = lines[0].url;
+    await probe.play();
+  } catch (error) {
+    say("listen-new-status", error.message, true);
+  } finally {
+    button.classList.remove("waiting");
+  }
 }
 
 export function renderListening() {
@@ -334,23 +361,39 @@ export function renderListening() {
       })))));
     if (voices.some(voice => voice.id === value)) el(id).value = value;
   }
+  const chosen = el("listen-new-voice").value;
+  el("voice-list").replaceChildren(...Object.entries(kinds).flatMap(([gender, label]) => [node("li", { className: "group", textContent: label }),
+    ...voices.filter(voice => voice.gender === gender).map(voice => {
+      const choose = node("button", { type: "button", className: "h-fila", onclick: () => { el("listen-new-voice").value = voice.id; renderListening(); } },
+        node("b", { textContent: voice.name }), node("small", { className: "h-crece", textContent: (locale === "es" ? voice.traits_es : voice.traits).join(", ") }));
+      choose.setAttribute("aria-pressed", String(voice.id === chosen));
+      const hear = iconButton("play", `${t("listen")}: ${voice.name}`, () => sample(voice.id, hear));
+      hear.disabled = !state.voices;
+      return node("li", {}, choose, hear);
+    })]));
   el("listen-rate").replaceChildren(...RATES.map(rate => node("option", { value: rate, textContent: `${rate.toLocaleString(locale)}×` })));
   el("listen-rate").value = localStorage.getItem("boltagon.rate") || 1;
   el("listen-paste").placeholder = t("pasteText");
-  el("listen-search").placeholder = t("searchReadings");
   if (open.data) paint();
 }
 
-export function mountListening() {
+export const listenActions = { play: toggle, paint: () => paint() };
+
+export function mountListening(voicesLoaded) {
+  onVoices = voicesLoaded;
+  // The microphone would hear the reading.
+  document.addEventListener("boltagon-dictating", () => { if (open.playing) stop(); });
+  loadVoices();
   let timer;
   el("listen-search").oninput = () => { clearTimeout(timer); timer = setTimeout(loadReadings, 250); };
   el("listen-add").onclick = addText;
   el("listen-paste").onkeydown = event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) addText(); };
   el("listen-file").onchange = () => addFiles([...el("listen-file").files]);
   const zone = el("listen-new");
-  for (const type of ["dragenter", "dragover"]) zone.addEventListener(type, event => { event.preventDefault(); zone.classList.add("over"); });
+  for (const type of ["dragenter", "dragover"]) zone.addEventListener(type, event => { if (![...event.dataTransfer.types].includes("application/x-hoard-thing")) { event.preventDefault(); zone.classList.add("over"); } });
   for (const type of ["dragleave", "drop"]) zone.addEventListener(type, () => zone.classList.remove("over"));
   zone.addEventListener("drop", event => {
+    if ([...event.dataTransfer.types].includes("application/x-hoard-thing")) return;
     event.preventDefault();
     if (event.dataTransfer.files.length) return addFiles([...event.dataTransfer.files]);
     const text = event.dataTransfer.getData("text/plain");
@@ -371,29 +414,23 @@ export function mountListening() {
   el("listen-editor-cancel").onclick = () => editText(false);
   el("listen-editor-save").onclick = async () => { if (await change({ text: el("listen-editor-text").value })) editText(false); };
   el("listen-source").onclick = () => call("/api/transcripts/open", "POST", { uri: open.data.source.uri }).then(
-    answer => { if (!answer.ok) throw new Error(); }).catch(() => say("listen-status", t("openFailed"), true));
+    answer => { if (!answer.ok) throw new Error(); }).catch(() => toast(t("openFailed")));
   el("listen-cancel").onclick = async () => { show(await call(`${path()}/cancel`, "POST", {})); };
   el("listen-retry").onclick = async () => { show(await call(`${path()}/retry`, "POST", {})); };
-  el("listen-download").onchange = () => {
-    const format = el("listen-download").value;
-    el("listen-download").value = "";
-    if (format) node("a", { href: `${path()}/file?format=${format}`, download: "" }).click();
-  };
   el("listen-delete").onclick = async () => {
     const { id } = open.data;
-    stop();
+    open.playing = open.waiting = false;
+    audio.pause();
     await call(path(id), "DELETE");
     open.data = null;
     paint();
     location.hash = "#/escuchar";
-    const restore = node("button", { type: "button", textContent: t("restore") });
-    restore.onclick = async () => { await call(`${path(id)}/restore`, "POST", {}); el("listen-new-status").replaceChildren(); location.hash = `#/escuchar/${id}`; };
-    el("listen-new-status").replaceChildren(t("readingRemoved") + " ", restore);
+    toast(t("readingRemoved"), t("restore"), async () => { await call(`${path(id)}/restore`, "POST", {}); location.hash = `#/escuchar/${id}`; });
   };
   document.addEventListener("keydown", event => {
     if (state.view !== "escuchar" || !open.data || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.closest("input, textarea, select, button, a, [contenteditable]")) return;
-    const run = { k: toggle, ArrowLeft: () => jump(open.index - 1), ArrowRight: () => jump(open.index + 1) }[event.key];
+    const run = { ArrowLeft: () => jump(open.index - 1), ArrowRight: () => jump(open.index + 1) }[event.key];
     if (run) { event.preventDefault(); run(); }
   });
   if ("mediaSession" in navigator) {

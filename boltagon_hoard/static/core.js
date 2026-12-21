@@ -5,77 +5,143 @@ export const copy = {
     keepChange: "Conservar", discardChange: "Descartar", keepAll: "Conservar todo", discardAll: "Descartar todo", previousChange: "Cambio anterior", nextChange: "Cambio siguiente",
     proposedBy: who => `Propuesta de ${who}.`, anAgent: "un agente", changesLeft: (left, total) => left === 1 ? `Queda 1 cambio de ${total}` : `Quedan ${left} cambios de ${total}`,
     changesDone: total => total === 1 ? "El cambio está decidido" : `Los ${total} cambios están decididos`,
-    listen: "Escuchar", pause: "Pausa", pasteText: "Pega un texto para escucharlo", searchReadings: "Buscar en las lecturas", noReadings: "Todavía no hay lecturas.",
-    noReadingMatches: "Ninguna lectura contiene eso.", readIt: "Leer", chooseDocument: "Elegir documento", documentHelp: "O suelta un PDF, DOCX, EPUB, HTML o Markdown.",
+    voiceSample: "No me mires así. La carta la trajo el cartero esta mañana, y yo no la he abierto.", listen: "Escuchar", pause: "Pausa", pasteText: "Pega aquí un texto, o suelta un PDF, DOCX, EPUB, HTML o Markdown", searchReadings: "Buscar en las lecturas", noReadings: "Todavía no hay lecturas",
+    noReadingMatches: "Ninguna lectura contiene eso", readIt: "Leer", chooseDocument: "Elegir documento", documentHelp: "O suelta un PDF, DOCX, EPUB, HTML o Markdown.",
     voice: "Voz", femaleVoice: "De mujer", maleVoice: "De hombre", neutralVoice: "Neutras", speed: "Velocidad", chapters: "Capítulos", editText: "Editar texto",
-    saveText: "Guardar", openSource: "Abrir el original", previousPhrase: "Frase anterior", nextPhrase: "Frase siguiente", position: "Posición", newReading: "Nueva",
+    saveText: "Guardar", openSource: "Abrir el original", previousPhrase: "Frase anterior", nextPhrase: "Frase siguiente", position: "Posición", newReading: "Lectura nueva",
     preparing: (done, total) => total ? `Preparando ${done} de ${total}` : "Preparando", heard: "Escuchada", left: time => `Quedan ${time}`,
-    readingError: "No se ha podido leer", readingCancelled: "La lectura se ha cancelado.", readingRemoved: "Lectura borrada.", again: "Reintentar",
+    readingError: "No se ha podido leer", readingCancelled: "Lectura cancelada", readingRemoved: "Lectura borrada", tryAgain: "Reintentar",
     sections: "Secciones", dictate: "Dictar", transcripts: "Transcripciones", tryLabel: "Probar", switchLabel: "English", language: "Idioma",
-    spanish: "Castellano", english: "Inglés", detect: "Detectar", noteText: "Texto de la nota", placeholder: "Pulsa el micrófono y habla. También puedes escribir.",
-    idle: "Pulsa para dictar", listening: "Escuchando", finishing: "Terminando la última frase…", opening: "Abriendo el micrófono…",
-    help: "Ctrl + espacio empieza y para.", helpOn: "Haz pausas con naturalidad. Ctrl + espacio para terminar.", micStart: "Empezar a dictar", micStop: "Terminar el dictado",
-    copy: "Copiar", copied: "Texto copiado.", copyFailed: "El navegador no ha dejado copiar. Usa el botón Copiar.", undo: "Deshacer", turnInto: "Convertir en…",
+    spanish: "Castellano", english: "Inglés", detect: "Detectar", noteText: "Texto de la nota", placeholder: "Dicta o escribe",
+    idle: "Listo", listening: "Escuchando", finishing: "Terminando la última frase", opening: "Abriendo el micrófono",
+    help: "Ctrl espacio empieza y termina", helpOn: "Ctrl espacio para terminar", micStart: "Dictar", micStop: "Terminar",
+    copy: "Copiar", copied: "Copiado", copyFailed: "El navegador no ha dejado copiar. Usa el botón Copiar.", undo: "Deshacer", turnInto: "Convertir en…",
     styleClean: "Texto pulido", styleMessage: "Mensaje", styleEmail: "Correo", styleList: "Lista de tareas", styleBrief: "Resumen",
-    converting: "Escribiendo la propuesta…", converted: "Texto convertido. Deshacer recupera el anterior.", newNote: "Nota nueva", openPhrases: "Ver frases y audio",
-    preferences: "Ajustes del dictado", vocabulary: "Nombres y términos que debe reconocer, separados por comas", pause: "Pausa que cierra una frase",
-    autoCopy: "Copiar el texto al terminar", commands: "Entender órdenes: «cambia A por B», «borra eso», «pon A en mayúsculas»", keep: "Guardar cada dictado con su audio",
-    recent: "Recientes", noRecent: "Aquí verás lo que vayas dictando.", saved: "Dictado guardado.", micDenied: "El navegador no tiene permiso para usar el micrófono.",
+    converting: "Escribiendo", converted: "Convertido", newNote: "Nota nueva", openPhrases: "Ver frases y audio",
+    preferences: "Ajustes del dictado", vocabulary: "Nombres y términos", phrasePause: "Pausa entre frases",
+    autoCopy: "Copiar al terminar", commands: "Entender órdenes", keep: "Guardar con su audio",
+    recent: "Recientes", noRecent: "Todavía no hay dictados", saved: "Guardado", micDenied: "El navegador no tiene permiso para usar el micrófono.",
     micMissing: "No se encuentra ningún micrófono.", micLost: "El micrófono se ha desconectado.", missed: "Una frase no se ha podido transcribir. Está en el audio guardado.",
     edit_target_missing: "Ese texto no está en la nota.", edit_target_ambiguous: "Ese texto aparece más de una vez. Cámbialo a mano.", edit_history_missing: "No hay nada que deshacer.",
-    edit_sentence_delete_disabled: "El borrado de frases está desactivado.", edited: "Cambio aplicado.",
+    edit_sentence_delete_disabled: "El borrado de frases está desactivado.", edited: "Cambiado",
     search: "Buscar en lo dicho", dropTitle: "Suelta aquí una grabación", dropHelp: "Audio o vídeo, también de varias horas. Se transcribe en este equipo.", chooseFiles: "Elegir ficheros",
-    uploading: (name, share) => `Subiendo ${name} · ${share} %`, uploaded: count => count === 1 ? "Grabación en cola." : `${count} grabaciones en cola.`,
-    noTranscripts: "Todavía no hay transcripciones.", noMatches: "Ninguna transcripción contiene eso.", back: "Volver a las transcripciones", titleLabel: "Título", cancel: "Cancelar",
-    retry: "Volver a transcribir", finalText: "Texto final", copyText: "Copiar texto", download: "Descargar…", srt: "Subtítulos SRT", vtt: "Subtítulos WebVTT", txt: "Texto",
-    json: "Frases con tiempos (JSON)", remove: "Borrar", removed: "Transcripción borrada.", restore: "Recuperar", replaceFind: "Cambiar", replaceBy: "por",
-    replaceAll: "En toda la transcripción", replaced: count => count === 1 ? "1 cambio." : `${count} cambios.`, sendTo: "Enviar a", sendMinutes: "Acta de reunión (Talos)",
-    sendAtlas: "Archivos del proyecto (Atlas)", project: "Proyecto", noProject: "Sin proyecto", send: "Enviar", sending: "Enviando…", sent: "Enviado.",
-    sentTo: { talos: "Acta en Talos", atlas: "Archivo en Atlas" }, open: "Abrir", openFailed: "No se ha podido abrir desde el Hub.", noPhrases: "No se ha reconocido ninguna frase.",
+    uploading: (name, share) => `Subiendo ${name}, ${share} %`, uploaded: count => count === 1 ? "1 grabación en cola" : `${count} grabaciones en cola`,
+    noTranscripts: "Todavía no hay transcripciones", noMatches: "Nadie ha dicho eso", back: "Volver", titleLabel: "Título", cancel: "Cancelar",
+    retry: "Volver a transcribir", finalText: "Texto final", copyText: "Copiar texto", download: "Descargar", srt: "Subtítulos SRT", vtt: "Subtítulos WebVTT", txt: "Texto",
+    json: "Frases con tiempos (JSON)", remove: "Borrar", removed: "Transcripción borrada", restore: "Recuperar", replaceFind: "Donde pone", replaceBy: "Poner",
+    replaceAll: "Cambiar en toda la transcripción", replaced: count => count === 1 ? "1 cambio" : `${count} cambios`, sendTo: "Enviar", sendMinutes: "Acta de reunión, Talos",
+    sendAtlas: "Archivos del proyecto, Atlas", project: "Proyecto", noProject: "Sin proyecto", send: "Enviar", sending: "Enviando", sent: "Enviado",
+    sentTo: { talos: "Acta en Talos", atlas: "Archivo en Atlas" }, open: "Abrir", openFailed: "No se ha podido abrir desde el Hub.", noPhrases: "No se ha reconocido ninguna frase",
     queued: "En cola", running: "Transcribiendo", done: "Lista", error: "No se ha podido transcribir", cancelled: "Cancelada", speaker: "Hablante",
     phraseText: "Texto de la frase", play: time => `Escuchar desde ${time}`, more: "Acciones de la frase", merge: "Unir con la siguiente", split: "Separar en el cursor",
-    drop: "Quitar esta frase", again: "Reconocer otra vez", againEs: "Reconocer en castellano", againEn: "Reconocer en inglés", recognising: "Escuchando otra vez…",
+    drop: "Quitar esta frase", again: "Reconocer otra vez", againEs: "Reconocer en castellano", againEn: "Reconocer en inglés", recognising: "Escuchando otra vez",
     proposal: text => `Propuesta: ${text || "sin voz"}`, use: "Usar", dismiss: "Descartar", splitHelp: "Coloca el cursor dentro de la frase, entre dos palabras.",
     serviceDown: "El servicio no responde. Ábrelo desde Hoard Hub.", speechDown: "La transcripción no está disponible ahora.", fragments: count => count === 1 ? "1 frase" : `${count} frases`,
-    source: { dictation: "Dictado", upload: "Grabación", family: "De otra aplicación", agent: "De tu agente" }, failed: "No se ha podido completar.",
+    source: { dictation: "Dictado", upload: "Grabación", family: "De otra aplicación", agent: "De tu agente" }, failed: "No se ha podido completar.", dropped: "Frase quitada", sound: "Audio",
+    addRecording: "Añadir grabación",
+    details: "Datos y ajustes",
+    theme: "Tema claro u oscuro",
+    orders: "Órdenes que entiende",
+    ordersList: [["«Cambia martes por jueves»", "Corrige lo ya dictado"], ["«Borra eso»", "Quita la última frase"], ["«Pon Rivas en mayúsculas»", "Cambia solo esa palabra"], ["«Nueva línea», «punto y aparte»", "Coloca el texto"]],
+    replaceDo: "Cambiar",
+    destination: "A",
+    whoSpeaks: "Quién habla",
+    volume: "Volumen",
+    kind: "Qué es",
+    length: "Duración",
+    when: "Fecha",
+    file: "Fichero",
+    phrases: "Frases",
+    unnamed: "Sin nombre",
+    nameVoice: "Poner nombre",
+    from_: "Viene de",
+    today: "Hoy",
+    yesterday: "Ayer",
+    countTranscripts: (n, time) => `${n === 1 ? "1 transcripción" : `${n} transcripciones`}, ${time}`,
+    countReadings: (n, time) => `${n === 1 ? "1 lectura" : `${n} lecturas`}, ${time}`,
+    words: n => n === 1 ? "1 palabra" : `${n} palabras`,
+    speechReady: "Reconocimiento listo",
+    speechWarming: "Reconocimiento cargando",
+    speechOff: "Reconocimiento apagado",
+    voicesReady: "Voces de lectura listas",
+    voicesOff: "Voces de lectura sin instalar",
+    of: (at, total) => `${at} de ${total}`,
+    actListen: "Escuchar en voz alta",
+    actDictate: "Empezar a dictar",
+    actPlay: "Reproducir o parar",
+    actUndo: "Deshacer el último cambio",
+    actVoice: "Cambiar la voz",
   },
   en: {
     keepChange: "Keep", discardChange: "Discard", keepAll: "Keep all", discardAll: "Discard all", previousChange: "Previous change", nextChange: "Next change",
     proposedBy: who => `Proposed by ${who}.`, anAgent: "an agent", changesLeft: (left, total) => `${left} of ${total} changes left`,
     changesDone: total => total === 1 ? "The change is decided" : `All ${total} changes are decided`,
-    listen: "Listen", pause: "Pause", pasteText: "Paste a text to listen to it", searchReadings: "Search the readings", noReadings: "There are no readings yet.",
-    noReadingMatches: "No reading contains that.", readIt: "Read", chooseDocument: "Choose a document", documentHelp: "Or drop a PDF, DOCX, EPUB, HTML or Markdown file.",
+    voiceSample: "Do not look at me like that. The postman brought the letter this morning, and I have not opened it.", listen: "Listen", pause: "Pause", pasteText: "Paste a text here, or drop a PDF, DOCX, EPUB, HTML or Markdown file", searchReadings: "Search the readings", noReadings: "No readings yet",
+    noReadingMatches: "No reading contains that", readIt: "Read", chooseDocument: "Choose a document", documentHelp: "Or drop a PDF, DOCX, EPUB, HTML or Markdown file.",
     voice: "Voice", femaleVoice: "Female", maleVoice: "Male", neutralVoice: "Neutral", speed: "Speed", chapters: "Chapters", editText: "Edit text",
-    saveText: "Save", openSource: "Open the original", previousPhrase: "Previous phrase", nextPhrase: "Next phrase", position: "Position", newReading: "New",
+    saveText: "Save", openSource: "Open the original", previousPhrase: "Previous phrase", nextPhrase: "Next phrase", position: "Position", newReading: "New reading",
     preparing: (done, total) => total ? `Preparing ${done} of ${total}` : "Preparing", heard: "Heard", left: time => `${time} left`,
-    readingError: "It could not be read", readingCancelled: "The reading was cancelled.", readingRemoved: "Reading deleted.", again: "Try again",
+    readingError: "It could not be read", readingCancelled: "Reading cancelled", readingRemoved: "Reading deleted", tryAgain: "Try again",
     sections: "Sections", dictate: "Dictate", transcripts: "Transcripts", tryLabel: "Try it", switchLabel: "Castellano", language: "Language",
-    spanish: "Spanish", english: "English", detect: "Detect", noteText: "Note text", placeholder: "Press the microphone and speak. You can also type.",
-    idle: "Press to dictate", listening: "Listening", finishing: "Finishing the last phrase…", opening: "Opening the microphone…",
-    help: "Ctrl + space starts and stops.", helpOn: "Pause naturally. Ctrl + space to finish.", micStart: "Start dictating", micStop: "Finish dictating",
-    copy: "Copy", copied: "Text copied.", copyFailed: "The browser did not allow copying. Use the Copy button.", undo: "Undo", turnInto: "Turn into…",
+    spanish: "Spanish", english: "English", detect: "Detect", noteText: "Note text", placeholder: "Dictate or type",
+    idle: "Ready", listening: "Listening", finishing: "Finishing the last phrase", opening: "Opening the microphone",
+    help: "Ctrl space starts and finishes", helpOn: "Ctrl space to finish", micStart: "Dictate", micStop: "Finish",
+    copy: "Copy", copied: "Copied", copyFailed: "The browser did not allow copying. Use the Copy button.", undo: "Undo", turnInto: "Turn into…",
     styleClean: "Polished text", styleMessage: "Message", styleEmail: "Email", styleList: "Task list", styleBrief: "Summary",
-    converting: "Writing the proposal…", converted: "Text converted. Undo brings back the previous one.", newNote: "New note", openPhrases: "See phrases and audio",
-    preferences: "Dictation settings", vocabulary: "Names and terms to recognise, separated by commas", pause: "Pause that ends a phrase",
-    autoCopy: "Copy the text when finished", commands: "Follow orders: “scratch that”, “undo that”", keep: "Keep every dictation with its audio",
-    recent: "Recent", noRecent: "What you dictate will appear here.", saved: "Dictation saved.", micDenied: "The browser is not allowed to use the microphone.",
+    converting: "Writing", converted: "Converted", newNote: "New note", openPhrases: "See phrases and audio",
+    preferences: "Dictation settings", vocabulary: "Names and terms", phrasePause: "Pause between phrases",
+    autoCopy: "Copy when finished", commands: "Follow orders", keep: "Keep with its audio",
+    recent: "Recent", noRecent: "No dictations yet", saved: "Saved", micDenied: "The browser is not allowed to use the microphone.",
     micMissing: "No microphone was found.", micLost: "The microphone was disconnected.", missed: "One phrase could not be transcribed. It is in the saved audio.",
     edit_target_missing: "That text is not in the note.", edit_target_ambiguous: "That text appears more than once. Change it by hand.", edit_history_missing: "There is nothing to undo.",
-    edit_sentence_delete_disabled: "Deleting sentences is turned off.", edited: "Change applied.",
+    edit_sentence_delete_disabled: "Deleting sentences is turned off.", edited: "Changed",
     search: "Search what was said", dropTitle: "Drop a recording here", dropHelp: "Audio or video, even several hours long. It is transcribed on this computer.", chooseFiles: "Choose files",
-    uploading: (name, share) => `Uploading ${name} · ${share}%`, uploaded: count => count === 1 ? "Recording queued." : `${count} recordings queued.`,
-    noTranscripts: "There are no transcripts yet.", noMatches: "No transcript contains that.", back: "Back to transcripts", titleLabel: "Title", cancel: "Cancel",
-    retry: "Transcribe again", finalText: "Final text", copyText: "Copy text", download: "Download…", srt: "SRT subtitles", vtt: "WebVTT subtitles", txt: "Text",
-    json: "Timed phrases (JSON)", remove: "Delete", removed: "Transcript deleted.", restore: "Restore", replaceFind: "Change", replaceBy: "to",
-    replaceAll: "In the whole transcript", replaced: count => count === 1 ? "1 change." : `${count} changes.`, sendTo: "Send to", sendMinutes: "Meeting minutes (Talos)",
-    sendAtlas: "Project files (Atlas)", project: "Project", noProject: "No project", send: "Send", sending: "Sending…", sent: "Sent.",
-    sentTo: { talos: "Minutes in Talos", atlas: "File in Atlas" }, open: "Open", openFailed: "It could not be opened from the Hub.", noPhrases: "No phrases were recognised.",
+    uploading: (name, share) => `Uploading ${name}, ${share}%`, uploaded: count => count === 1 ? "1 recording queued" : `${count} recordings queued`,
+    noTranscripts: "No transcripts yet", noMatches: "Nobody said that", back: "Back", titleLabel: "Title", cancel: "Cancel",
+    retry: "Transcribe again", finalText: "Final text", copyText: "Copy text", download: "Download", srt: "SRT subtitles", vtt: "WebVTT subtitles", txt: "Text",
+    json: "Timed phrases (JSON)", remove: "Delete", removed: "Transcript deleted", restore: "Restore", replaceFind: "Where it says", replaceBy: "Put",
+    replaceAll: "Change in the whole transcript", replaced: count => count === 1 ? "1 change" : `${count} changes`, sendTo: "Send", sendMinutes: "Meeting minutes, Talos",
+    sendAtlas: "Project files, Atlas", project: "Project", noProject: "No project", send: "Send", sending: "Sending", sent: "Sent",
+    sentTo: { talos: "Minutes in Talos", atlas: "File in Atlas" }, open: "Open", openFailed: "It could not be opened from the Hub.", noPhrases: "No phrases were recognised",
     queued: "Queued", running: "Transcribing", done: "Ready", error: "Could not be transcribed", cancelled: "Cancelled", speaker: "Speaker",
     phraseText: "Phrase text", play: time => `Listen from ${time}`, more: "Phrase actions", merge: "Join with the next one", split: "Split at the cursor",
-    drop: "Remove this phrase", again: "Recognise again", againEs: "Recognise in Spanish", againEn: "Recognise in English", recognising: "Listening again…",
+    drop: "Remove this phrase", again: "Recognise again", againEs: "Recognise in Spanish", againEn: "Recognise in English", recognising: "Listening again",
     proposal: text => `Proposal: ${text || "no speech"}`, use: "Use it", dismiss: "Dismiss", splitHelp: "Place the cursor inside the phrase, between two words.",
     serviceDown: "The service is not responding. Open it from Hoard Hub.", speechDown: "Transcription is unavailable right now.", fragments: count => count === 1 ? "1 phrase" : `${count} phrases`,
-    source: { dictation: "Dictation", upload: "Recording", family: "From another app", agent: "From your agent" }, failed: "It could not be completed.",
+    source: { dictation: "Dictation", upload: "Recording", family: "From another app", agent: "From your agent" }, failed: "It could not be completed.", dropped: "Phrase removed", sound: "Audio",
+    addRecording: "Add recording",
+    details: "Details and settings",
+    theme: "Light or dark theme",
+    orders: "Orders it follows",
+    ordersList: [["“Scratch that”", "Removes the last phrase"], ["“Undo that”", "Brings back what was there"], ["“New line”, “new paragraph”", "Places the text"]],
+    replaceDo: "Change",
+    destination: "To",
+    whoSpeaks: "Who speaks",
+    volume: "Volume",
+    kind: "What it is",
+    length: "Length",
+    when: "Date",
+    file: "File",
+    phrases: "Phrases",
+    unnamed: "No name",
+    nameVoice: "Add a name",
+    from_: "Comes from",
+    today: "Today",
+    yesterday: "Yesterday",
+    countTranscripts: (n, time) => `${n === 1 ? "1 transcript" : `${n} transcripts`}, ${time}`,
+    countReadings: (n, time) => `${n === 1 ? "1 reading" : `${n} readings`}, ${time}`,
+    words: n => n === 1 ? "1 word" : `${n} words`,
+    speechReady: "Recognition ready",
+    speechWarming: "Recognition loading",
+    speechOff: "Recognition off",
+    voicesReady: "Reading voices ready",
+    voicesOff: "Reading voices not installed",
+    of: (at, total) => `${at} of ${total}`,
+    actListen: "Listen to it read aloud",
+    actDictate: "Start dictating",
+    actPlay: "Play or pause",
+    actUndo: "Undo the last change",
+    actVoice: "Change the voice",
   },
 };
 
@@ -158,3 +224,105 @@ export function showService(health) {
   el("service").hidden = !message;
   el("service").textContent = message;
 }
+
+/* ---- the family look ---- */
+
+const ICONS = {
+  micro: "M8 1.8a2 2 0 0 1 2 2v4a2 2 0 0 1-4 0v-4a2 2 0 0 1 2-2zM3.8 7.8a4.200 4.200 0 0 0 8.400 0M8 12v2.200", parar: "M4.500 4.500h7v7h-7z", play: "M5 3v10l8-5z", pausa: "M5.500 3v10M10.500 3v10",
+  atras: "M12 3.500 6.500 8l5.500 4.500zM4 3.500v9", adelante: "M4 3.500 9.500 8 4 12.500zM12 3.500v9", mas: "M8 3v10M3 8h10", volver: "M10 3.500 5.500 8l4.500 4.500", deshacer: "M5.500 3 2.500 6l3 3M2.800 6H9a4 4 0 0 1 0 8H6",
+  tema: "M8 2.500a5.500 5.500 0 1 0 0 11zM8 2.500a5.500 5.500 0 0 1 0 11", puntos: "M3.500 8h.1M8 8h.1M12.500 8h.1", audio: "M2 8h1.500M5 5v6M7.500 3v10M10 5.500v5M12.500 7v2M14 8h.1", copiar: "M5.500 5.500h8v8h-8zM10.500 5.500v-3h-8v8h3",
+  transcripcion: "M2.500 4h3M7.500 4h6M2.500 8h3M7.500 8h6M2.500 12h3M7.500 12h4", mezclador: "M4 2.500v11M8 2.500v11M12 2.500v11M2.500 9.500h3M6.500 5.500h3M10.500 10.500h3", volumen: "M2.500 6v4h2.500l3.500 3V3L5 6zM11 6a3 3 0 0 1 0 4M12.800 4a6 6 0 0 1 0 8",
+  ajustes: "M2.500 4.500h11M2.500 11.500h11M6 2.800v3.400M10.500 9.800v3.400",
+};
+
+export function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "ic");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(document.createElementNS("http://www.w3.org/2000/svg", "path"));
+  svg.firstChild.setAttribute("d", ICONS[name]);
+  return svg;
+}
+
+/** Put the icons and the texts of the page in the open language. */
+export function dress(root = document) {
+  for (const item of root.querySelectorAll("[data-ic]")) if (!item.querySelector(".ic")) item.prepend(icon(item.dataset.ic));
+  for (const item of root.querySelectorAll("[data-copy]")) item.textContent = t(item.dataset.copy);
+  for (const item of root.querySelectorAll("[data-aria]")) item.setAttribute("aria-label", t(item.dataset.aria));
+  for (const item of root.querySelectorAll("[data-title]")) { item.title = t(item.dataset.title); item.setAttribute("aria-label", item.title); }
+}
+
+export const iconButton = (name, label, run, className = "h-btn h-btn-0 h-btn-i") => {
+  const button = node("button", { type: "button", className, title: label, onclick: run }, icon(name));
+  button.setAttribute("aria-label", label);
+  return button;
+};
+
+/** What just happened, for a few seconds, with a way back. */
+export function toast(text, label, run) {
+  const line = node("div", { className: "h-toast h-suelto" }, node("span", { textContent: text }),
+    label ? node("button", { type: "button", className: "h-btn h-btn-0 h-btn-s", textContent: label, onclick: () => { line.remove(); run(); } }) : null);
+  line.setAttribute("role", "status");
+  el("toasts").replaceChildren(line);
+  setTimeout(() => line.remove(), 6000);
+}
+
+/** A menu beside a button: `[[text, run, disabled]]`. Arrows move, Escape closes. */
+export function menu(anchor, entries) {
+  document.querySelector(".h-menu")?.remove();
+  const box = node("div", { className: "h-menu h-suelto" }, ...entries.map(([text, run, disabled]) => {
+    const item = node("button", { type: "button", className: "h-fila", disabled: Boolean(disabled), onclick: () => { close(); run(); } }, node("span", { className: "h-crece", textContent: text }));
+    item.setAttribute("role", "menuitem");
+    return item;
+  }));
+  box.setAttribute("role", "menu");
+  const items = () => [...box.querySelectorAll("button:not(:disabled)")];
+  const outside = event => { if (!box.contains(event.target)) close(false); };
+  function close(focus = true) {
+    box.remove();
+    anchor.setAttribute("aria-expanded", "false");
+    removeEventListener("pointerdown", outside, true);
+    if (focus) anchor.focus({ preventScroll: true });
+  }
+  box.onkeydown = event => {
+    const at = items().indexOf(document.activeElement);
+    if (event.key === "Escape") close();
+    else if (event.key === "ArrowDown") items()[(at + 1) % items().length].focus();
+    else if (event.key === "ArrowUp") items().at(at - 1).focus();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  document.body.append(box);
+  const place = anchor.getBoundingClientRect(), size = box.getBoundingClientRect();
+  box.style.left = `${Math.max(8, Math.min(place.right - size.width, innerWidth - size.width - 8))}px`;
+  box.style.top = `${place.bottom + size.height + 8 > innerHeight ? Math.max(8, place.top - size.height - 4) : place.bottom + 4}px`;
+  anchor.setAttribute("aria-expanded", "true");
+  addEventListener("pointerdown", outside, true);
+  items()[0]?.focus({ preventScroll: true });
+}
+
+/** `[[label, value]]` as the two columns of a panel. */
+export const facts = rows => rows.filter(([, value]) => value).flatMap(([label, value]) => [node("dt", { textContent: label }), node("dd", { textContent: value, title: value })]);
+
+const day = value => new Date(value).toDateString();
+/** Rows under the day they belong to. */
+export function byDay(items, row, key = "created_at") {
+  const now = new Date(), before = new Date(now - 864e5);
+  let last = null;
+  return items.flatMap(item => {
+    const own = day(item[key]);
+    const rows = [row(item)];
+    if (own !== last) {
+      const name = own === day(now) ? t("today") : own === day(before) ? t("yesterday")
+        : new Date(item[key]).toLocaleDateString(locale === "es" ? "es-ES" : "en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(/[.,]/g, "");
+      rows.unshift(node("li", { className: "day", textContent: name.charAt(0).toUpperCase() + name.slice(1) }));
+    }
+    last = own;
+    return rows;
+  });
+}
+
+/** The mark that lets Space, Ctrl K and the tray work on a row. */
+export const asThing = (item, uri, title, type) => Object.assign(item.dataset, { hoardThing: uri, hoardTitle: title, hoardType: type });

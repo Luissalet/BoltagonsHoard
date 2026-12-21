@@ -46,7 +46,7 @@ cyrano-mcp = "cyrano_hoard.mcp:main"
 include = ["boltagon_hoard*", "cyrano_hoard"]
 
 [tool.setuptools.package-data]
-boltagon_hoard = ["static/*", "data/voice-reading.json", "data/reading-voices.json", "rules/speech_pronunciations.json", "hoard_link/_data/*.json", "hoard_link/ui/hoard-theme.css", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
+boltagon_hoard = ["static/*", "data/voice-reading.json", "data/reading-voices.json", "rules/speech_pronunciations.json", "hoard_link/_data/*.json", "hoard_link/ui/*", "hoard_link/ui/fonts/*", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
 
 [tool.setuptools.data-files]
 "share/boltagon-hoard" = ["faustus-plugin.json", "app-icon.png"]

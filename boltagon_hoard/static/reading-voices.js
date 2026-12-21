@@ -58,7 +58,7 @@ export function mountReadingVoices(client, getLanguage) {
     const available = data.engines.filter(engine => engine.available);
     el("list").replaceChildren(...data.voices.map(voice => {
       const row = document.createElement("tr");
-      const button = Object.assign(document.createElement("button"), { type: "button", textContent: t().play, disabled: !available.length || busy !== "" });
+      const button = Object.assign(document.createElement("button"), { type: "button", className: "h-btn h-btn-s", textContent: t().play, disabled: !available.length || busy !== "" });
       button.setAttribute("aria-label", `${t().play}: ${voice.name}`);
       button.onclick = () => void listen(voice.id);
       const cells = [voice.name, `${t()[voice.gender]}, ${t().ages[voice.age]}`, (locale() === "es" ? voice.traits_es : voice.traits).join(", ")];

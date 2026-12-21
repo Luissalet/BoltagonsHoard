@@ -17,6 +17,7 @@ from .contract import PersonId, Term
 from .hoard_link.agentkit import Tool, ann
 from .hoard_link.atomic import write_text_atomic
 from .hoard_link.fam_proposals import rehearsing
+from .sound import shape
 from .transcripts import MAX_MEDIA_BYTES, TranscriptLibrary, content_disposition, problem
 
 Language = Field(default=None, min_length=2, max_length=35)
@@ -382,6 +383,15 @@ def transcript_entry_points(library: TranscriptLibrary, preferences: PreferenceS
     def media(transcript_id: str):
         path, info = library.media_file(transcript_id)
         return FileResponse(path, media_type=info["mime"], headers={"Cache-Control": "no-cache"})
+
+    @router.get("/transcripts/{transcript_id}/shape")
+    def sound_shape(transcript_id: str):
+        path, _ = library.media_file(transcript_id)
+        try:
+            return shape(path, library.folder / "sound", transcript_id)
+        except Exception as exc:  # noqa: BLE001 - the page draws the phrases without it
+            raise problem("shape_unavailable", "The sound could not be drawn.", "No se ha podido dibujar el sonido.", 503,
+                          cause=type(exc).__name__) from exc
 
     @router.get("/transcripts/{transcript_id}/export")
     def export(transcript_id: str, format: str = "srt", speakers: bool = True):

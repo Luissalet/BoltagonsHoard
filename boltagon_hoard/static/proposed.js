@@ -26,7 +26,7 @@ const onlyPending = change => change.status === "pending";
 
 function buttons(change) {
   const act = (label, run) => {
-    const button = node("button", { type: "button", textContent: t(label), disabled: store.busy });
+    const button = node("button", { type: "button", className: label === "keepChange" ? "h-btn h-btn-s" : "h-btn h-btn-0 h-btn-s", textContent: t(label), disabled: store.busy });
     button.onclick = event => { event.stopPropagation(); run(); };
     return button;
   };
@@ -80,7 +80,7 @@ function paintStrip() {
   const { pending, total, kept, discarded } = open.counts;
   const ids = open.changes.filter(onlyPending).map(change => change.id);
   const act = (label, run, props = {}) => {
-    const button = node("button", { type: "button", textContent: t(label), disabled: store.busy, ...props });
+    const button = node("button", { type: "button", className: "h-btn h-btn-s", textContent: t(label), disabled: store.busy, ...props });
     button.onclick = run;
     return button;
   };
@@ -93,7 +93,7 @@ function paintStrip() {
     node("p", { className: "proposal-who" }, node("strong", { textContent: t("proposedBy")(open.agent || t("anAgent")) }), " ", node("span", { textContent: open.summary || open.request || "" })),
     node("span", { className: "proposal-count", textContent: pending ? t("changesLeft")(pending, total) : t("changesDone")(total) }),
     ...(pending ? [
-      act("previousChange", step(-1), { className: "icon-step", textContent: "↑", title: t("previousChange") }), act("nextChange", step(1), { className: "icon-step", textContent: "↓", title: t("nextChange") }),
+      act("previousChange", step(-1), { className: "h-btn h-btn-0 h-btn-s", textContent: "↑", title: t("previousChange"), ariaLabel: t("previousChange") }), act("nextChange", step(1), { className: "h-btn h-btn-0 h-btn-s", textContent: "↓", title: t("nextChange"), ariaLabel: t("nextChange") }),
       act("keepAll", () => store.decide({ keep: ids })), act("discardAll", () => store.decide({ discard: ids })),
     ] : []),
     ...(kept + discarded ? [act("undo", () => store.act([[`/${open.id}/undo`, {}, open.id]]))] : []),

@@ -97,6 +97,7 @@ export function mountPronunciations(client, getLanguage) {
     times = job.visemes.map(mark => mark.frame / job.sample_rate);
     strip.replaceChildren(...job.visemes.map(({ shape }, i) => {
       const button = document.createElement("button");
+      button.className = "h-btn";
       button.type = "button";
       const time = document.createElement("small");
       time.textContent = times[i].toFixed(2) + " s";

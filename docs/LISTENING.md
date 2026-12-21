@@ -11,7 +11,7 @@
 - `GET /api/listening/{id}/file?format=` da `mp3`, `m4b`, `opus`, `wav`, `srt`, `md` o `txt`.
 - Un reinicio continúa la lectura donde se quedó. Las lecturas borradas se recuperan durante 30 días.
 
-En la página **Escuchar**, un clic en una frase la reproduce. Con el foco fuera de un campo, `K` escucha o para, y las flechas pasan de frase.
+En la página **Escuchar**, un clic en una frase la reproduce. Con el foco fuera de un campo, `R` escucha o para, y las flechas pasan de frase. Cada voz se puede oír antes de elegirla, con la primera frase del texto.
 
 ## English
 
@@ -24,4 +24,4 @@ En la página **Escuchar**, un clic en una frase la reproduce. Con el foco fuera
 - `GET /api/listening/{id}/file?format=` gives `mp3`, `m4b`, `opus`, `wav`, `srt`, `md` or `txt`.
 - A restart goes on where the reading stopped. Deleted readings can be restored for 30 days.
 
-On the **Listen** page, clicking a phrase plays it. With the focus outside a field, `K` plays or pauses and the arrows move between phrases.
+On the **Listen** page, clicking a phrase plays it. With the focus outside a field, `R` plays or pauses and the arrows move between phrases. Every voice can be heard before choosing it, with the first sentence of the text.

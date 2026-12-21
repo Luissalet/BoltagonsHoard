@@ -1,8 +1,15 @@
-import { api, call, clock, copyText, el, locale, node, say, state, t } from "/core.js";
+/** One transcript: its sound, its phrases, who says them and where it goes. */
+import { api, call, clock, copyText, el, facts, iconButton, locale, menu, node, say, state, t, toast } from "/core.js";
 import { followProposals, phraseChanges, proposedForPhrase, proposedPhrases, proposedText, proposedTitle } from "/proposed.js";
+import { loadLibrary } from "/library.js";
+import { Wave } from "/wave.js";
 
+const RATES = [1, 1.25, 1.5, 2];
+const FORMATS = [["srt", "SRT"], ["vtt", "WebVTT"], ["txt", "TXT"], ["md", "Markdown"], ["json", "JSON"]];
 export const review = { data: null, player: null, timer: null, until: null };
+let wave;
 const base = () => `/api/transcripts/${review.data.id}`;
+const busy = data => ["queued", "running"].includes(data.status);
 
 async function act(path, method, body, message) {
   try {
@@ -12,6 +19,7 @@ async function act(path, method, body, message) {
     return result;
   } catch (error) {
     say("review-status", error.message, true);
+    toast(error.message);
     if (error.code === "revision_conflict") openReview(review.data.id);
     return null;
   }
@@ -19,12 +27,18 @@ async function act(path, method, body, message) {
 
 export async function openReview(id, target) {
   clearTimeout(review.timer);
+  el("review").hidden = !id;
+  el("review-tools").hidden = !id;
+  el("review-empty").hidden = Boolean(id);
+  if (!id) return;
   try {
     const data = await call(`/api/transcripts/${id}`, "GET");
-    if (state.view !== "t") return;
+    if (state.view !== "t" || state.id !== id) return;
     if (review.data?.id !== id) {
-      review.player = null;
+      review.player?.pause();
+      Object.assign(review, { player: null, sound: null, until: null });
       el("player").replaceChildren();
+      el("review-scroll").scrollTop = 0;
       say("review-status", "");
     }
     showReview(data);
@@ -32,19 +46,31 @@ export async function openReview(id, target) {
     if (target) {
       const phrase = data.segments.find(item => item.key === target.phrase)
         ?? data.segments.findLast(item => target.at !== null && item.start_ms <= target.at);
-      const row = phrase && el("phrases").querySelector(`[data-key="${CSS.escape(phrase.key)}"]`);
-      row?.scrollIntoView({ block: "center" });
-      row?.classList.add("current");
-      if (phrase && review.player) review.player.currentTime = phrase.start_ms / 1000;
+      if (phrase) {
+        rowOf(phrase.key)?.scrollIntoView({ block: "center" });
+        goTo(target.at !== null ? target.at / 1000 : phrase.start_ms / 1000);
+      }
     }
-    if (["queued", "running"].includes(data.status)) review.timer = setTimeout(() => openReview(id), 1500);
+    if (busy(data)) review.timer = setTimeout(() => openReview(id), 1500);
+    else if (review.wasBusy) loadLibrary();
+    review.wasBusy = busy(data);
   } catch (error) {
-    el("review-tools").hidden = true;
-    el("phrases").replaceChildren();
-    el("review-error").hidden = false;
-    el("review-error").querySelector("p").textContent = error.message;
-    el("review-retry").hidden = true;
+    review.data = null;
+    el("review").hidden = el("review-tools").hidden = true;
+    el("review-empty").hidden = false;
+    toast(error.message);
   }
+}
+
+const rowOf = key => el("phrases").querySelector(`[data-key="${CSS.escape(key)}"]`);
+
+/* ---- the sound ---- */
+
+function goTo(seconds) {
+  if (!review.player) return wave.move(seconds);
+  review.until = null;
+  review.player.currentTime = seconds;
+  follow();
 }
 
 function playPhrase(item) {
@@ -54,23 +80,69 @@ function playPhrase(item) {
   review.player.play().catch(() => {});
 }
 
-function mountPlayer(data) {
-  if (!data.media || review.player) return;
-  const kind = data.media.mime.startsWith("video/") ? "video" : "audio";
-  const player = review.player = node(kind, { controls: true, preload: "metadata", src: base() + "/media" });
-  player.ontimeupdate = () => {
-    const ms = player.currentTime * 1000;
-    if (review.until !== null && player.currentTime >= review.until + 0.1) {
-      review.until = null;
-      player.pause();
-    }
-    let current = null;
-    for (const item of review.data.segments) if (item.start_ms <= ms + 20) current = item.key;
-    for (const row of el("phrases").children) row.classList.toggle("current", row.dataset.key === current);
-  };
-  player.onseeking = () => { if (Math.abs(player.currentTime - (review.until ?? -1)) > 30) review.until = null; };
-  el("player").replaceChildren(player);
+const togglePlay = () => {
+  if (!review.player) return;
+  review.until = null;
+  review.player.paused ? review.player.play().catch(() => {}) : review.player.pause();
+};
+
+function step(by) {
+  const at = (review.player?.currentTime ?? 0) * 1000;
+  const items = review.data.segments;
+  const now = items.findLastIndex(item => item.start_ms <= at + 20);
+  const item = items[Math.min(items.length - 1, Math.max(0, now + by))];
+  if (item) goTo(item.start_ms / 1000);
 }
+
+function follow() {
+  const { player, data } = review;
+  if (!player || !data) return;
+  const seconds = player.currentTime;
+  if (review.until !== null && seconds >= review.until + 0.1) {
+    review.until = null;
+    player.pause();
+  }
+  wave.move(seconds);
+  el("wave-time").textContent = t("of")(clock(seconds * 1000), clock((player.duration || data.duration_ms / 1000 || 0) * 1000));
+  const current = data.segments.findLast(item => item.start_ms <= seconds * 1000 + 20)?.key;
+  if (current === review.current) return;
+  review.current = current;
+  for (const row of el("phrases").children) row.classList.toggle("current", row.dataset.key === current);
+  const row = current && !player.paused ? rowOf(current) : null;
+  const area = el("review-scroll").getBoundingClientRect(), box = row?.getBoundingClientRect();
+  if (box && (box.top < area.top + 20 || box.bottom > area.bottom - 60)) {
+    row.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }
+}
+
+async function mountPlayer(data) {
+  el("sound").hidden = !data.media && !data.segments.length;
+  el("wave-play").disabled = el("wave-back").disabled = el("wave-next").disabled = !data.media;
+  wave.show(review.sound, data.segments, (data.duration_ms ?? 0) / 1000);
+  if (!data.media) { el("wave-time").textContent = clock(data.duration_ms ?? 0); return wave.move(0); }
+  if (review.player) return;
+  const player = review.player = node(data.media.mime.startsWith("video/") ? "video" : "audio", { preload: "metadata", src: base() + "/media", volume: Number(el("wave-volume").value) });
+  player.playbackRate = Number(localStorage.getItem("boltagon.reviewRate")) || 1;
+  player.ontimeupdate = player.onloadedmetadata = follow;
+  const tick = () => { if (!player.paused) { follow(); requestAnimationFrame(tick); } };
+  player.onplay = player.onpause = () => {
+    el("wave-play").setAttribute("aria-pressed", String(!player.paused));
+    paintLabels();
+    tick();
+  };
+  player.onclick = togglePlay;
+  el("player").replaceChildren(player);
+  el("wave-play").setAttribute("aria-pressed", "false");
+  review.current = null;
+  wave.move(0);
+  const { id } = data;
+  const sound = await api(`/api/transcripts/${id}/shape`).catch(() => null);
+  if (review.data?.id !== id) return;
+  review.sound = sound;
+  wave.show(sound, review.data.segments, (review.data.duration_ms ?? 0) / 1000);
+}
+
+/* ---- the phrases ---- */
 
 function caretWord(box) {
   const selection = getSelection();
@@ -81,127 +153,141 @@ function caretWord(box) {
   return range.toString().trim().split(/\s+/).filter(Boolean).length;
 }
 
-function phraseRow(item) {
+function phraseRow(item, index, all) {
   const revision = () => review.data.revision;
   const path = `/segments/${encodeURIComponent(item.key)}`;
-  const time = node("button", { type: "button", className: "time", textContent: clock(item.start_ms), title: t("play")(clock(item.start_ms)), disabled: !review.data.media });
+  const time = node("button", { type: "button", className: "time", textContent: clock(item.start_ms), title: t("play")(clock(item.start_ms)), disabled: !review.data.media, onclick: () => playPhrase(item) });
   time.setAttribute("aria-label", t("play")(clock(item.start_ms)));
-  time.onclick = () => playPhrase(item);
-  const speaker = node("input", { className: "speaker", value: item.speaker ?? "", placeholder: t("speaker"), maxLength: 80 });
+  const speaker = node("input", { className: "speaker", value: item.speaker ?? "", placeholder: t("speaker"), maxLength: 80, title: item.speaker ?? "" });
   speaker.setAttribute("aria-label", t("speaker"));
   speaker.setAttribute("list", "speakers");
   speaker.onchange = () => act(path, "PATCH", { speaker: speaker.value, revision: revision() });
-  const text = node("div", { className: "text", textContent: item.text, contentEditable: "plaintext-only", spellcheck: true, lang: item.language || "" });
+  const text = node("div", { className: "text", textContent: item.text, contentEditable: "plaintext-only", spellcheck: false, lang: item.language || "" });
   text.dataset.key = item.key;
   text.setAttribute("role", "textbox");
   text.setAttribute("aria-label", t("phraseText"));
-  const save = () => {
-    const value = text.textContent.replace(/\s+/g, " ").trim();
-    if (value !== item.text) act(path, "PATCH", { text: value, revision: revision() });
-  };
+  text.onfocus = () => { text.spellcheck = true; };
   text.onkeydown = event => {
     if (event.key === "Enter") { event.preventDefault(); text.blur(); }
     if (event.key === "Escape") { text.textContent = item.text; text.blur(); }
   };
   text.onkeyup = text.onmouseup = () => { review.caret = { key: item.key, word: caretWord(text) }; };
-  text.onblur = save;
+  text.onblur = () => {
+    const value = text.textContent.replace(/\s+/g, " ").trim();
+    if (value !== item.text) act(path, "PATCH", { text: value, revision: revision() });
+  };
   const proposed = proposedForPhrase(item.key);
-  const said = node("div", { className: "said" }, node("div", { className: "who" }, speaker, ...proposed.speaker, ...proposed.times), proposedText(path.slice(1) + "/text", item.text) ?? text, ...proposed.removal);
+  const said = node("div", { className: "said" }, proposedText(path.slice(1) + "/text", item.text) ?? text, ...proposed.removal);
   const recognise = async language => {
-    const line = node("p", { className: "proposal", textContent: t("recognising") });
-    said.querySelector(".proposal")?.remove();
+    const line = node("p", { className: "proposed-swap", textContent: t("recognising") });
+    said.querySelector("p")?.remove();
     said.append(line);
     try {
       const answer = await call(base() + path + "/recognise", "POST", language ? { language } : {});
-      const use = node("button", { type: "button", textContent: t("use"), disabled: !answer.text });
-      use.onclick = () => act(path, "PATCH", { text: answer.text, language: answer.language, revision: revision() });
-      const dismiss = node("button", { type: "button", textContent: t("dismiss") });
-      dismiss.onclick = () => line.remove();
-      line.replaceChildren(node("span", { textContent: t("proposal")(answer.text) }), use, dismiss);
+      line.replaceChildren(node("ins", { textContent: answer.text || t("proposal")("") }),
+        node("button", { type: "button", className: "h-btn h-btn-s", textContent: t("use"), disabled: !answer.text, onclick: () => act(path, "PATCH", { text: answer.text, language: answer.language, revision: revision() }) }),
+        node("button", { type: "button", className: "h-btn h-btn-0 h-btn-s", textContent: t("dismiss"), onclick: () => line.remove() }));
     } catch (error) {
       line.textContent = error.message;
     }
   };
-  const more = node("details", { className: "more" });
-  const entry = (label, run, disabled = false) => {
-    const button = node("button", { type: "button", textContent: label, disabled });
-    button.onclick = () => { more.open = false; run(); };
-    return button;
-  };
-  const summary = node("summary", { textContent: "⋯" });
-  summary.setAttribute("aria-label", t("more"));
-  const last = review.data.segments.at(-1)?.key === item.key;
-  more.append(summary, node("div", { className: "menu" },
-    entry(t("again"), () => recognise(), !review.data.media),
-    entry(t(locale === "es" ? "againEn" : "againEs"), () => recognise(locale === "es" ? "en" : "es"), !review.data.media),
-    entry(t("merge"), () => act(path + "/merge", "POST", { revision: revision() }), last),
-    entry(t("split"), () => {
+  const more = iconButton("puntos", t("more"), () => menu(more, [
+    [t("again"), () => recognise(), !review.data.media],
+    [t(locale === "es" ? "againEn" : "againEs"), () => recognise(locale === "es" ? "en" : "es"), !review.data.media],
+    [t("merge"), () => act(path + "/merge", "POST", { revision: revision() }), index === all.length - 1],
+    [t("split"), () => {
       const word = review.caret?.key === item.key ? review.caret.word : 0;
-      if (!word || word >= item.text.split(" ").length) return say("review-status", t("splitHelp"), true);
+      if (!word || word >= item.text.split(" ").length) return toast(t("splitHelp"));
       act(path + "/split", "POST", { word, revision: revision() });
-    }),
-    entry(t("drop"), () => act(`${path}?revision=${revision()}`, "DELETE"))));
-  const row = node("li", { className: "phrase" }, time, said, more);
+    }],
+    [t("drop"), () => act(`${path}?revision=${revision()}`, "DELETE").then(done => done && toast(t("dropped"), t("undo"), () => act("/undo", "POST", {})))],
+  ]), "h-btn h-btn-0 h-btn-i more");
+  const row = node("li", { className: "phrase" }, time, node("div", { className: "who" }, speaker, ...proposed.speaker, ...proposed.times), said, more);
   row.dataset.key = item.key;
   row.dataset.phraseChange = phraseChanges(item.key);
+  row.classList.toggle("same", index > 0 && Boolean(item.speaker) && all[index - 1].speaker === item.speaker && !proposed.speaker.length && !proposed.times.length);
   row.classList.toggle("leaving", proposed.removal.length > 0);
+  row.classList.toggle("current", item.key === review.current);
   return row;
 }
 
 /** The phrases with what is proposed for them in its place. What somebody is typing is left alone. */
 function drawPhrases(data) {
-  if (document.activeElement?.closest?.("#phrases")?.contains(document.activeElement) && document.activeElement.matches("[contenteditable], input")) return;
+  if (document.activeElement?.closest?.("#phrases") && document.activeElement.matches("[contenteditable], input")) return;
   const added = proposedPhrases();
   const ghosts = after => added.filter(entry => entry.after === after).map(({ item, controls, id }) => {
-    const row = node("li", { className: "phrase arriving" }, node("span", { className: "time", textContent: clock(item.start_ms) }),
-      node("div", { className: "said" }, item.speaker ? node("span", { className: "speaker", textContent: item.speaker }) : null, node("ins", { textContent: item.text }), controls));
+    const row = node("li", { className: "phrase arriving" }, node("span", { className: "time", textContent: clock(item.start_ms) }), node("div", { className: "who" }, node("span", { className: "speaker", textContent: item.speaker ?? "" })),
+      node("div", { className: "said" }, node("ins", { textContent: item.text }), " ", controls));
     row.dataset.phraseChange = id;
     return row;
   });
-  el("phrases").replaceChildren(...ghosts(null), ...data.segments.flatMap(item => [phraseRow(item), ...ghosts(item.key)]));
+  el("phrases").replaceChildren(...ghosts(null), ...data.segments.flatMap((item, index, all) => [phraseRow(item, index, all), ...ghosts(item.key)]));
   const title = proposedTitle();
   el("review-title-change").hidden = !title.length;
   el("review-title-change").replaceChildren(...title);
   el("review-document-text").replaceChildren(proposedText("document", data.document) ?? data.document);
 }
 
+function drawVoices(data) {
+  const spoken = new Map();
+  for (const item of data.segments) spoken.set(item.speaker || "", (spoken.get(item.speaker || "") ?? 0) + item.end_ms - item.start_ms);
+  const total = [...spoken.values()].reduce((sum, value) => sum + value, 0) || 1;
+  el("voices-part").hidden = !data.segments.length || (spoken.size === 1 && spoken.has(""));
+  el("voices").replaceChildren(...[...spoken].map(([name, value]) => {
+    const field = node("input", { value: name, placeholder: t("nameVoice"), maxLength: 80 });
+    field.setAttribute("aria-label", `${t("speaker")}: ${name || t("unnamed")}`);
+    field.onchange = () => act("/replace", "POST", { find: name, replacement: field.value.trim(), speaker: true, revision: review.data.revision }, result => t("replaced")(result.replaced));
+    field.disabled = !name;
+    const bar = node("div", { className: "h-prog h-neutro" });
+    bar.style.setProperty("--v", value / total);
+    return node("li", {}, field, bar, node("small", { textContent: `${Math.round(value / total * 100)} %` }));
+  }));
+}
+
+const when = value => new Date(value).toLocaleString(locale === "es" ? "es-ES" : "en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).replace(/[.]/g, "");
+
 function showReview(data) {
   const typing = document.activeElement?.closest?.("#phrases, #review-title");
-  const active = ["queued", "running"].includes(data.status);
+  const active = busy(data);
   review.data = data;
-  el("review-title").value = document.activeElement === el("review-title") ? el("review-title").value : data.title;
-  el("review-meta").textContent = [
-    t("source")[data.source], data.duration_ms ? clock(data.duration_ms) : null, data.language, t("fragments")(data.segments_count), active ? null : data.media?.name,
-  ].filter(Boolean).join(" · ");
+  if (document.activeElement !== el("review-title")) el("review-title").value = data.title;
+  document.querySelector("#view-t").dataset.hoardThing = data.uri;
+  el("review-meta").replaceChildren(...facts([
+    [t("kind"), t("source")[data.source]], [t("length"), data.duration_ms ? clock(data.duration_ms) : null], [t("when"), when(data.created_at)],
+    [t("language"), { es: t("spanish"), en: t("english") }[data.language?.slice(0, 2)] ?? data.language], [t("phrases"), String(data.segments_count || "")], [t("file"), data.media?.name],
+  ]));
   el("review-progress").hidden = !active;
-  el("review-progress").querySelector("progress").value = data.progress;
-  el("review-progress").querySelector("span").textContent = `${t(data.status)} · ${Math.round(data.progress * 100)} %`;
+  el("review-progress").querySelector(".h-prog").style.setProperty("--v", data.progress);
+  el("review-progress").querySelector("span").textContent = `${t(data.status)}, ${Math.round(data.progress * 100)} %`;
   el("review-error").hidden = !["error", "cancelled"].includes(data.status);
   el("review-error").querySelector("p").textContent = [t(data.status), (locale === "es" && data.error?.message_es) || data.error?.message].filter(Boolean).join(". ");
   el("review-retry").hidden = !data.media;
   el("review-document").hidden = !data.document;
-  el("review-tools").hidden = active && !data.segments.length;
   el("review-undo").disabled = !data.can_undo || active;
+  el("review-copy").disabled = !data.document && !data.text;
   for (const id of ["replace-form", "send-form"]) el(id).hidden = active || !data.segments.length;
   mountPlayer(data);
+  drawVoices(data);
+  el("review-export").replaceChildren(...FORMATS.map(([format, label]) => {
+    const link = node("a", { className: "h-btn h-btn-s", href: `${base()}/export?format=${format}`, download: "", textContent: label, title: t(format) });
+    link.setAttribute("aria-disabled", String(active || (!data.segments.length && !["txt", "md"].includes(format))));
+    return link;
+  }), ...(data.media ? [node("a", { className: "h-btn h-btn-s", href: base() + "/media", download: data.media.name, textContent: t("sound") })] : []));
   el("sends").replaceChildren(...data.sends.map(sent => {
     const uri = sent.receipt.result?.uri;
-    const when = new Date(sent.created_at).toLocaleString(locale === "es" ? "es-ES" : "en-GB", { dateStyle: "short", timeStyle: "short" });
-    const link = node("button", { type: "button", textContent: t("open") });
-    link.onclick = () => openUri(uri);
-    return node("li", {}, `${t("sentTo")[sent.app] ?? sent.app} · ${when} `, uri ? link : null);
+    return node("li", {}, `${t("sentTo")[sent.app] ?? sent.app}, ${when(sent.created_at)}`,
+      uri ? node("button", { type: "button", className: "h-btn h-btn-0 h-btn-s", textContent: t("open"), onclick: () => openUri(uri) }) : null);
   }));
   el("phrases-empty").hidden = active || data.segments.length > 0 || Boolean(data.document);
   if (typing && active) return;
-  const names = node("datalist", { id: "speakers" }, ...[...new Set(data.segments.map(item => item.speaker).filter(Boolean))].map(value => node("option", { value })));
   el("speakers")?.remove();
-  el("review-tools").append(names);
+  el("review-tools").append(node("datalist", { id: "speakers" }, ...[...new Set(data.segments.map(item => item.speaker).filter(Boolean))].map(value => node("option", { value }))));
   drawPhrases(data);
 }
 
 async function openUri(uri) {
   const answer = await call("/api/transcripts/open", "POST", { uri }).catch(() => null);
-  if (!answer?.ok) say("review-status", t("openFailed"), true);
+  if (!answer?.ok) toast(t("openFailed"));
 }
 
 export async function loadProjects() {
@@ -211,30 +297,52 @@ export async function loadProjects() {
   el("send-project").value = items.some(item => item.id === chosen) ? chosen : "";
 }
 
+function paintLabels() {
+  const label = t(review.player && !review.player.paused ? "pause" : "listen");
+  Object.assign(el("wave-play"), { title: label }).setAttribute("aria-label", label);
+}
+
+export function renderReview() {
+  const rate = Number(localStorage.getItem("boltagon.reviewRate")) || 1;
+  el("wave-rate").replaceChildren(...RATES.map(value => {
+    const button = node("button", { type: "button", textContent: `${value.toLocaleString(locale)}×` });
+    button.setAttribute("aria-pressed", String(value === rate));
+    button.onclick = () => {
+      localStorage.setItem("boltagon.reviewRate", value);
+      if (review.player) review.player.playbackRate = value;
+      renderReview();
+    };
+    return button;
+  }));
+  paintLabels();
+  if (review.data) showReview(review.data);
+}
+
+export const reviewActions = { play: togglePlay, undo: () => act("/undo", "POST", {}), copy: () => copyText(review.data.document || review.data.text, "review-status") };
+
 export function mountReview() {
+  wave = new Wave(el("wave"), goTo);
   document.addEventListener("hoard-proposal-applied", ({ detail }) => { if (detail.uri === review.data?.uri) openReview(review.data.id); });
-  el("review-title").onchange = () => act("", "PATCH", { title: el("review-title").value });
-  el("review-copy").onclick = () => copyText(review.data.document || review.data.text, "review-status");
-  el("review-undo").onclick = () => act("/undo", "POST", {});
+  el("wave-play").onclick = togglePlay;
+  el("wave-back").onclick = () => step(-1);
+  el("wave-next").onclick = () => step(1);
+  el("wave-volume").oninput = () => { if (review.player) review.player.volume = Number(el("wave-volume").value); };
+  el("review-title").onchange = () => act("", "PATCH", { title: el("review-title").value }).then(loadLibrary);
+  el("review-title").onkeydown = event => { if (event.key === "Enter") el("review-title").blur(); };
+  el("review-copy").onclick = async () => { await reviewActions.copy(); toast(el("review-status").textContent); };
+  el("review-undo").onclick = reviewActions.undo;
   el("review-cancel").onclick = () => act("/cancel", "POST", {});
-  el("review-retry").onclick = async () => { const id = review.data.id; await act("/retry", "POST", {}); openReview(id); };
-  el("review-export").onchange = () => {
-    const format = el("review-export").value;
-    el("review-export").value = "";
-    if (format) node("a", { href: `${base()}/export?format=${format}`, download: "" }).click();
-  };
+  el("review-retry").onclick = async () => { const { id } = review.data; await act("/retry", "POST", {}); openReview(id); };
   el("review-delete").onclick = async () => {
     const { id } = review.data;
     if (!await act("", "DELETE")) return;
+    review.player?.pause();
     location.hash = "#/transcripciones";
-    const restore = node("button", { type: "button", textContent: t("restore") });
-    restore.onclick = async () => { await call(`/api/transcripts/${id}/restore`, "POST", {}); location.hash = `#/t/${id}`; };
-    el("upload-status").replaceChildren(t("removed") + " ", restore);
+    toast(t("removed"), t("restore"), async () => { await call(`/api/transcripts/${id}/restore`, "POST", {}); location.hash = `#/t/${id}`; });
   };
   el("replace-form").onsubmit = event => {
     event.preventDefault();
-    act("/replace", "POST", { find: el("replace-find").value.trim(), replacement: el("replace-by").value.trim(), revision: review.data.revision },
-      result => t("replaced")(result.replaced));
+    act("/replace", "POST", { find: el("replace-find").value.trim(), replacement: el("replace-by").value.trim(), revision: review.data.revision }, result => t("replaced")(result.replaced));
   };
   el("send-form").onsubmit = async event => {
     event.preventDefault();
@@ -243,7 +351,4 @@ export function mountReview() {
     await act("/send", "POST", { target: el("send-target").value, project_id: el("send-project").value || null }, t("sent"));
     el("send").disabled = false;
   };
-  document.addEventListener("click", event => {
-    for (const menu of document.querySelectorAll(".phrase .more[open]")) if (!menu.contains(event.target)) menu.open = false;
-  });
 }
