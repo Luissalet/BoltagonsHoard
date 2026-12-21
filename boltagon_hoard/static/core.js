@@ -2,6 +2,9 @@ import { DictationClient } from "/boltagon-client.js";
 
 export const copy = {
   es: {
+    keepChange: "Conservar", discardChange: "Descartar", keepAll: "Conservar todo", discardAll: "Descartar todo", previousChange: "Cambio anterior", nextChange: "Cambio siguiente",
+    proposedBy: who => `Propuesta de ${who}.`, anAgent: "un agente", changesLeft: (left, total) => left === 1 ? `Queda 1 cambio de ${total}` : `Quedan ${left} cambios de ${total}`,
+    changesDone: total => total === 1 ? "El cambio está decidido" : `Los ${total} cambios están decididos`,
     listen: "Escuchar", pause: "Pausa", pasteText: "Pega un texto para escucharlo", searchReadings: "Buscar en las lecturas", noReadings: "Todavía no hay lecturas.",
     noReadingMatches: "Ninguna lectura contiene eso.", readIt: "Leer", chooseDocument: "Elegir documento", documentHelp: "O suelta un PDF, DOCX, EPUB, HTML o Markdown.",
     voice: "Voz", femaleVoice: "De mujer", maleVoice: "De hombre", neutralVoice: "Neutras", speed: "Velocidad", chapters: "Capítulos", editText: "Editar texto",
@@ -37,6 +40,9 @@ export const copy = {
     source: { dictation: "Dictado", upload: "Grabación", family: "De otra aplicación", agent: "De tu agente" }, failed: "No se ha podido completar.",
   },
   en: {
+    keepChange: "Keep", discardChange: "Discard", keepAll: "Keep all", discardAll: "Discard all", previousChange: "Previous change", nextChange: "Next change",
+    proposedBy: who => `Proposed by ${who}.`, anAgent: "an agent", changesLeft: (left, total) => `${left} of ${total} changes left`,
+    changesDone: total => total === 1 ? "The change is decided" : `All ${total} changes are decided`,
     listen: "Listen", pause: "Pause", pasteText: "Paste a text to listen to it", searchReadings: "Search the readings", noReadings: "There are no readings yet.",
     noReadingMatches: "No reading contains that.", readIt: "Read", chooseDocument: "Choose a document", documentHelp: "Or drop a PDF, DOCX, EPUB, HTML or Markdown file.",
     voice: "Voice", femaleVoice: "Female", maleVoice: "Male", neutralVoice: "Neutral", speed: "Speed", chapters: "Chapters", editText: "Edit text",

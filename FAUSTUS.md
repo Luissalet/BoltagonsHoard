@@ -14,6 +14,7 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `transcript_create` | Keep a local recording (`path`), existing phrases or a text, and transcribe it with phrase times. `start_ms` and `end_ms` limit the interval; times are always those of the original |
 | `transcript_list` / `transcript_get` | Search the library and read phrases, speakers, final text and deliveries. `words: true` adds word intervals |
 | `transcript_edit` | `edit`, `merge`, `split`, `remove` or `recognise` a phrase by `key`; `replace` a name everywhere; `rename`, `undo`, `retry`, `cancel`, `delete` and `restore`. Pass `revision` to detect a concurrent change |
+| `proposal_open` / `proposal_add` / `proposal_ready` / `proposal_list` / `proposal_get` / `proposal_decide` / `proposal_undo` | Work on a transcript as a [proposal](docs/TRANSCRIPT-PROPOSALS.md): after `proposal_open`, `transcript_edit` keeps its corrections apart and reads show them, until the person keeps or discards each one |
 | `transcript_export` | Return SRT, WebVTT, text, Markdown or JSON phrases |
 | `transcript_send` | `target: "minutes"` sends the phrases to Talos; `target: "atlas"` files the recording and its phrases in `project_id` |
 | `timed_transcript` / `family_delivery_get` | Family handoff v1: transcribe an interval of an Atlas recording and file `{language, media, segments}` as JSON in the project. The same `request_id` returns the same receipt |

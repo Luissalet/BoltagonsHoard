@@ -2,6 +2,7 @@ import { client, copy, el, locale, setLocale, showService, state, t } from "/cor
 import { mountDictation, renderDictation } from "/dictate.js";
 import { loadLibrary, loadRecent, mountLibrary } from "/library.js";
 import { mountListening, renderListening, showListening } from "/listen.js";
+import { leaveProposals } from "/proposed.js";
 import { loadProjects, mountReview, openReview, review } from "/review.js";
 
 const PAGES = ["dictar", "transcripciones", "escuchar", "t"];
@@ -18,7 +19,7 @@ function route() {
     const current = link.dataset.view === (view === "t" ? "transcripciones" : view);
     current ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current");
   }
-  if (view !== "t") review.player?.pause();
+  if (view !== "t") { review.player?.pause(); leaveProposals(); }
   if (view === "dictar") loadRecent();
   if (view === "transcripciones") loadLibrary();
   if (view === "escuchar") showListening(id, at);

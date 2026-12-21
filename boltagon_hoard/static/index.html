@@ -121,8 +121,10 @@
       <p><a href="#/transcripciones" data-copy="back">Volver a las transcripciones</a></p>
       <div class="review-head">
         <input id="review-title" class="title-input" maxlength="200" aria-label="Título" data-aria="titleLabel">
+        <p id="review-title-change" class="proposed-line" hidden></p>
         <p id="review-meta" class="meta"></p>
       </div>
+      <div id="proposal-strip" class="proposal-strip" role="group" hidden></div>
       <div id="review-progress" class="progress" hidden><progress max="1" value="0"></progress><span role="status"></span>
         <button type="button" id="review-cancel" data-copy="cancel">Cancelar</button></div>
       <div id="review-error" class="problem" hidden><p></p><button type="button" id="review-retry" data-copy="retry">Volver a transcribir</button></div>

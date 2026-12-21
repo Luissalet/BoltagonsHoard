@@ -12,6 +12,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
 from threading import Event, RLock
 from time import monotonic, sleep
@@ -105,11 +106,15 @@ class TranscriptLibrary:
         self._cancel: dict[str, Event] = {}
         self._executor: ThreadPoolExecutor | None = None
         self._ready = False
+        self._shared: sqlite3.Connection | None = None
 
     # ---------------------------------------------------------------- storage --
     @contextmanager
     def _db(self):
         with self._lock:
+            if self._shared is not None:
+                yield self._shared
+                return
             if not self._ready:
                 self.media.mkdir(parents=True, exist_ok=True)
             db = sqlite3.connect(self.path, timeout=10)
@@ -141,6 +146,20 @@ class TranscriptLibrary:
                     yield db
             finally:
                 db.close()
+
+    @contextmanager
+    def tx(self):
+        """Everything this thread writes inside is one transaction, undone when the block raises."""
+        with self._db() as db:
+            nested = self._shared is not None
+            if not nested:
+                db.execute("BEGIN IMMEDIATE")
+                self._shared = db
+            try:
+                yield db
+            finally:
+                if not nested:
+                    self._shared = None
 
     def start(self) -> None:
         """Continue the work a restart interrupted and clear what was deleted a month ago."""
@@ -447,8 +466,7 @@ class TranscriptLibrary:
             item = segments[self._find(segments, key)]
             if text is not None:
                 item["text"] = " ".join(text.split())
-                if [word["word"] for word in item["words"]] != item["text"].split(" "):
-                    item["words"] = []
+                item["words"] = realigned(item["words"], item["text"], item["start_ms"], item["end_ms"])
             if speaker is not None:
                 item["speaker"] = speaker.strip()[:80]
             if language is not None:
@@ -497,6 +515,10 @@ class TranscriptLibrary:
             segments.pop(self._find(segments, key))
         return self._write(transcript_id, change, revision)
 
+    def add_segment(self, transcript_id: str, segment: dict, revision: int | None = None) -> dict:
+        """Put a phrase in its place in time."""
+        return self._write(transcript_id, lambda _, segments: segments.append({**segment, "words": segment.get("words") or []}), revision)
+
     def replace_segments(self, transcript_id: str, segments: list[dict], revision: int | None = None) -> dict:
         items = json.dumps(self._checked(segments), ensure_ascii=False)
         return self._write(transcript_id, lambda row, _: {"segments": items}, revision)
@@ -521,7 +543,8 @@ class TranscriptLibrary:
                     continue
                 changed = swap(item["text"])
                 if changed != item["text"]:
-                    item.update(text=" ".join(changed.split()), words=[])
+                    item["text"] = " ".join(changed.split())
+                    item["words"] = realigned(item["words"], item["text"], item["start_ms"], item["end_ms"])
             return None if speaker else {"document": swap(row["document"])}
 
         result = self._write(transcript_id, change, revision)
@@ -879,6 +902,35 @@ def short_title(text: str, limit: int = 64) -> str:
     if len(first) <= limit:
         return first or "—"
     return first[:limit + 1].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
+
+
+def realigned(words: list[dict], text: str, start_ms: int, end_ms: int) -> list[dict]:
+    """The times of a corrected phrase: each word that stays keeps its own, and the new ones share the gap they fill."""
+    tokens = text.split()
+    if not words or not tokens:
+        return []
+    result: list[dict] = []
+    for tag, a, b, c, d in SequenceMatcher(None, [word["word"] for word in words], tokens, autojunk=False).get_opcodes():
+        if tag == "equal":
+            result.extend(words[a:b])
+            continue
+        if tag == "delete":
+            continue
+        if a < b:
+            left, right = words[a]["start_ms"], words[b - 1]["end_ms"]
+        else:
+            left = result[-1]["end_ms"] if result else start_ms
+            right = words[b]["start_ms"] if b < len(words) else end_ms
+            if right - left < 60 * (d - c) and result:
+                # No silence to put them in: they share the time of the word before.
+                previous = result.pop()
+                left, right, c = previous["start_ms"], max(right, previous["end_ms"]), c - 1
+        total, used = sum(len(token) + 1 for token in tokens[c:d]), 0
+        for token in tokens[c:d]:
+            begin = left + (right - left) * used / total
+            used += len(token) + 1
+            result.append({"word": token, "start_ms": round(begin), "end_ms": round(left + (right - left) * used / total), "p": None})
+    return result
 
 
 def content_disposition(name: str) -> str:

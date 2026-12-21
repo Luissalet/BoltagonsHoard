@@ -35,6 +35,7 @@ from .contract import (
 from .hoard_link import skills, where
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool, make_agent_router, tool_catalog
 from .hoard_link.copilot import install_copilot
+from .hoard_link.fam_proposals import install_fastapi as install_proposals
 from .hoard_link.guard import FaustusOrigins, install_guard
 from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
@@ -52,6 +53,7 @@ from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .speech_stream import speech_stream_routes
 from .transcription import SpeechTranscription, Transcriber, require_text
+from .transcript_proposals import rehearse, transcript_proposals
 from .transcripts import TranscriptLibrary
 from .transcripts_api import PreferenceStore, transcript_entry_points
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
@@ -234,6 +236,7 @@ def create_app(
             yield
         finally:
             try:
+                proposals.close()
                 await run_in_threadpool(library.close)
                 await run_in_threadpool(files.close)
             except Exception:
@@ -450,7 +453,11 @@ def create_app(
             raise ProfileError("invalid_arguments", "Invalid voice profile request.",
                                "Solicitud de perfil de voz no válida.", issues=issues) from exc
 
+    proposals = transcript_proposals(folder, library)
+    rehearse(proposals, tools)
+    install_proposals(app, proposals)
     app.include_router(make_agent_router(
+        proposals=proposals,
         tools_fn=lambda: tool_catalog(tools), token_fn=lambda: token, app_name=name,
         call_fn=agent_call,
         audit_call=audit.record_call, skills=skills.auto(name, folder) or False,

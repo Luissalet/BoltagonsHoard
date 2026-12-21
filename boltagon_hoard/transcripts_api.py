@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .contract import PersonId, Term
 from .hoard_link.agentkit import Tool, ann
 from .hoard_link.atomic import write_text_atomic
+from .hoard_link.fam_proposals import rehearsing
 from .transcripts import MAX_MEDIA_BYTES, TranscriptLibrary, content_disposition, problem
 
 Language = Field(default=None, min_length=2, max_length=35)
@@ -219,6 +220,9 @@ def _phrases(segments: list[SegmentInput] | None) -> list[dict] | None:
 
 
 def edit_tool(library: TranscriptLibrary, args: TranscriptEdit) -> dict:
+    if rehearsing() and args.action in ("recognise", "retry", "cancel", "delete", "restore"):
+        raise problem("not_a_correction", f"{args.action} cannot be proposed. Repeat it with _mode: \"apply\".",
+                      f"{args.action} no se puede proponer. Repítelo con _mode: \"apply\".", 409)
     i, key, revision = args.transcript_id, args.key, args.revision
     if args.action == "edit":
         return library.edit(i, key, text=args.text, speaker=args.speaker, language=args.language, start_ms=args.start_ms,

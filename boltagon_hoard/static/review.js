@@ -1,4 +1,5 @@
 import { api, call, clock, copyText, el, locale, node, say, state, t } from "/core.js";
+import { followProposals, phraseChanges, proposedForPhrase, proposedPhrases, proposedText, proposedTitle } from "/proposed.js";
 
 export const review = { data: null, player: null, timer: null, until: null };
 const base = () => `/api/transcripts/${review.data.id}`;
@@ -27,6 +28,7 @@ export async function openReview(id, target) {
       say("review-status", "");
     }
     showReview(data);
+    followProposals(data.uri, () => { if (review.data?.id === id) drawPhrases(review.data); });
     if (target) {
       const phrase = data.segments.find(item => item.key === target.phrase)
         ?? data.segments.findLast(item => target.at !== null && item.start_ms <= target.at);
@@ -103,7 +105,8 @@ function phraseRow(item) {
   };
   text.onkeyup = text.onmouseup = () => { review.caret = { key: item.key, word: caretWord(text) }; };
   text.onblur = save;
-  const said = node("div", { className: "said" }, speaker, text);
+  const proposed = proposedForPhrase(item.key);
+  const said = node("div", { className: "said" }, node("div", { className: "who" }, speaker, ...proposed.speaker, ...proposed.times), proposedText(path.slice(1) + "/text", item.text) ?? text, ...proposed.removal);
   const recognise = async language => {
     const line = node("p", { className: "proposal", textContent: t("recognising") });
     said.querySelector(".proposal")?.remove();
@@ -140,7 +143,26 @@ function phraseRow(item) {
     entry(t("drop"), () => act(`${path}?revision=${revision()}`, "DELETE"))));
   const row = node("li", { className: "phrase" }, time, said, more);
   row.dataset.key = item.key;
+  row.dataset.phraseChange = phraseChanges(item.key);
+  row.classList.toggle("leaving", proposed.removal.length > 0);
   return row;
+}
+
+/** The phrases with what is proposed for them in its place. What somebody is typing is left alone. */
+function drawPhrases(data) {
+  if (document.activeElement?.closest?.("#phrases")?.contains(document.activeElement) && document.activeElement.matches("[contenteditable], input")) return;
+  const added = proposedPhrases();
+  const ghosts = after => added.filter(entry => entry.after === after).map(({ item, controls, id }) => {
+    const row = node("li", { className: "phrase arriving" }, node("span", { className: "time", textContent: clock(item.start_ms) }),
+      node("div", { className: "said" }, item.speaker ? node("span", { className: "speaker", textContent: item.speaker }) : null, node("ins", { textContent: item.text }), controls));
+    row.dataset.phraseChange = id;
+    return row;
+  });
+  el("phrases").replaceChildren(...ghosts(null), ...data.segments.flatMap(item => [phraseRow(item), ...ghosts(item.key)]));
+  const title = proposedTitle();
+  el("review-title-change").hidden = !title.length;
+  el("review-title-change").replaceChildren(...title);
+  el("review-document-text").replaceChildren(proposedText("document", data.document) ?? data.document);
 }
 
 function showReview(data) {
@@ -158,7 +180,6 @@ function showReview(data) {
   el("review-error").querySelector("p").textContent = [t(data.status), (locale === "es" && data.error?.message_es) || data.error?.message].filter(Boolean).join(". ");
   el("review-retry").hidden = !data.media;
   el("review-document").hidden = !data.document;
-  el("review-document-text").textContent = data.document;
   el("review-tools").hidden = active && !data.segments.length;
   el("review-undo").disabled = !data.can_undo || active;
   for (const id of ["replace-form", "send-form"]) el(id).hidden = active || !data.segments.length;
@@ -175,7 +196,7 @@ function showReview(data) {
   const names = node("datalist", { id: "speakers" }, ...[...new Set(data.segments.map(item => item.speaker).filter(Boolean))].map(value => node("option", { value })));
   el("speakers")?.remove();
   el("review-tools").append(names);
-  el("phrases").replaceChildren(...data.segments.map(phraseRow));
+  drawPhrases(data);
 }
 
 async function openUri(uri) {
@@ -191,6 +212,7 @@ export async function loadProjects() {
 }
 
 export function mountReview() {
+  document.addEventListener("hoard-proposal-applied", ({ detail }) => { if (detail.uri === review.data?.uri) openReview(review.data.id); });
   el("review-title").onchange = () => act("", "PATCH", { title: el("review-title").value });
   el("review-copy").onclick = () => copyText(review.data.document || review.data.text, "review-status");
   el("review-undo").onclick = () => act("/undo", "POST", {});
