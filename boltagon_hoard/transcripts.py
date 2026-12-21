@@ -195,6 +195,7 @@ class TranscriptLibrary:
             "id": row["id"], "uri": self.uri(row["id"]), "title": row["title"], "source": row["source"],
             "status": row["status"], "progress": round(row["progress"], 3), "error": json.loads(row["error"] or "null"),
             "language": row["language"], "duration_ms": row["duration_ms"], "segments_count": len(segments),
+            "speakers": list(dict.fromkeys(item["speaker"] for item in segments if item.get("speaker"))),
             "excerpt": text[:240], "media": media and {key: media.get(key) for key in ("name", "mime", "size_bytes")},
             "revision": row["revision"], "created_at": row["created_at"], "updated_at": row["updated_at"],
         }
@@ -294,7 +295,8 @@ class TranscriptLibrary:
             db.execute(
                 """INSERT INTO transcripts(id, title, source, status, progress, options, language, duration_ms, start_ms, end_ms,
                    media, document, segments, origin, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (transcript_id, (title or Path(name or (file.name if file else "")).stem or document.strip()[:60] or "—")[:200],
+                (transcript_id, (title or Path(name or (file.name if file else "")).stem
+                                 or short_title(" ".join((document or (items[0]["text"] if items else "")).split())))[:200],
                  source, "done" if ready else "queued", 1.0 if ready else 0.0,
                  json.dumps({**options.model_dump(exclude={"context"}), "initial_prompt": initial_prompt}, ensure_ascii=False),
                  "" if language == "auto" else language, duration_ms, start_ms, end_ms,
@@ -867,6 +869,16 @@ SEND_PROBLEMS = {
     "asset_too_large": ("The recording is larger than 512 MiB. Send the phrases without a project.",
                         "La grabación supera los 512 MiB. Envía las frases sin proyecto."),
 }
+
+
+def short_title(text: str, limit: int = 64) -> str:
+    """The first words of a text, never cut inside one. A short text is its own title."""
+    if 0 < len(text) <= limit:
+        return text
+    first = re.split(r"(?<=[.!?…:])\s", text, maxsplit=1)[0].rstrip(".…: ")
+    if len(first) <= limit:
+        return first or "—"
+    return first[:limit + 1].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
 
 
 def content_disposition(name: str) -> str:

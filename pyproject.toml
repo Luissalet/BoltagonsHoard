@@ -24,6 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+documents = ["pypdf>=5"]
 kokoro = ["kokoro-onnx==0.6.1"]
 lip-sync = ["espeakng-loader==0.2.4", "phonemizer==3.6.0"]
 speech = [

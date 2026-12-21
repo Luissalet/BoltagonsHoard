@@ -25,6 +25,10 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `reading_voices` / `reading_cast_suggest` | List the [voices for reading with a cast](docs/READING.md), or get a different voice per character from sex, age and personality as written in their cards |
 | `reading_prepare` / `reading_status` / `reading_forget` | Speak phrases ahead with `voice`, `delivery` and `session`. The result has a `clip` id per phrase, kept by text and voice |
 | `reading_export` / `reading_export_status` / `reading_export_cancel` | Join a chapter as WAV, MP3, M4B or Opus with SRT, labels and phrase times |
+| `listening_create` | Read a `text` (plain or Markdown) or a document `path` aloud and keep it to listen. Headings become chapters. `voice` takes an id from `reading_voices`, and `source` keeps the address it came from |
+| `listening_list` / `listening_get` | Search the readings, follow one (`state`, `done`, `total`) and get its chapters, place and audio path. `lines: true` adds every phrase with its time |
+| `listening_edit` | Change `title`, `text`, `voice`, `speed` or `position_ms`, or pass `action` to retry, cancel, delete or restore. Only the sentences that change are spoken again |
+| `listening_export` | Get a reading as MP3, M4B with chapters, Opus, WAV, SRT, Markdown or text |
 | `voice_profile_check_take` | Check and preview a take, with optional channel or solo intervals and noise reduction |
 | `voice_profile_create` | Save synthetic or self-recorded references, consent and per-app grants |
 | `voice_profile_list` | List profiles visible to supplied grants |
@@ -57,6 +61,6 @@ The voice engine sets a five-minute expiry for the single resident personal prom
 
 An error with `outcome_unknown` means submission might have reached the provider. The client keeps complete IDs it can read from a truncated Hub reply, including after an HTTP error status. Use the returned provider and any available job or request ID to check its state before resubmitting.
 
-Family pieces: `x-family.open` resolves `hoard://boltagon/transcript/{id}` (locators `phrase:{key}` and `ms:{time}`) to the review page, and `x-family.handoffs` declares `timed_transcript`. Dictation sessions of other apps stay in memory for 15 minutes.
+Family pieces: `x-family.open` resolves `hoard://boltagon/transcript/{id}` (locators `phrase:{key}` and `ms:{time}`) to the review page and `hoard://boltagon/reading/{id}` (locator `ms:{time}`) to the listening page, and `x-family.handoffs` declares `timed_transcript`. `x-family.materials` declares both as things: transcripts export Markdown, text, SRT, WebVTT and their recording; readings export audio, subtitles and text. Boltagon accepts any recording (`transcript_create`), text or document (`listening_create`). Dictation sessions of other apps stay in memory for 15 minutes.
 
 See the [dictation contract](docs/CONTRACT.md) for the result, exact field validation and HTTP integration.

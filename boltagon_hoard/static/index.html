@@ -20,6 +20,7 @@
       <nav class="toolbar views" aria-label="Secciones" data-aria="sections">
         <a href="#/dictar" data-view="dictar" data-copy="dictate">Dictar</a>
         <a href="#/transcripciones" data-view="transcripciones" data-copy="transcripts">Transcripciones</a>
+        <a href="#/escuchar" data-view="escuchar" data-copy="listen">Escuchar</a>
         <a href="/probar" id="try" data-copy="tryLabel">Probar</a>
         <button type="button" id="language" lang="en">English</button>
       </nav>
@@ -167,6 +168,70 @@
       <ol id="phrases" class="phrases"></ol>
       <p id="phrases-empty" class="empty" data-copy="noPhrases" hidden>No se ha reconocido ninguna frase.</p>
     </section>
+
+    <section id="view-escuchar" class="listening" aria-labelledby="listen-heading" hidden>
+      <div class="listen-side">
+        <div class="library-head">
+          <h1 id="listen-heading" data-copy="listen">Escuchar</h1>
+          <a href="#/escuchar" data-copy="newReading">Nueva</a>
+        </div>
+        <label><span class="visually-hidden" data-copy="searchReadings">Buscar en las lecturas</span><input type="search" id="listen-search"></label>
+        <ul id="listen-list" class="items"></ul>
+        <p id="listen-empty" class="empty" hidden></p>
+      </div>
+      <div class="listen-main">
+        <div id="listen-new" class="listen-new">
+          <label><span class="visually-hidden" data-copy="pasteText">Pega un texto para escucharlo</span><textarea id="listen-paste" rows="12"></textarea></label>
+          <div class="toolbar">
+            <button type="button" id="listen-add" class="primary" data-copy="readIt">Leer</button>
+            <label class="inline"><span data-copy="voice">Voz</span><select id="listen-new-voice"></select></label>
+            <input id="listen-file" class="visually-hidden" type="file" multiple accept=".txt,.md,.markdown,.html,.htm,.pdf,.docx,.odt,.rtf,.epub,.pptx">
+            <label for="listen-file" class="file-trigger" data-copy="chooseDocument">Elegir documento</label>
+          </div>
+          <p class="meta" data-copy="documentHelp"></p>
+          <p id="listen-new-status" class="meta" role="status"></p>
+        </div>
+        <div id="listen-open" class="listen-open" hidden>
+          <input id="listen-title" class="title-input" maxlength="200" aria-label="Título" data-aria="titleLabel">
+          <div class="toolbar listen-tools">
+            <p id="listen-meta" class="meta"></p>
+            <button type="button" id="listen-source" data-copy="openSource">Abrir el original</button>
+            <label class="inline"><span data-copy="voice">Voz</span><select id="listen-voice"></select></label>
+            <button type="button" id="listen-edit" data-copy="editText">Editar texto</button>
+            <label class="inline"><span class="visually-hidden" data-copy="download">Descargar…</span>
+              <select id="listen-download">
+                <option value="" data-copy="download">Descargar…</option>
+                <option value="mp3">MP3</option><option value="m4b">M4B</option><option value="opus">Opus</option><option value="wav">WAV</option>
+                <option value="srt" data-copy="srt">Subtítulos SRT</option><option value="md">Markdown</option><option value="txt" data-copy="txt">Texto</option>
+              </select>
+            </label>
+            <button type="button" id="listen-delete" data-copy="remove">Borrar</button>
+          </div>
+          <div id="listen-progress" class="progress" hidden><progress max="1" value="0"></progress><span role="status"></span>
+            <button type="button" id="listen-cancel" data-copy="cancel">Cancelar</button></div>
+          <div id="listen-problem" class="problem" hidden><p></p><button type="button" id="listen-retry" data-copy="again">Reintentar</button></div>
+          <p id="listen-status" class="meta" role="status"></p>
+          <div class="listen-page">
+            <div id="listen-text" class="listen-text"></div>
+            <div id="listen-editor" class="listen-editor" hidden>
+              <label><span class="visually-hidden" data-copy="editText">Editar texto</span><textarea id="listen-editor-text" rows="20"></textarea></label>
+              <div class="toolbar"><button type="button" id="listen-editor-save" class="primary" data-copy="saveText">Guardar</button>
+                <button type="button" id="listen-editor-cancel" data-copy="cancel">Cancelar</button></div>
+            </div>
+            <ol id="listen-chapters" class="listen-chapters" aria-label="Capítulos" data-aria="chapters" hidden></ol>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
+  <div id="player-bar" class="player-bar" hidden>
+    <button type="button" id="listen-back" data-aria="previousPhrase" aria-label="Frase anterior"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 6v12l-8-6zM6 6h2v12H6z"/></svg></button>
+    <button type="button" id="listen-play" class="play" aria-label="Escuchar"><svg class="to-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><svg class="to-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.500 5H17v14h-3.500z"/></svg></button>
+    <button type="button" id="listen-next" data-aria="nextPhrase" aria-label="Frase siguiente"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6v12l8-6zM16 6h2v12h-2z"/></svg></button>
+    <a id="player-title" href="#/escuchar"></a>
+    <div class="seek"><input id="listen-seek" type="range" min="0" step="10" data-aria="position" aria-label="Posición"><span id="listen-ticks"></span></div>
+    <output id="listen-time"></output>
+    <label><span class="visually-hidden" data-copy="speed">Velocidad</span><select id="listen-rate"></select></label>
+  </div>
 </body>
 </html>

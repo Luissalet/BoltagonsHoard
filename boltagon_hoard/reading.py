@@ -667,19 +667,18 @@ class ReadingStudio:
         audio = wav
         if job.format != "wav":
             audio = folder / f"{slug}.{job.format}"
-            info = folder / "chapters.ffmeta"
-            info.write_text(ffmetadata(job.title, chapters), encoding="utf-8", newline="\n")
-            codec = {"mp3": ["-c:a", "libmp3lame", "-b:a", "128k", "-id3v2_version", "3"],
-                     "m4b": ["-c:a", "aac", "-b:a", "96k", "-f", "mp4", "-movflags", "+faststart"],
-                     "opus": ["-c:a", "libopus", "-b:a", "48k"]}[job.format]
-            FFmpeg().run(["-i", str(wav), "-i", str(info), "-map", "0:a", "-map_metadata", "1", "-map_chapters", "1",
-                          *codec, str(audio)], duration_s=total / 1000)
-            info.unlink(missing_ok=True)
+            encode(wav, audio, title=job.title, chapters=chapters, duration_ms=total)
             wav.unlink(missing_ok=True)
         files = [("audio", audio), ("srt", folder / f"{slug}.srt"), ("labels", folder / f"{slug}.txt"), ("marks", folder / f"{slug}.json")]
         return {"duration_ms": total, "chapters": chapters, "files": [
             {"kind": kind, "name": path.name, "path": str(path), "bytes": path.stat().st_size,
              "url": f"/api/reading/exports/{job.id}/files/{kind}"} for kind, path in files]}
+
+    def export_clips(self, job_id: str) -> list[dict]:
+        """The phrases of an export in order, each with the state of its clip, to listen before it is joined."""
+        with self._condition:
+            return [self._view(self._clips[key]) if key in self._clips else self._stored(key)
+                    for _, key in self._find_export(job_id).lines]
 
     def close(self) -> None:
         self._stop.set()
@@ -692,6 +691,24 @@ class ReadingStudio:
 
 class PendingClip(Exception):
     """The phrase exists and is still being spoken."""
+
+
+CODECS = {
+    "mp3": ["-c:a", "libmp3lame", "-b:a", "128k", "-id3v2_version", "3"],
+    "m4b": ["-c:a", "aac", "-b:a", "96k", "-f", "mp4", "-movflags", "+faststart"],
+    "opus": ["-c:a", "libopus", "-b:a", "48k"],
+}
+
+
+def encode(wav: Path, target: Path, *, title: str, chapters: list[dict], duration_ms: int) -> None:
+    """Write ``wav`` in the format of the target's extension, with its title and its chapters."""
+    info = target.with_name(target.name + ".ffmeta")
+    info.write_text(ffmetadata(title, chapters), encoding="utf-8", newline="\n")
+    try:
+        FFmpeg().run(["-i", str(wav), "-i", str(info), "-map", "0:a", "-map_metadata", "1", "-map_chapters", "1",
+                      *CODECS[target.suffix.lstrip(".")], str(target)], duration_s=duration_ms / 1000)
+    finally:
+        info.unlink(missing_ok=True)
 
 
 def one_line(text: str) -> str:

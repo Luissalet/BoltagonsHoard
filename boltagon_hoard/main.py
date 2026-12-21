@@ -38,8 +38,11 @@ from .hoard_link.copilot import install_copilot
 from .hoard_link.guard import FaustusOrigins, install_guard
 from .hoard_link.service import health_router, install_spa
 from .hoard_link.tokens import check_bearer, read_or_create_token
+from . import family_materials
 from .hub_audit import HubAudit, env_enabled
 from .hub_client import NO_HUB, HubClient
+from .listening import ListeningLibrary
+from .listening_api import listening_entry_points
 from .longform import FileJobs, LongTranscriber
 from .pronunciations import PronunciationDictionaries
 from .resident_stt import ResidentSpeech, ResidentUnavailable
@@ -207,6 +210,7 @@ def create_app(
     )
     voice.load_conversations(folder / "voice-conversations.json")
     reading = ReadingStudio(folder, voice)
+    listening = ListeningLibrary(folder / "listening", reading)
     drain_voice = setting("TTS_DRAIN_ON_CLOSE") == "1"
 
     @asynccontextmanager
@@ -226,6 +230,7 @@ def create_app(
                     pass
             voice.start()
             await run_in_threadpool(library.start)
+            await run_in_threadpool(listening.start)
             yield
         finally:
             try:
@@ -233,6 +238,7 @@ def create_app(
                 await run_in_threadpool(files.close)
             except Exception:
                 log.warning("The transcript work did not stop cleanly", exc_info=True)
+            await run_in_threadpool(listening.close)
             await run_in_threadpool(reading.close)
             try:
                 await run_in_threadpool(voice.close, drain=drain_voice)
@@ -380,6 +386,8 @@ def create_app(
     app.include_router(voice_router)
     reading_router, reading_tools = reading_entry_points(reading, dictionaries)
     app.include_router(reading_router)
+    listening_router, listening_tools = listening_entry_points(listening)
+    app.include_router(listening_router)
     app.include_router(gateway.routes())
     capabilities = partial(audio_capabilities, name, speech, voice)
     app.include_router(audio_routes(speech, voice, capabilities))
@@ -418,7 +426,7 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + transcript_tools + pronunciation_tools + voice_tools + reading_tools + gateway.tools()
+    ) + transcript_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "id": APP_ID, "name": name, "audio_capabilities_url": CAPABILITIES_PATH,
@@ -477,5 +485,6 @@ def create_app(
             install_copilot(app, APP_ID, folder, app_name=name)
         except Exception:
             logging.getLogger(__name__).warning("Copilot could not be mounted", exc_info=True)
+    family_materials.install(app, library, listening)
     install_spa(app, STATIC, copilot=False)
     return app
