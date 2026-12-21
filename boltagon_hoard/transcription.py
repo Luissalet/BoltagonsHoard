@@ -15,12 +15,16 @@ from typing import Any
 from .contract import Audio, SpeechOptions, SpeechResult, SpeechTrace, SpeechWord, TimedSpeechResult
 from .hoard_link.agentkit import AppError
 from .hoard_link.paths import is_inside, unsafe_file
+from .processor_stt import ENGINE as PROCESSOR_ENGINE, MODEL as PROCESSOR_MODEL
+from .processor_stt import ProcessorSpeech, ProcessorUnavailable, language_of
 from .resident_stt import ResidentAttempt, ResidentSpeech, ResidentUnavailable
 
 MAX_AUDIO_BYTES = 12 * 1024 * 1024
 MAX_SHORT_AUDIO_SECONDS = 30
 TIMEOUT_S = 45.0
 RESIDENT_WAIT_S = 6.0
+# With the processor at hand, nobody waits for a GPU model that is still loading.
+COLD_RESIDENT_WAIT_S = 0.5
 MIME_SUFFIX = {
     "audio/aac": ".aac",
     "audio/flac": ".flac",
@@ -161,7 +165,7 @@ def add_pronunciation_hints(prompt: str, terms: Iterable[str]) -> str:
     return prompt
 
 
-def _hints(options: SpeechOptions, initial_prompt: str, words: dict[str, str]) -> tuple[str, str]:
+def _names(options: SpeechOptions, initial_prompt: str, words: dict[str, str]) -> list[str]:
     hints = [*words, *(term.strip() for term in options.vocabulary)]
     for key in ("contacts", "accounts"):
         records = options.context.get(key)
@@ -170,7 +174,11 @@ def _hints(options: SpeechOptions, initial_prompt: str, words: dict[str, str]) -
                 record["name"].strip() for record in records
                 if isinstance(record, dict) and isinstance(record.get("name"), str)
             )
-    hints.extend(term.strip() for term in initial_prompt.split(","))
+    return hints
+
+
+def _hints(options: SpeechOptions, initial_prompt: str, words: dict[str, str]) -> tuple[str, str]:
+    hints = [*_names(options, initial_prompt, words), *(term.strip() for term in initial_prompt.split(","))]
     hotwords = ", ".join(dict.fromkeys(term for term in hints if term))[:1000]
     prompt = add_pronunciation_hints(initial_prompt, words) if initial_prompt else hotwords
     return prompt, hotwords
@@ -211,14 +219,47 @@ class SpeechTranscription:
         self, resident: ResidentSpeech | None, common: Transcriber | None,
         *, cancel_common: Callable[[str], Any] | None = None, private_audio_root: Path | None = None,
         pronunciations: Callable[[str | None], dict[str, str]] | None = None,
+        processor: ProcessorSpeech | None = None,
     ):
         self.resident = resident
+        self.processor = processor
         self.common = common
         self.cancel_common = cancel_common
         self.private_audio_root = private_audio_root
         self.pronunciations = pronunciations
         # Long recordings give way while a person is dictating.
         self.last_live_at = float("-inf")
+
+    def _resident_ready(self) -> bool:
+        return self.resident is not None and self.resident.enabled and self.resident.health()["state"] in ("ready", "degraded")
+
+    def prepare(self) -> None:
+        """Somebody is about to speak: have a model in memory by the time they finish."""
+        if not self._resident_ready() and self.processor is not None and self.processor.available:
+            try:
+                self.processor.warm()
+            except ProcessorUnavailable:
+                pass    # the turn itself reports it
+
+    def _on_processor(self, source, options, names, start, trace, *, words, stop) -> SpeechResult:
+        assert self.processor is not None
+        try:
+            content = source.read_bytes() if isinstance(source, Path) else source
+        except OSError as exc:
+            raise _invalid_audio("The audio file cannot be read.") from exc
+        started = perf_counter()
+        try:
+            text, aligned, duration = self.processor.recognize(content, names=names, words=words, stop=stop)
+        except AppError as exc:
+            if exc.code == "decoder_unavailable":
+                raise ProcessorUnavailable("processor_decoder_unavailable") from exc
+            raise
+        end = perf_counter()
+        trace.route, trace.model = "processor", PROCESSOR_MODEL
+        trace.processor_ms = (end - started) * 1000
+        language = options.language.partition("-")[0].partition("_")[0].lower()
+        return _speech_result(aligned, text=text, language=language_of(text, language), duration_s=duration, trace=trace,
+                              ms=(end - start) * 1000, engine=PROCESSOR_ENGINE, model=PROCESSOR_MODEL, gpu=None)
 
     def audio_bytes(self, content: bytes, suffix: str, options: SpeechOptions, **settings) -> SpeechResult:
         return self._recognize(content, suffix, options, start=perf_counter(), **settings)
@@ -259,6 +300,9 @@ class SpeechTranscription:
         language = options.language.partition("-")[0].partition("_")[0].lower()
         words = self.pronunciations(options.person_id) if options.person_id and self.pronunciations else {}
         prompt, hotwords = _hints(options, initial_prompt, words)
+        processor = self.processor if self.processor is not None and self.processor.available else None
+        if processor is not None and not self._resident_ready():
+            resident_wait_s = min(resident_wait_s, COLD_RESIDENT_WAIT_S)
         cause = "resident_disabled"
         details = {}
         trace = SpeechTrace(route="unavailable", input_ms=(perf_counter() - start) * 1000)
@@ -302,6 +346,14 @@ class SpeechTranscription:
                                     ms=(end - start) * 1000, engine="faster-whisper",
                                     model=trace.model, gpu=trace.gpu)
         trace.fallback_reason = cause
+        if processor is not None:
+            try:
+                return self._on_processor(source, options, _names(options, initial_prompt, words), start, trace,
+                                          words=word_timestamps, stop=stop)
+            except ProcessorUnavailable as exc:
+                if stop is not None and stop.is_set():
+                    raise AppError("transcription_unavailable", "A newer request replaced this one.", status=503) from exc
+                trace.fallback_reason = f"{cause}, {exc}"
         if fallback and self.common is not None:
             family_start = perf_counter()
             remaining = max(0.5, timeout_s - (family_start - start))

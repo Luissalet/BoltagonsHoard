@@ -37,7 +37,7 @@
         {"type": ["audio", "video"], "tool": "transcript_create", "args": {"path": "$path", "title": "$title?"},
          "gives": {"kind": "transcript", "id": "id", "title": "title"},
          "does": {"es": "Transcribe la grabación por frases, con sus tiempos", "en": "Transcribes the recording as timed phrases"},
-         "time": "minutes", "needs": ["gpu"], "quality": "good",
+         "time": "minutes", "quality": "good",
          "wait": {"job": "id", "tool": "transcript_get", "args": {"transcript_id": "$job"}, "state": "status",
                   "done": ["done"], "failed": ["error", "cancelled"], "every_s": 3}},
         {"type": ["text/markdown", "text/plain"], "tool": "listening_create",

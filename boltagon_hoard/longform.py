@@ -18,6 +18,7 @@ import numpy as np
 from .contract import SpeechOptions
 from .hoard_link.agentkit import AppError
 from .hoard_link.media.stt import is_hallucination
+from .processor_stt import MODEL as PROCESSOR_MODEL
 from .transcription import SpeechTranscription
 
 RATE = 16_000
@@ -44,7 +45,7 @@ def _unreadable(exc: Exception | None = None) -> AppError:
         "details": {"message_es": "El fichero no contiene audio que se pueda decodificar."}})
 
 
-def pcm_blocks(source: Path, start_s: float = 0.0, end_s: float | None = None) -> Iterator[np.ndarray]:
+def pcm_blocks(source: Path | io.BytesIO, start_s: float = 0.0, end_s: float | None = None) -> Iterator[np.ndarray]:
     """Decode any supported media as mono 16 kHz samples, limited to ``[start_s, end_s)``."""
     try:
         import av
@@ -55,7 +56,7 @@ def pcm_blocks(source: Path, start_s: float = 0.0, end_s: float | None = None) -
     last = None if end_s is None else int(round(end_s * RATE))
     position = 0
     try:
-        with av.open(str(source)) as media:
+        with av.open(source if isinstance(source, io.BytesIO) else str(source)) as media:
             if not media.streams.audio:
                 raise _unreadable()
             resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
@@ -84,9 +85,9 @@ def pcm_blocks(source: Path, start_s: float = 0.0, end_s: float | None = None) -
         raise _unreadable(exc) from exc
 
 
-def _wav_blocks(source: Path, start_s: float, end_s: float | None, cause: Exception) -> Iterator[np.ndarray]:
+def _wav_blocks(source: Path | io.BytesIO, start_s: float, end_s: float | None, cause: Exception) -> Iterator[np.ndarray]:
     try:
-        with wave.open(str(source), "rb") as audio:
+        with wave.open(source if isinstance(source, io.BytesIO) else str(source), "rb") as audio:
             if audio.getframerate() != RATE or audio.getsampwidth() != 2 or audio.getnchannels() != 1:
                 raise AppError("decoder_unavailable", "Install the optional speech dependencies to read this file.",
                                status=503) from cause
@@ -186,6 +187,8 @@ class LongTranscriber:
 
     @property
     def available(self) -> bool:
+        if self.speech.processor is not None and self.speech.processor.available:
+            return True
         resident = self.speech.resident
         return resident is not None and resident.enabled and resident.health()["state"] not in (
             "disabled", "no_hub", "unavailable",
@@ -307,6 +310,7 @@ class _FileJob:
     progress: float = 0.0
     result: dict | None = None
     error: str = ""
+    error_es: str = ""
     cancel: Event = field(default_factory=Event)
     finished: Event = field(default_factory=Event)
     finished_at: float = 0.0
@@ -326,7 +330,11 @@ class FileJobs:
     def owns(self, job_id: str) -> bool:
         return job_id.startswith(self.prefix)
 
-    def submit(self, path: Path, *, language: str, initial_prompt: str, vad: bool, word_timestamps: bool) -> dict:
+    def submit(
+        self, path: Path, *, language: str, initial_prompt: str, vad: bool, word_timestamps: bool,
+        vocabulary: tuple[str, ...] = (), owned: bool = False,
+    ) -> dict:
+        """``owned``: the file is ours and goes when the work ends."""
         job = _FileJob(self.prefix + uuid4().hex[:12])
         with self._lock:
             limit = monotonic() - KEEP_JOBS_S
@@ -337,17 +345,19 @@ class FileJobs:
             self._jobs[job.id] = job
             if self._executor is None:
                 self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="boltagon-files")
-            self._executor.submit(self._run, job, path, language, initial_prompt, vad, word_timestamps)
+            self._executor.submit(self._run, job, path, SpeechOptions(language=language, vocabulary=list(vocabulary)),
+                                  initial_prompt, vad, word_timestamps, owned)
         return self.view(job.id)
 
-    def _run(self, job: _FileJob, path: Path, language: str, prompt: str, vad: bool, word_timestamps: bool) -> None:
+    def _run(self, job: _FileJob, path: Path, options: SpeechOptions, prompt: str, vad: bool, word_timestamps: bool,
+             owned: bool) -> None:
         try:
             if job.cancel.is_set():
                 raise Cancelled
             job.status = "running"
             total = media_seconds(path)
             result = self.transcriber.run(
-                path, SpeechOptions(language=language), initial_prompt=prompt, vad=vad, total_s=total, cancel=job.cancel,
+                path, options, initial_prompt=prompt, vad=vad, total_s=total, cancel=job.cancel,
                 on_progress=lambda fraction, _: setattr(job, "progress", fraction),
             )
             segments = []
@@ -358,15 +368,20 @@ class FileJobs:
                                          "word": word["word"], "p": word["p"]} for word in item["words"]]
                 segments.append(segment)
             job.result = {"language": result["language"], "duration_s": result["duration_s"], "text": result["text"],
-                          "segments": segments, "model": result["model"], "device": "cuda", "note": "", "stats": {}}
+                          "segments": segments, "model": result["model"], "note": "", "stats": {},
+                          "device": "cpu" if result["model"] == PROCESSOR_MODEL else "cuda"}
             job.status = "done"
         except Cancelled:
             job.status = "cancelled"
         except AppError as exc:
             job.status, job.error = "error", exc.message
+            details = exc.details.get("details")
+            job.error_es = str(details.get("message_es") or "") if isinstance(details, dict) else ""
         except Exception as exc:  # noqa: BLE001 - the job reports every failure
             job.status, job.error = "error", f"{type(exc).__name__}: {exc}"[:300]
         finally:
+            if owned:
+                path.unlink(missing_ok=True)
             job.finished_at = monotonic()
             job.finished.set()
 
@@ -376,11 +391,14 @@ class FileJobs:
             raise AppError("not_found", "This transcription job has expired or never existed.", status=404)
         if wait_s > 0:
             job.finished.wait(wait_s)
-        view = {"job_id": job.id, "status": job.status, "progress": round(job.progress, 3), "engine": "whisper"}
+        engine = "parakeet" if job.result is not None and job.result["model"] == PROCESSOR_MODEL else "whisper"
+        view = {"job_id": job.id, "status": job.status, "progress": round(job.progress, 3), "engine": engine}
         if job.status == "done" and job.result is not None:
             view.update(job.result, progress=1.0)
         if job.error:
             view["error"] = job.error
+            if job.error_es:
+                view["error_es"] = job.error_es
         return view
 
     def cancel(self, job_id: str) -> dict:

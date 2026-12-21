@@ -45,13 +45,17 @@ from .hub_client import NO_HUB, HubClient
 from .listening import ListeningLibrary
 from .destinations import Destinations, destination_entry_points
 from .listening_api import listening_entry_points
+from .live_turns import LiveTurns, live_turn_routes
 from .longform import FileJobs, LongTranscriber
+from .processor_stt import ProcessorSpeech
 from .pronunciations import PronunciationDictionaries
 from .resident_stt import ResidentSpeech, ResidentUnavailable
 from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
 from .rules.end_turn import EndTurnRequest, EndTurnResult, end_turn
 from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
+from .speech_files import speech_file_routes
+from .speech_models import SpeechModels
 from .speech_stream import speech_stream_routes
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .transcript_proposals import rehearse, transcript_proposals
@@ -178,6 +182,7 @@ def create_app(
     sessions: SessionStore | None = None, resident_stt: ResidentSpeech | None = None,
     rewrite_model: RewriteModel | None = None,
     resident_voice: ResidentVoice | None = None, hub_client: HubClient = NO_HUB,
+    processor_stt: ProcessorSpeech | None = None,
 ) -> FastAPI:
     folder = (data_dir or Path(setting("DATA_DIR") or PACKAGE.parent / "data")).expanduser().resolve()
     token_path = Path(setting("TOKEN_FILE") or folder / "mcp-token").expanduser().resolve()
@@ -187,6 +192,9 @@ def create_app(
     resident = resident_stt
     if resident is None and transcriber is None:
         resident = ResidentSpeech.from_env(folder, hub_client=hub_client)
+    processor = processor_stt
+    if processor is None and transcriber is None and resident_stt is None:
+        processor = ProcessorSpeech.from_env(folder)
     cancel_common = None
     if transcriber is None and hub_client.available:
         transcriber = partial(hub_client.transcribe, token=token)
@@ -194,7 +202,8 @@ def create_app(
     profiles = VoiceProfiles(folder / "voice-profiles", APP_ID)
     dictionaries = PronunciationDictionaries(folder / "pronunciations")
     speech = SpeechTranscription(resident, transcriber, cancel_common=cancel_common,
-                                 private_audio_root=profiles.folder, pronunciations=dictionaries.words)
+                                 private_audio_root=profiles.folder, pronunciations=dictionaries.words,
+                                 processor=processor)
     long_speech = LongTranscriber(speech)
     files = FileJobs(long_speech)
     library = TranscriptLibrary(
@@ -249,6 +258,8 @@ def create_app(
             finally:
                 if resident is not None:
                     await run_in_threadpool(resident.close)
+                if processor is not None:
+                    await run_in_threadpool(processor.close)
 
     app = FastAPI(title=name, version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.data_folder = folder
@@ -388,6 +399,21 @@ def create_app(
     app.include_router(transcript_router)
     app.include_router(pronunciation_router)
     app.include_router(speech_stream_routes(speech))
+    app.include_router(live_turn_routes(LiveTurns(speech)))
+    app.include_router(speech_file_routes(files, folder / "speech-files"))
+    models = SpeechModels(folder)
+
+    @app.get("/api/speech/models")
+    def speech_models() -> dict:
+        return models.view()
+
+    @app.post("/api/speech/models/{model_id}/install")
+    def install_model(model_id: str) -> dict:
+        try:
+            return models.install(model_id)
+        except KeyError as exc:
+            raise AppError("not_found", "Unknown speech model.", status=404) from exc
+
     app.include_router(voice_router)
     reading_router, reading_tools = reading_entry_points(reading, dictionaries)
     app.include_router(reading_router)
@@ -446,6 +472,7 @@ def create_app(
         "stt": resident.health() if resident else {
             "engine": "family", "model": None, "gpu": None, "warm": False, "state": "disabled",
         },
+        **({"stt_processor": processor.health()} if processor is not None else {}),
     }, family_health=audit.health))
     def agent_call(tool: str, args: dict) -> dict:
         try:

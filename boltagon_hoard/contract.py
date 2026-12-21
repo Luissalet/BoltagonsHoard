@@ -69,13 +69,14 @@ class SpeechRequest(SpeechOptions):
 
 
 class SpeechTrace(WireModel):
-    route: Literal["resident", "family", "unavailable"]
+    route: Literal["resident", "processor", "family", "unavailable"]
     fallback_reason: str | None = None
     model: str | None = None
     gpu: int | None = None
     input_ms: float = Field(ge=0)
     queue_ms: float | None = Field(default=None, ge=0)
     resident_ms: float | None = Field(default=None, ge=0)
+    processor_ms: float | None = Field(default=None, ge=0)
     family_ms: float | None = Field(default=None, ge=0)
 
 
@@ -84,7 +85,7 @@ class SpeechResult(WireModel):
     language: str
     duration_s: float | None = Field(ge=0, allow_inf_nan=False)
     ms: float = Field(ge=0, allow_inf_nan=False)
-    engine: Literal["faster-whisper", "family"]
+    engine: Literal["faster-whisper", "parakeet", "family"]
     model: str | None = None
     gpu: int | None = None
     trace: SpeechTrace

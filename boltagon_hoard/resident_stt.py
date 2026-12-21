@@ -144,7 +144,7 @@ class ResidentSpeech:
             setting("STT_MODEL_DIR") or data_dir / "models" / "whisper",
             GPU_INDEX if gpu == str(GPU_INDEX) else None,
             fallback_model=setting("STT_FALLBACK_MODEL", DEFAULT_FALLBACK_MODEL).strip(),
-            enabled=setting("STT_ENABLED", "1") != "0",
+            enabled=setting("STT_ENABLED", "1") != "0" and setting("STT_ENGINE", "auto").strip().lower() != "cpu",
             hub_client=hub_client,
         )
 

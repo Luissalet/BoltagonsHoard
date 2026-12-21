@@ -204,6 +204,9 @@ def audio_capabilities(name: str, speech: SpeechTranscription, voice: ResidentVo
         # Configured model names can be local paths. Publish the model label only.
         model = PureWindowsPath(status["model"]).name if status["model"] else None
         engines.append({"id": status["engine"], "model": model, "state": status["state"]})
+    if speech.processor is not None:
+        status = speech.processor.health()
+        engines.append({"id": status["engine"], "model": status["model"], "state": status["state"]})
     if speech.common is not None:
         engines.append({"id": "family", "state": "configured"})
     voice_health = voice.health()
