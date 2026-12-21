@@ -127,3 +127,14 @@ result.json
 *.[tT][aA][rR]
 *.[tT][gG][zZ]
 *.[gG][zZ]
+
+# Local notes, run output and databases: never published
+OBJETIVOS.md
+PENDIENTES.md
+*.db
+*.db-wal
+*.db-shm
+.claude/
+.codex/
+.agora/
+node_modules/
