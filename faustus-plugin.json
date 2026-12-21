@@ -14,6 +14,7 @@
     "subtitles"
   ],
   "x-family": {
+    "isolated_instance": {"data_env": "BOLTAGON_DATA_DIR", "port_env": "BOLTAGON_PORT", "token_env": "BOLTAGON_TOKEN_FILE"},
     "hosted": {"ok": false, "why": {"es": "Las voces se quedan cargadas en la gráfica.", "en": "The voices stay loaded on the graphics card."}},
     "copilot": true,
     "canonical_id": "boltagon",
