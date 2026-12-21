@@ -1,5 +1,6 @@
 /** The listening library: what is kept to listen, and the player that follows each phrase. */
 import { asThing, byDay, call, clock, el, facts, iconButton, locale, node, say, sendFile, state, t, toast } from "/core.js";
+import { showPlaces } from "/deliver.js";
 
 const audio = new Audio();
 audio.preload = "auto";
@@ -81,6 +82,7 @@ function show(data) {
     [t("from_"), data.source?.title ?? data.source?.uri?.split("/")[2]],
   ]));
   el("listen-source").hidden = !data.source?.uri;
+  showPlaces("listen-places", data.state === "done" ? data.uri : null, () => open.data.title);
   el("listen-progress").hidden = !busy(data);
   el("listen-progress").querySelector(".h-prog").style.setProperty("--v", data.done / Math.max(1, data.total));
   el("listen-progress").querySelector("span").textContent = t("preparing")(data.done, data.total);

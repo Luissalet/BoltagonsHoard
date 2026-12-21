@@ -248,6 +248,12 @@ class TranscriptLibrary:
                 f"SELECT * FROM transcripts WHERE {where} ORDER BY created_at DESC LIMIT ? OFFSET ?", (*values, limit, offset))]
         return {"items": [self._summary(row) for row in rows], "total": total}
 
+    def busy(self) -> bool:
+        if not self.path.exists():
+            return False
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM transcripts WHERE status IN ('queued','running') AND deleted_at IS NULL LIMIT 1").fetchone() is not None
+
     def media_file(self, transcript_id: str) -> tuple[Path, dict]:
         media = json.loads(self._row(transcript_id)["media"] or "null")
         if not media:
@@ -629,7 +635,9 @@ class TranscriptLibrary:
         else:
             text = row["document"] or self._paragraphs(segments, speakers)
             if kind == "md":
-                text = f"# {row['title']}\n\n{text}\n"
+                # The title that a note takes from its own first words would only repeat them.
+                own = row["source"] == "dictation" and text.startswith(row["title"].rstrip("…").rstrip())
+                text = f"{text}\n" if own else f"# {row['title']}\n\n{text}\n"
         name = re.sub(r"[^\w .-]+", "_", row["title"]).strip(" ._") or row["id"]
         return text, f"{name[:80]}.{kind}", EXPORTS[kind]
 

@@ -21,6 +21,7 @@ The standard library only; Starlette is imported inside :func:`install_fastapi`.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -44,6 +45,8 @@ GESTURES_PUBLIC_PATHS = (SCRIPT_PATH, THEME_PATH, INFO_PATH, *(FONTS_PATH + name
 #: The Hub's routes the page may reach through the app.
 GET_ALLOWED = re.compile(r"/api/(apps|open|(things|materials|tray|night|proposals)(/.*)?)")
 POST_ALLOWED = re.compile(r"/api/(search|open|apps/[^/]+/open|things/refresh|materials/(convert|convert/resume|redo)|tray/.*|night/.*|proposals/.*)")
+#: Routes that answer bytes (an image, a sound), where only the status can say that there are none.
+FILES = re.compile(r"/(asset|thumb|material|file|preview\.png)(/|$)")
 MAX_BODY = 90 * 1024 * 1024
 TAG = b'<script type="module" src="/api/family/gestures.js"></script>'
 _PASS = ("content-type", "content-length", "content-range", "accept-ranges", "content-disposition", "cache-control", "etag", "last-modified")
@@ -63,6 +66,10 @@ def _read(name: str) -> str:
         return (UI_DIR / name).read_text(encoding="utf-8")
     except OSError:
         return ""
+
+
+def etag(body: bytes) -> str:
+    return f'"{hashlib.sha1(body).hexdigest()[:20]}"'      # noqa: S324 - tells two versions apart, nothing else
 
 
 def font(name: str) -> Optional[bytes]:
@@ -181,7 +188,10 @@ def install_fastapi(app: Any, *, app_id: str = "", name: str = "", root: Union[s
 
     def text(read: Any, kind: str) -> Any:
         async def route(request: Any) -> Any:
-            return Response(read(), media_type=kind, headers={"Cache-Control": "no-cache"})
+            body = read().encode("utf-8")
+            mark = etag(body)
+            headers = {"Cache-Control": "no-cache", "ETag": mark}
+            return Response(status_code=304, headers=headers) if request.headers.get("if-none-match") == mark else Response(body, media_type=kind, headers=headers)
         return route
 
     async def info(request: Any) -> Any:
@@ -216,7 +226,8 @@ def install_fastapi(app: Any, *, app_id: str = "", name: str = "", root: Union[s
         status, got, answer = await asyncio.to_thread(ask_hub, request.method, target + ("?" + query if query else ""), body=body,
                                                       headers=headers, timeout=90.0 if slow else 30.0)
         if answer is None:
-            return JSONResponse({"ok": False, "reason": "hub_unavailable"}, status_code=503, headers={"Cache-Control": "no-store"})
+            # An answer the page reads, not a failure: a Hub that is off must not fill the console of every app. A file is.
+            return JSONResponse({"ok": False, "reason": "hub_unavailable"}, status_code=503 if FILES.search(path) else 200, headers={"Cache-Control": "no-store"})
 
         def chunks() -> Any:
             with answer:

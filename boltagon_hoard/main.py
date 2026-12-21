@@ -43,6 +43,7 @@ from . import family_materials
 from .hub_audit import HubAudit, env_enabled
 from .hub_client import NO_HUB, HubClient
 from .listening import ListeningLibrary
+from .destinations import Destinations, destination_entry_points
 from .listening_api import listening_entry_points
 from .longform import FileJobs, LongTranscriber
 from .pronunciations import PronunciationDictionaries
@@ -250,6 +251,7 @@ def create_app(
                     await run_in_threadpool(resident.close)
 
     app = FastAPI(title=name, version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.state.data_folder = folder
     app.state.request_voice_close = lambda force=False: voice.request_close(drain=drain_voice and not force)
 
     origins = [origin.strip() for origin in setting("WEB_ORIGINS").split(",") if origin.strip()]
@@ -391,6 +393,8 @@ def create_app(
     app.include_router(reading_router)
     listening_router, listening_tools = listening_entry_points(listening)
     app.include_router(listening_router)
+    destination_router, destination_tools = destination_entry_points(Destinations(hub_client, token, library, folder))
+    app.include_router(destination_router)
     app.include_router(gateway.routes())
     capabilities = partial(audio_capabilities, name, speech, voice)
     app.include_router(audio_routes(speech, voice, capabilities))
@@ -429,12 +433,12 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + transcript_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + gateway.tools()
+    ) + transcript_tools + destination_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "id": APP_ID, "name": name, "audio_capabilities_url": CAPABILITIES_PATH,
         "dictation_version": VERSION, "transcription": "resident-then-family" if resident else "family",
-        "rules_ready": rules_ready,
+        "rules_ready": rules_ready, "busy": library.busy() or listening.busy(),
         "tts": voice.health(),
         "voice_gateway": {"state": "configured" if hub_client.available else "no_hub",
                           "transcribe_provider": FILE_PROVIDER, "tts_provider": APP_ID,

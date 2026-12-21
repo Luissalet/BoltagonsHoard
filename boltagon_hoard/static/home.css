@@ -25,6 +25,9 @@ ul, ol { list-style: none; }
 .places a[aria-current="page"] { color: var(--hoard-tinta); background: linear-gradient(var(--hoard-tecla-alta), var(--hoard-tecla)); box-shadow: inset 0 1px 0 var(--hoard-filo), 0 0 0 1px var(--hoard-borde); }
 .places i { display: none; }
 
+/* notices rise over the recorder and the player */
+:root { --sube: 62px; }
+
 /* left column */
 .h-app > .h-lateral { padding: 10px 8px; }
 .h-lateral > section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
@@ -139,6 +142,12 @@ ul, ol { list-style: none; }
 .sends li { display: flex; align-items: center; justify-content: space-between; min-height: 28px; gap: 8px; }
 .formats { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
 .formats a[aria-disabled="true"] { pointer-events: none; color: var(--hoard-tinta-off); background: none; box-shadow: 0 0 0 1px var(--hoard-linea); }
+.ways { margin: 0 -8px; }
+.ways .h-fila { width: 100%; }
+.ways b { font-weight: 500; }
+.ways b, .ways small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ways small { margin-left: auto; flex: 0 1 auto; padding-left: 10px; font-size: var(--hoard-f0); color: var(--hoard-tinta-3); }
+.order-strip { flex-wrap: wrap; gap: 6px; }
 .panel-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px; border-top: 1px solid var(--hoard-linea); }
 .chapters .h-fila { height: 27px; }
 
@@ -176,6 +185,7 @@ ul, ol { list-style: none; }
 
 @media (max-width: 760px) {
   .only-small:not([hidden]) { display: inline-flex !important; }
+  #language-slot.only-small { display: grid !important; }
   .no-small, #language { display: none !important; }
   .h-app { grid-template: "b" 48px "c" minmax(0, 1fr) "n" calc(54px + env(safe-area-inset-bottom)) / minmax(0, 1fr); }
   .h-app > .h-barra { padding: 0 4px 0 14px; }
@@ -192,7 +202,10 @@ ul, ol { list-style: none; }
   .partial { padding-inline: 16px; }
   .capture { grid-template-columns: auto minmax(0, 1fr); height: 64px; }
   .capture-text { display: none; }
+  :root { --sube: 116px; }
   .h-herr { gap: 6px; padding: 0 10px; }
+  #view-dictar .h-herr { flex-wrap: wrap; height: auto; min-height: 52px; padding: 6px 10px; }
+  #note-style { flex: 1; min-width: 118px; }
   .h-herr .status-line:empty { display: none; }
   #wave { height: 112px; }
   #wave-back, #wave-next { display: none; }

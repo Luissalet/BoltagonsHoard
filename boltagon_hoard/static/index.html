@@ -76,8 +76,10 @@
         <p id="note-status" class="h-crece status-line" role="status"></p>
         <a id="note-open" class="h-btn h-btn-0" href="#/transcripciones" data-copy="openPhrases" hidden>Ver frases y audio</a>
         <button type="button" id="note-undo" class="h-btn h-btn-0 h-btn-i" data-ic="deshacer" data-title="undo"></button>
+        <button type="button" id="note-take" class="h-btn" aria-haspopup="menu" data-copy="takeTo">Llevar a</button>
         <button type="button" id="note-copy" class="h-btn" data-copy="copy">Copiar</button>
       </div>
+      <div id="note-order" class="h-aviso order-strip" role="group" hidden></div>
       <div class="note-page"><textarea id="note-text" spellcheck="true" data-aria="noteText" data-look="content"></textarea></div>
       <p id="note-partial" class="partial"></p>
       <div class="capture">
@@ -162,6 +164,7 @@
     <section data-page="dictar" class="page">
       <div class="h-panel-cab" data-copy="preferences">Ajustes del dictado</div>
       <div class="h-rueda pad">
+        <div id="language-slot" class="h-dato only-small"><label for="note-language" data-copy="language">Idioma</label></div>
         <div class="h-dato top"><label for="vocabulary" data-copy="vocabulary">Nombres y términos</label><textarea id="vocabulary" class="h-campo" rows="5" spellcheck="false" data-look="content"></textarea></div>
         <div class="h-dato"><label for="pause" data-copy="phrasePause">Pausa entre frases</label><span class="with-value"><input id="pause" class="h-des" type="range" min="400" max="2500" step="100"><output id="pause-value"></output></span></div>
         <label class="switch"><span data-copy="autoCopy">Copiar al terminar</span><input type="checkbox" id="auto-copy" class="h-int"></label>
@@ -181,6 +184,7 @@
           <label class="h-dato"><span data-copy="replaceBy">Poner</span><input id="replace-by" class="h-campo" maxlength="200"></label>
           <div class="h-pie tight"><button type="submit" class="h-btn" data-copy="replaceDo">Cambiar</button></div>
         </form>
+        <div id="review-places" hidden></div>
         <form id="send-form"><h3 class="part" data-copy="sendTo">Enviar</h3>
           <label class="h-dato"><span data-copy="destination">A</span><select id="send-target" class="h-sel">
             <option value="minutes" data-copy="sendMinutes">Acta de reunión, Talos</option>
@@ -207,6 +211,7 @@
         <div id="listen-chapters-part"><h3 class="part" data-copy="chapters">Capítulos</h3><ol id="listen-chapters" class="chapters"></ol></div>
         <h3 class="part" data-copy="download">Descargar</h3>
         <div id="listen-download" class="formats"></div>
+        <div id="listen-places" hidden></div>
       </div>
       <div class="panel-foot"><button type="button" id="listen-delete" class="h-btn h-btn-0 h-btn-x" data-copy="remove">Borrar</button><span class="h-crece"></span><button type="button" id="listen-source" class="h-btn" data-copy="openSource" hidden>Abrir el original</button></div>
     </section>

@@ -21,6 +21,15 @@ def clock(ms: int | None) -> str:
     return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
 
 
+def followed(block: dict, lines: list[dict], chapters: list[dict] = ()) -> dict:
+    """Sound whose words can be followed: a line is lit while it is heard, and it can be jumped to."""
+    told = [{"at": round(item["start_ms"] / 1000, 2), "to": round(item["end_ms"] / 1000, 2),
+             **({"who": item["speaker"]} if item.get("speaker") else {}), "text": item["text"]}
+            for item in lines if item.get("end_ms") and item["end_ms"] > item.get("start_ms", 0)]
+    marks = [{"at": round(item["start_ms"] / 1000, 2), "title": item["title"]} for item in chapters if item.get("title")]
+    return {**block, **({"lines": told} if told else {}), **({"chapters": marks} if marks else {})}
+
+
 def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
     def recorded(info: dict) -> list[str]:
         """The formats a transcript can be exported to: only the ones with sound when it has a recording."""
@@ -66,15 +75,15 @@ def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
                 blocks = []
                 try:
                     path, media = transcripts.media_file(ref.id)
-                    blocks.append(fm.video(path, seconds=(view["duration_ms"] or 0) / 1000) if media["mime"].startswith("video/")
-                                  else fm.audio(path))
+                    sound = fm.video(path, seconds=(view["duration_ms"] or 0) / 1000) if media["mime"].startswith("video/") else fm.audio(path)
+                    blocks.append(followed(sound, view["segments"]))
                 except AppError:
                     pass
                 text = view["document"] or transcripts.export(ref.id, "txt")[0]
                 return [*blocks, *([fm.text(text)] if text.strip() else [])]
             if ref.kind == "reading":
                 view = listening.view(ref.id, text=True)
-                sound = [fm.audio(listening.audio(ref.id), seconds=view["duration_ms"] / 1000)] if view["state"] == "done" else []
+                sound = [followed(fm.audio(listening.audio(ref.id), seconds=view["duration_ms"] / 1000), view["lines"], view["chapters"])] if view["state"] == "done" else []
                 return [*sound, fm.text(view["text"], format="markdown")]
         except AppError:
             return None

@@ -27,6 +27,18 @@ class HubClient:
             raise RuntimeError("No Hub configured")
         return lease(hub_url=self.url, **options)
 
+    def request(self, path: str, body: dict[str, Any] | None = None, *, token: str, timeout: float = 15) -> dict:
+        """One question or order to the Hub itself. Its own refusals keep their status, message and details."""
+        if not self.available:
+            raise AppError("no_hub", "No Hub configured / Sin Hub", status=503)
+        status, answer, reason = fetch_detailed(self.url.rstrip("/") + path, body, timeout=timeout, headers={"Authorization": f"Bearer {token}"})
+        if status is None or not isinstance(answer, dict):
+            raise AppError("timeout" if reason == "timeout" else "hub_down", "The Hub does not answer. / El Hub no responde.", status=503)
+        if status >= 400 or answer.get("ok") is False:
+            raise AppError(str(answer.get("reason") or "hub_refused"), str(answer.get("error") or "The Hub refused it. / El Hub no lo admite."),
+                           status=status if status >= 400 else 409, details={key: answer[key] for key in ("types", "blocked") if key in answer})
+        return answer
+
     def start_app(self, app: str, *, token: str) -> bool:
         """Ask the Hub to open a family app. ``False`` when the Hub did not accept it."""
         if not self.available:

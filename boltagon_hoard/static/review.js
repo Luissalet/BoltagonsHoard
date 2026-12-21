@@ -1,5 +1,6 @@
 /** One transcript: its sound, its phrases, who says them and where it goes. */
 import { api, call, clock, copyText, el, facts, iconButton, locale, menu, node, say, state, t, toast } from "/core.js";
+import { showPlaces } from "/deliver.js";
 import { followProposals, phraseChanges, proposedForPhrase, proposedPhrases, proposedText, proposedTitle } from "/proposed.js";
 import { loadLibrary } from "/library.js";
 import { Wave } from "/wave.js";
@@ -262,6 +263,7 @@ function showReview(data) {
   el("review-error").hidden = !["error", "cancelled"].includes(data.status);
   el("review-error").querySelector("p").textContent = [t(data.status), (locale === "es" && data.error?.message_es) || data.error?.message].filter(Boolean).join(". ");
   el("review-retry").hidden = !data.media;
+  showPlaces("review-places", !active && (data.document || data.segments.length) ? data.uri : null, () => review.data.title);
   el("review-document").hidden = !data.document;
   el("review-undo").disabled = !data.can_undo || active;
   el("review-copy").disabled = !data.document && !data.text;

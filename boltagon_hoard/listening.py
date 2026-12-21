@@ -167,6 +167,12 @@ class ListeningLibrary:
                 f"SELECT * FROM readings WHERE {where} ORDER BY updated_at DESC LIMIT ? OFFSET ?", (*values, limit, offset))]
         return {"items": [self._summary(row) for row in rows], "total": total}
 
+    def busy(self) -> bool:
+        if not self.path.exists():
+            return False
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM readings WHERE state IN ('queued','speaking') AND deleted_at IS NULL LIMIT 1").fetchone() is not None
+
     def _phrases(self, row: dict) -> list[Phrase]:
         return phrases(row["text"], title=row["title"])
 

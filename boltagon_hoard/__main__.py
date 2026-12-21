@@ -3,8 +3,9 @@
 import logging
 import sys
 
-from . import DEFAULT_PORT, SERVICE, display_name
+from . import APP_ID, DEFAULT_PORT, SERVICE, display_name
 from .config import forward_legacy_settings, setting
+from .hoard_link import family
 from .hoard_link._hubclient import hub_url
 from .hoard_link.service import run_main
 from .hub_client import HubClient
@@ -65,7 +66,11 @@ def main() -> int:
     from .main import create_app
 
     def production_app(port: int):
-        return create_app(port=port, hub_client=HubClient(hub_url()))
+        hub = hub_url()
+        app = create_app(port=port, hub_client=HubClient(hub))
+        # The tray, the look and the conversions of the page reach the Hub with this app's own token.
+        family.configure(APP_ID, str(app.state.data_folder), hub=hub)
+        return app
 
     return run_main(
         service=SERVICE, package="boltagon_hoard", default_port=DEFAULT_PORT,
