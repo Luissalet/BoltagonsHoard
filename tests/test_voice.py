@@ -371,7 +371,7 @@ def test_versioned_routes_and_family_mcp_tools(make_voice, tmp_path, monkeypatch
             assert url == origin + "/api/agent/tools"
             return client.get(urlsplit(url).path).json()
 
-        async def post(url, payload, headers, timeout):
+        async def post(url, payload, headers, timeout, *_):
             assert url == origin + "/api/agent/call"
             response = await asyncio.to_thread(client.post, urlsplit(url).path, json=payload, headers=headers)
             return response.status_code, response.json(), response.text

@@ -322,7 +322,7 @@ def test_mcp_catalogue_and_agent_call_with_in_memory_transport(tmp_path, monkeyp
         def get(url, _timeout):
             return client.get(urlsplit(url).path).json()
 
-        async def post(url, payload, headers, _timeout):
+        async def post(url, payload, headers, _timeout, *_):
             response = client.post(urlsplit(url).path, json=payload, headers=headers)
             return response.status_code, response.json(), response.text
 

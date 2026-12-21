@@ -300,7 +300,7 @@ def test_mcp_gateway_preserves_job_receipt_and_submission_uncertainty(open_gatew
         def get(url, _timeout):
             return http.get(urlsplit(url).path).json()
 
-        async def post(url, payload, headers, _timeout):
+        async def post(url, payload, headers, _timeout, *_):
             response = http.post(urlsplit(url).path, json=payload, headers=headers)
             return response.status_code, response.json(), response.text
 

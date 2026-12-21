@@ -405,7 +405,7 @@ def test_mcp_bridge_discovers_and_calls_profile_tools(tmp_path, monkeypatch):
             assert url.startswith(ORIGIN)
             return client.get(urlsplit(url).path).json()
 
-        async def post(url, payload, headers, timeout):
+        async def post(url, payload, headers, timeout, *_):
             assert url.startswith(ORIGIN)
             response = await asyncio.to_thread(client.post, urlsplit(url).path, json=payload, headers=headers)
             return response.status_code, response.json(), response.text

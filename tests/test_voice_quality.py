@@ -317,7 +317,7 @@ def test_agent_bridge_delivers_the_same_pcm_live_and_from_cache(tmp_path, monkey
             assert url.startswith(origin + "/")
             return browserless.get(urlsplit(url).path).json()
 
-        async def post(url, payload, headers, timeout):
+        async def post(url, payload, headers, timeout, *_):
             assert url.startswith(origin + "/")
             reply = await asyncio.to_thread(browserless.post, urlsplit(url).path, json=payload, headers=headers)
             return reply.status_code, reply.json(), reply.text
