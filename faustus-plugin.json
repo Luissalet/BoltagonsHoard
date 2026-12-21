@@ -8,6 +8,7 @@
     "voice-input",
     "speech-to-text",
     "text-to-speech",
+    "cast-reading",
     "structured-dictation",
     "transcript-library",
     "subtitles"
@@ -91,7 +92,7 @@
       "CYRANO_TOKEN_FILE"
     ]
   },
-  "notes": "Use speech_transcribe for a turn, transcribe_file/status/cancel for file jobs whose result is not kept, and transcript_create/get/edit/export/send for a recording that is reviewed, turned into subtitles or sent to minutes. Use voice_tts for a WAV. Use dictation_understand, dictation_audio or dictation_session_open for structured dictation. The caller chooses follow-up questions and application actions.",
+  "notes": "Use speech_transcribe for a turn, transcribe_file/status/cancel for file jobs whose result is not kept, and transcript_create/get/edit/export/send for a recording that is reviewed, turned into subtitles or sent to minutes. Use voice_tts for a WAV. To read a chapter with a voice per character, use reading_voices, reading_cast_suggest, reading_prepare and reading_export. Use dictation_understand, dictation_audio or dictation_session_open for structured dictation. The caller chooses follow-up questions and application actions.",
   "x-knowledge": {
     "writes": [],
     "events": []

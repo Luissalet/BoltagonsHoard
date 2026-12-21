@@ -1,4 +1,5 @@
 import { mountPronunciations } from "./pronunciations.js";
+import { mountReadingVoices } from "./reading-voices.js";
 import { mountVoiceProfiles } from "./voice-profiles.js";
 import { DictationClient } from "/boltagon-client.js";
 
@@ -137,6 +138,7 @@ let locale = ["es", "en"].includes(preferred) ? preferred : navigator.language.s
 const t = () => copy[locale];
 const setProfileLocale = mountVoiceProfiles(locale);
 const pronunciations = mountPronunciations(client, () => el("dictation-language").value);
+const readingVoices = mountReadingVoices(client, () => (locale === "es" ? "es-ES" : "en-GB"));
 const audioTypes = new Map(Object.entries({
   wav: "audio/wav", webm: "audio/webm", ogg: "audio/ogg", mp3: "audio/mpeg",
   m4a: "audio/m4a", mp4: "audio/mp4", aac: "audio/aac", flac: "audio/flac",
@@ -538,6 +540,7 @@ function renderLocale() {
   el("case-filter").placeholder = t().filter;
   setProfileLocale(locale);
   pronunciations.setLocale();
+  readingVoices.setLocale();
   renderHealth();
   renderInput();
   renderResult();

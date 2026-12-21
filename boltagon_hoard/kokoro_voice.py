@@ -54,12 +54,21 @@ class KokoroVoice:
         else:
             lang, default = "en-us", "af_heart"
         voice = default if settings.voice == "default" else settings.voice
-        samples, rate = self.runtime.create(text, voice=voice, lang=lang, speed=settings.speed)
+        samples = self._create(text, voice, lang, settings.speed)
         if stop.is_set():
             raise VoiceStopped()
+        return np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+
+    def render(self, text: str, style: np.ndarray, locale: str, speed: float) -> np.ndarray:
+        """Speak with a style of its own, such as a blend of stock voices."""
+        locale = locale.lower()
+        return self._create(text, style, "es" if locale.startswith("es") else "en-gb" if locale == "en-gb" else "en-us", speed)
+
+    def _create(self, text: str, voice, lang: str, speed: float) -> np.ndarray:
+        samples, rate = self.runtime.create(text, voice=voice, lang=lang, speed=speed)
         if rate != self.sample_rate or samples.ndim != 1 or not samples.size or not np.isfinite(samples).all():
             raise VoiceInvalidAudio("Expected finite 24 kHz mono samples")
-        return np.rint(np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+        return samples
 
     def close(self) -> None:
         if self.runtime is not None:

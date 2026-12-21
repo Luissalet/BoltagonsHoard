@@ -22,6 +22,9 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `voice_speak` | Queue speech or wait for a WAV. When `voice_status` advertises `lip_sync`, pass `lip_sync: true` to request [mouth shapes at absolute PCM frames](docs/VOICE.md#lip-sync). Optional phrase direction and short voice demos depend on the engine. |
 | `voice_status` | Read resident voice health or the status of a job |
 | `voice_cancel` | Cancel queued or running speech with its undo token |
+| `reading_voices` / `reading_cast_suggest` | List the [voices for reading with a cast](docs/READING.md), or get a different voice per character from sex, age and personality as written in their cards |
+| `reading_prepare` / `reading_status` / `reading_forget` | Speak phrases ahead with `voice`, `delivery` and `session`. The result has a `clip` id per phrase, kept by text and voice |
+| `reading_export` / `reading_export_status` / `reading_export_cancel` | Join a chapter as WAV, MP3, M4B or Opus with SRT, labels and phrase times |
 | `voice_profile_check_take` | Check and preview a take, with optional channel or solo intervals and noise reduction |
 | `voice_profile_create` | Save synthetic or self-recorded references, consent and per-app grants |
 | `voice_profile_list` | List profiles visible to supplied grants |

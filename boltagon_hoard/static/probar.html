@@ -191,6 +191,24 @@
       <p id="pronunciation-status" class="meta" role="status"></p>
     </section>
 
+    <section class="panel" id="reading-voices" aria-labelledby="reading-heading">
+      <div class="section-heading">
+        <h2 id="reading-heading" data-reading-copy="heading">Voces de lectura</h2>
+      </div>
+      <div class="profile-workspace">
+        <label class="profile-field">
+          <span data-reading-copy="text">Frase</span>
+          <textarea id="reading-text" rows="3" maxlength="4000"></textarea>
+        </label>
+        <div>
+          <label class="profile-field"><span data-reading-copy="engine">Motor</span><select id="reading-engine"></select></label>
+          <label class="profile-field"><span data-reading-copy="delivery">Forma de decirlo</span><select id="reading-delivery"></select></label>
+        </div>
+      </div>
+      <table id="reading-table"><tbody id="reading-list"></tbody></table>
+      <p id="reading-status" class="meta" role="status"></p>
+    </section>
+
     <section class="panel" id="voice-profiles" aria-labelledby="profile-heading">
       <div class="section-heading">
         <h2 id="profile-heading" data-voice-copy="heading">Grabación guiada</h2>

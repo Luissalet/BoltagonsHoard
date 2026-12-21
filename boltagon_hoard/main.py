@@ -52,6 +52,8 @@ from .transcription import SpeechTranscription, Transcriber, require_text
 from .transcripts import TranscriptLibrary
 from .transcripts_api import PreferenceStore, transcript_entry_points
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
+from .reading import ReadingStudio
+from .reading_api import reading_entry_points
 from .voice_api import PROFILE_TOOLS, voice_entry_points
 from .voice_gateway import FILE_PROVIDER, TTS_PROVIDER, VoiceGateway
 from .voice_profiles import PROFILE_VERSION, ProfileError, VoiceProfiles
@@ -204,6 +206,7 @@ def create_app(
         folder, hub_client=hub_client, cache_transcriber=partial(transcribe_take, speech),
     )
     voice.load_conversations(folder / "voice-conversations.json")
+    reading = ReadingStudio(folder, voice)
     drain_voice = setting("TTS_DRAIN_ON_CLOSE") == "1"
 
     @asynccontextmanager
@@ -230,6 +233,7 @@ def create_app(
                 await run_in_threadpool(files.close)
             except Exception:
                 log.warning("The transcript work did not stop cleanly", exc_info=True)
+            await run_in_threadpool(reading.close)
             try:
                 await run_in_threadpool(voice.close, drain=drain_voice)
             finally:
@@ -374,6 +378,8 @@ def create_app(
     app.include_router(pronunciation_router)
     app.include_router(speech_stream_routes(speech))
     app.include_router(voice_router)
+    reading_router, reading_tools = reading_entry_points(reading, dictionaries)
+    app.include_router(reading_router)
     app.include_router(gateway.routes())
     capabilities = partial(audio_capabilities, name, speech, voice)
     app.include_router(audio_routes(speech, voice, capabilities))
@@ -412,7 +418,7 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + transcript_tools + pronunciation_tools + voice_tools + gateway.tools()
+    ) + transcript_tools + pronunciation_tools + voice_tools + reading_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "id": APP_ID, "name": name, "audio_capabilities_url": CAPABILITIES_PATH,
@@ -445,7 +451,9 @@ def create_app(
             "Session changes return undo_token. The caller owns dialogue and actions. "
             "Use transcript_create for a recording that has to be kept, corrected, exported as subtitles or sent to minutes. "
             "Use voice_status to follow voice jobs and voice_cancel to cancel queued or active speech. "
-            "Voice profiles require synthetic or self-recorded references, recorded consent and a per-app grant."
+            "Voice profiles require synthetic or self-recorded references, recorded consent and a per-app grant. "
+            "To read a chapter with a cast, take ids from reading_voices or reading_cast_suggest, send the phrases to "
+            "reading_prepare in order and join them with reading_export."
         ),
     ))
 
