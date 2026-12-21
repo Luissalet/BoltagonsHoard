@@ -12,6 +12,7 @@ data/
 !/boltagon_hoard/data/
 /boltagon_hoard/data/*
 !/boltagon_hoard/data/voice-reading.json
+!/boltagon_hoard/data/reading-voices.json
 
 # Private dictation, voice profiles and training artifacts
 voice-profiles/
