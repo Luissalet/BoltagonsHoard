@@ -352,3 +352,15 @@ def test_a_kept_transcript_gets_its_voices_and_a_likely_name_is_only_asked(clien
     assert client.post(url + "/refuse", json={"speaker": "Voz 2"}).json()["voices"][1].keys() == {"label", "voice", "seconds"}
     back = client.post(f"/api/transcripts/{again['id']}/undo").json()
     assert [s["text"] for s in back["segments"]] == [p["text"] for p in phrases] and client.get(url).json()["voices"] == []
+
+
+def test_a_phrase_without_times_is_heard_again_by_whoever_transcribes_and_cut_where_people_change(tmp_path, monkeypatch):
+    from test_transcripts import BurstSpeech
+
+    monkeypatch.setattr(speaker_service, "Networks", lambda *a, **k: Pitches())
+    with TestClient(create_app(data_dir=tmp_path, resident_stt=BurstSpeech()), base_url="http://127.0.0.1:5253") as http:
+        http.headers["authorization"] = f"Bearer {(tmp_path / 'mcp-token').read_text().strip()}"
+        sound = wav(tmp_path / "dos.wav", talk(1, ("ana", 4), 1, ("luz", 4), 1))
+        lines = [{"id": 1, "start_s": 1.0, "end_s": 10.0, "text": "¿Empezamos? Empezamos."}]
+        done = http.post("/api/speech/speakers/file", params={"wait_s": 20}, json={"path": str(sound), "lines": lines, "language": "es"}).json()
+        assert [(p["voice"], p["text"]) for p in done["lines"][0]["parts"]] == [("v1", "¿Empezamos?"), ("v2", "Empezamos.")]

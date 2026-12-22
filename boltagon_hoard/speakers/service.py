@@ -66,7 +66,7 @@ class Networks:
     def _load(self) -> None:
         if not self.installed:
             raise problem("speakers_missing", "The model that tells voices apart is not installed yet.",
-                          "Falta el modelo que separa las voces. Instálalo en Boltagon, en Modelos.", 503)
+                          "Falta el modelo que separa las voces. Bájalo en Boltagon, en cualquier transcripción.", 503)
         try:
             if self._activity is None:
                 self._activity = open_model(self.folder / ACTIVITY_FILE, self.threads)

@@ -247,6 +247,18 @@ async function loadVoices(id) {
   drawVoices(review.data);
 }
 
+/** The model comes once, when somebody asks for it; meanwhile it says how much has arrived. */
+async function fetchVoicesModel(id) {
+  let model = (await call("/api/speech/models/speakers/install", "POST", {}).catch(error => toast(error.message)))?.models.find(item => item.id === "speakers");
+  while (model?.state === "fetching" && review.data?.id === id) {
+    el("voices-apart").replaceChildren(node("span", { className: "h-carga", role: "status", textContent: t("voicesFetching")(Math.round(model.progress * 100)) }));
+    await new Promise(done => setTimeout(done, 1000));
+    model = (await api("/api/speech/models").catch(() => null))?.models.find(item => item.id === "speakers");
+  }
+  if (model?.error) toast(model.error);
+  if (review.data?.id === id) loadVoices(id);
+}
+
 function drawApart(data) {
   const found = review.voices?.transcript_id === data.id ? review.voices : null, id = data.id;
   const ask = async (path, body) => { if (await act(path, "POST", body)) loadVoices(id); };
@@ -255,7 +267,8 @@ function drawApart(data) {
     node("button", { type: "button", className: "h-btn h-btn-s", textContent: t("yes"), onclick: () => ask("/voices/name", { speaker: label, name: maybe.name, uri: maybe.uri }) }),
     node("button", { type: "button", className: "h-btn h-btn-0 h-btn-s", textContent: t("no"), onclick: () => ask("/voices/refuse", { speaker: label }) })));
   if (found?.state === "working") rows.push(node("span", { className: "h-carga", role: "status", textContent: t("voicesWorking")(Math.round(found.progress * 100)) }));
-  else if (found?.can && found.installed && !found.voices.length) rows.push(node("button", { type: "button", className: "h-btn h-btn-s", textContent: t("voicesApart"), onclick: () => ask("/voices", { label: t("voiceLabel") }) }));
+  else if (found?.can && !found.installed) rows.push(node("button", { type: "button", className: "h-btn h-btn-s", textContent: t("voicesFetch"), onclick: () => fetchVoicesModel(id) }));
+  else if (found?.can && !found.voices.length) rows.push(node("button", { type: "button", className: "h-btn h-btn-s", textContent: t("voicesApart"), onclick: () => ask("/voices", { label: t("voiceLabel") }) }));
   el("voices-apart").replaceChildren(...rows);
   return rows.length > 0;
 }
