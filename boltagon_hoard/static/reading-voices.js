@@ -1,4 +1,4 @@
-const copy = {
+export const copy = {
   es: {
     heading: "Voces de lectura", text: "Frase", engine: "Motor", delivery: "Forma de decirlo", play: "Escuchar",
     sample: "No me mires así. La carta la trajo el cartero esta mañana, y yo no la he abierto.",

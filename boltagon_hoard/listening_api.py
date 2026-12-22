@@ -94,6 +94,7 @@ class ListeningAdd(Voiced):
     url: str | None = Field(None, max_length=4000, description="Web address; the page is also saved in Links.")
     text: str | None = Field(None, min_length=1, max_length=MAX_TEXT, description="Plain text or Markdown.")
     path: str | None = Field(None, min_length=1, max_length=4096, description="Absolute path of a document or a sound file on this computer.")
+    speed: Speed = 1.0
     title: str = Field("", max_length=300)
     style: Literal["read", "talk"] = Field("read", description="read: the text itself. talk: two voices that explain and question it, for something long or dense; needs the text model.")
     when: Literal["free", "now"] | None = Field(None, description="free: while the machine is quiet. now: at once. By default, what the list is set to.")

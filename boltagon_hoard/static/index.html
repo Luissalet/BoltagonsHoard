@@ -12,6 +12,7 @@
   <script type="module" src="/api/family/offline.js"></script>
   <script type="module" src="/api/family/player.js"></script>
   <script type="module" src="/home.js"></script>
+  <script type="module" src="/api/family/world.js"></script>
 </head>
 <body class="h">
 <div class="h-app" id="app">
@@ -212,7 +213,13 @@
 
     <section data-page="escuchar" class="page" id="voice-tools" hidden>
       <div class="h-panel-cab" data-copy="voice">Voz</div>
-      <div class="h-rueda pad"><ul id="voice-list" class="voice-list"></ul></div>
+      <div class="h-rueda pad">
+        <div class="part part-first"><span class="h-crece" data-copy="characters">Personajes</span><button type="button" id="character-pick" class="h-btn h-btn-s" data-copy="pickCharacter">Elegir</button></div>
+        <ul id="character-list" class="voice-list"></ul>
+        <div id="character-open" class="character-open" hidden></div>
+        <h3 class="part" data-copy="catalogue">Catálogo</h3>
+        <ul id="voice-list" class="voice-list"></ul>
+      </div>
     </section>
 
     <section data-page="escuchar" class="page" id="listen-tools" hidden>

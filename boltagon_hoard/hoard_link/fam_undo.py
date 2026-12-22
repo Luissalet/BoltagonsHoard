@@ -514,11 +514,11 @@ class Watch:
 
 
 class _Item:
-    __slots__ = ("line", "n", "step", "state", "verdict")
+    __slots__ = ("line", "n", "step", "state", "verdict", "clash", "choice", "by")
 
     def __init__(self, line: dict[str, Any], n: Optional[int], step: Optional[dict[str, Any]]) -> None:
         self.line, self.n, self.step = line, n, step
-        self.state, self.verdict = "", None
+        self.state, self.verdict, self.clash, self.choice, self.by = "", None, None, "", None
 
     @property
     def key(self) -> str:
@@ -848,10 +848,7 @@ class Changes:
             if step is None:
                 self._handler_check(item, picked, lines, docs)
                 continue
-            if choices.get(item.key) in ("leave", "skip"):
-                item.state = "left"
-                continue
-            uri = str(step["uri"])
+            choice, uri = choices.get(item.key, ""), str(step["uri"])
             kind = self._kind(uri)
             if kind is None:
                 item.state, item.verdict = "cannot", Verdict("cannot", None, "no_kind")
@@ -861,7 +858,13 @@ class Changes:
                 continue
             if uri not in docs:
                 docs[uri] = self._read(uri)
-            verdict = take_back(docs[uri], step, choices.get(item.key, ""))
+            verdict = take_back(docs[uri], step)
+            if choice in ("leave", "skip") and verdict.state != "conflict":
+                item.state = "left"
+                continue
+            if choice in ("merge", "force") and verdict.state == "conflict":
+                item.clash, item.choice = verdict, choice
+                verdict = take_back(docs[uri], step, choice)
             item.state, item.verdict = verdict.state, verdict
             docs[uri] = verdict.doc
             if verdict.state in ("already", "gone") and self._who(item, lines, chosen)["who"] == "agent":
@@ -909,17 +912,30 @@ class Changes:
         """The preview: per thing, what really changes, what clashes and what cannot be done."""
         things: dict[str, dict[str, Any]] = {}
         cannot: list[dict[str, Any]] = []
-        counts = {"things": 0, "back": 0, "conflicts": 0, "cannot": 0, "already": 0}
+        counts = {"things": 0, "changes": 0, "back": 0, "conflicts": 0, "cannot": 0, "already": 0}
+        goes: set[str] = set()
 
         def thing(uri: str, line: Mapping[str, Any]) -> dict[str, Any]:
             if uri not in things:
                 title = (line.get("titles") or {}).get(uri) or self._title(uri, live.get(uri), docs.get(uri))
-                things[uri] = {"uri": uri, "app": self.app, "title": title, "lines": [], "result": [], "conflicts": [], "gone": []}
+                things[uri] = {"uri": uri, "app": self.app, "title": title, "lines": [], "result": [], "conflicts": [], "settled": [], "gone": []}
             if line["id"] not in things[uri]["lines"]:
                 things[uri]["lines"].append(line["id"])
             return things[uri]
 
         chosen = {i.line["id"] for i in items}
+
+        def clash_of(item: _Item, verdict: Verdict) -> dict[str, Any]:
+            line, step = item.line, item.step or {}
+            clash = {"id": item.key, "label": step.get("label") or "", "tool": line.get("tool") or "", "path": step.get("path") or "",
+                     "op": step.get("op") or "", "before": shown(_value(step, "before"), None), "after": shown(_value(step, "after"), None),
+                     "now": shown(_value({**step, "now": verdict.now}, "now"), None), "reason": verdict.reason, "by": item.by or self._who(item, lines, chosen), "options": list(verdict.options)}
+            if verdict.merged is not None:
+                clash["merged"] = verdict.merged
+            if clash["by"]["who"] == "agent" and "also" not in clash["options"]:
+                clash["options"].append("also")
+            return clash
+
         for item in items:
             line, step = item.line, item.step
             uris = [str(step["uri"])] if step is not None else line["uris"]
@@ -940,22 +956,21 @@ class Changes:
                 continue
             if item.state == "conflict":
                 counts["conflicts"] += 1
-                clash = {"id": item.key, "label": (step or {}).get("label") or "", "tool": line.get("tool") or "", "path": (step or {}).get("path") or "",
-                         "op": (step or {}).get("op") or "", "before": shown(_value(step or {}, "before"), None), "after": shown(_value(step or {}, "after"), None),
-                         "now": shown(_value({**(step or {}), "now": item.verdict.now}, "now"), None), "reason": item.verdict.reason, "by": self._who(item, lines, chosen), "options": list(item.verdict.options)}
-                if item.verdict.merged is not None:
-                    clash["merged"] = item.verdict.merged
-                if clash["by"]["who"] == "agent" and "also" not in clash["options"]:
-                    clash["options"].append("also")
+                clash = clash_of(item, item.verdict)
                 for uri in uris or [""]:
                     thing(uri, line)["conflicts"].append(clash)
                 continue
             counts["back"] += 1
+            goes.add(line["id"])
             for uri in uris:
                 thing(uri, line)
+            if item.clash is not None:                             # settled, and still there to be chosen otherwise
+                for uri in uris or [""]:
+                    thing(uri, line)["settled"].append({**clash_of(item, item.clash), "choice": item.choice})
         for uri, entry in things.items():
             if uri in docs:
                 entry["result"] = [self._net_public(uri, s, live.get(uri, MISSING), docs[uri]) for s in steps_between(live.get(uri, MISSING), docs[uri], uri, self._kind(uri))]
+        counts["changes"] = len(goes)
         counts["things"] = sum(1 for t in things.values() if t["result"] or t["conflicts"])
         return {"counts": counts, "things": list(things.values()), "cannot": cannot}
 
@@ -984,29 +999,41 @@ class Changes:
                 return {"who": "agent", "agent": later.get("agent") or "", "id": later["id"], "at": later.get("ts")}
         return found
 
-    def _prepare(self, select: Mapping[str, Any], choices: Mapping[str, str]) -> tuple[list[_Item], dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
-        rows = self.rows()
+    def _prepare(self, select: Mapping[str, Any], choices: Mapping[str, str]) -> tuple[list[_Item], dict[str, Any], dict[str, Any], list[dict[str, Any]], str]:
+        """The steps chosen, the things as they are and as they would be, every line, and a digest of what was looked at (the
+        same whatever is chosen for each clash)."""
+        rows, digest = self.rows(), ""
         lines = self.lines(rows)
-        select = dict(select)
+        select, met = dict(select), {}
         for _ in range(20):
             items = self._chosen(select, lines, _renames(rows, lines))
             live: dict[str, Any] = {}
             docs: dict[str, Any] = _Reading(self._read, live)
             self._simulate(items, choices, docs, lines)
-            more = [who["id"] for i in items if i.state == "conflict" and choices.get(i.key) == "also"
-                    for who in [self._who(i, lines, {x.line["id"] for x in items})] if who["who"] == "agent"]
+            digest = digest or _digest_of(items, live)
+            more = []
+            for i in items:
+                if choices.get(i.key) != "also":
+                    continue
+                if i.state == "conflict":
+                    who = self._who(i, lines, {x.line["id"] for x in items})
+                    met.setdefault(i.key, (i.verdict, who))
+                    if who["who"] == "agent":
+                        more.append(who["id"])
+                elif i.key in met:
+                    i.clash, i.by, i.choice = *met[i.key], "also"
             if not more:
                 break
             select["ids"] = [*dict.fromkeys([*(i.key for i in items), *more])]
-        return items, live, docs, lines
+        return items, live, docs, lines, digest
 
     def plan(self, select: Mapping[str, Any], choices: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
         """What undoing ``select`` would do. Nothing changes. ``choices`` says what to do with each clash (``leave``,
         ``merge``, ``force``, ``also``)."""
         with self.lock:
             self.recover()
-            items, live, docs, lines = self._prepare(select, _choices(choices))
-            return {"ok": True, "app": self.app, "digest": _digest_of(items, live), **self._outline(items, live, docs, lines), **({} if items else {"nothing": True})}
+            items, live, docs, lines, digest = self._prepare(select, _choices(choices))
+            return {"ok": True, "app": self.app, "digest": digest, **self._outline(items, live, docs, lines), **({} if items else {"nothing": True})}
 
     # ------------------------------------------------------------------ doing it
     def apply(self, op: str, select: Mapping[str, Any], choices: Optional[Mapping[str, str]] = None, *, digest: str = "", by: str = "person",
@@ -1028,9 +1055,9 @@ class Changes:
                 report["undone"] += [{"id": f"{k[0]}#{k[1]}" if k[1] is not None else str(k[0]), "state": "back", "uri": (r.get("changes") or [{}])[0].get("uri", "")}
                                      for r in self.rows() if r.get("op") == op and r.get("kind") == UNDO and r.get("ok") for k in r.get("links") or ()]
                 self._go_on(op, who, report)
-            items, live, docs, lines = self._prepare(select, choices)
-            if digest and not cut and _digest_of(items, live) != digest:
-                fresh = {"ok": True, "app": self.app, "digest": _digest_of(items, live), **self._outline(items, live, docs, lines)}
+            items, live, docs, lines, seen = self._prepare(select, choices)
+            if digest and not cut and seen != digest:
+                fresh = {"ok": True, "app": self.app, "digest": seen, **self._outline(items, live, docs, lines)}
                 raise AppError("changed", "Something changed since the preview, so nothing was undone.", status=409, details={"plan": fresh})
             for i in items:
                 if i.state in ("conflict", "cannot", "left"):
@@ -1534,8 +1561,7 @@ def _short(step: Mapping[str, Any]) -> dict[str, Any]:
 def _digest_of(items: Sequence[_Item], live: Mapping[str, Any]) -> str:
     import hashlib
 
-    said = [[i.key, i.state] for i in items]
-    text = json.dumps([said, sorted((u, _dump(d)) for u, d in live.items())], ensure_ascii=False, default=str)
+    text = json.dumps([[i.key for i in items], sorted((u, _dump(d)) for u, d in live.items())], ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:20]
 
 

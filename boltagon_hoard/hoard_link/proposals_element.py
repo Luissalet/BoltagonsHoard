@@ -222,7 +222,7 @@ PROPOSAL_TOOLS_JSON = r"""{
   }
  },
  "proposal_decide": {
-  "description": "Keep or discard changes when the person says which ones. Keeping writes them.\nConservar o descartar cambios.",
+  "description": "Keep or discard changes when the person says which ones. Keeping writes them. why: their own words, if they gave a reason; alone it is the reason of the last decision.\nConservar o descartar cambios.",
   "readOnly": false,
   "inputSchema": {
    "type": "object",
@@ -233,6 +233,11 @@ PROPOSAL_TOOLS_JSON = r"""{
     "proposal": {
      "type": "string",
      "description": "The proposal's id."
+    },
+    "why": {
+     "type": "string",
+     "maxLength": 400,
+     "description": "The reason they gave, in their words."
     },
     "keep": {
      "description": "Change ids or their numbers, or \"all\".",
@@ -393,6 +398,7 @@ const TEXT = {
     title: 'Cambios propuestos', by: (a) => `Propuesta de ${a}`, left: (n, t) => (n === 1 ? `Queda 1 de ${t}` : `Quedan ${n} de ${t}`),
     none: (t) => (t === 1 ? 'El cambio está decidido' : `Los ${t} cambios están decididos`), working: 'Sigue añadiendo cambios',
     keep: 'Conservar', discard: 'Descartar', keepAll: 'Conservar todo', discardAll: 'Descartar todo', undo: 'Deshacer', elsewhere: (n) => `En otros sitios: ${n}`,
+    sayWhy: 'Decir por qué', because: 'Por qué no', save: 'Guardar',
     kept: 'Conservado', discarded: 'Descartado', stale: 'Caducado', now: 'Ahora', newItem: 'Se añade', gone: 'Se quita', empty: 'vacío', first: 'al principio',
     behind: 'detrás de', moves: 'Cambia de sitio', runs: 'Se hará al conservarlo', next: 'Siguiente', previous: 'Anterior', close: 'Cerrar', and: (n) => `y ${n} más`,
     why: { changed: 'Lo cambiaste después de la propuesta', gone: 'Ya no existe', ambiguous: 'El texto aparece en varios sitios', already: 'Ya está así',
@@ -403,6 +409,7 @@ const TEXT = {
     title: 'Proposed changes', by: (a) => `Proposed by ${a}`, left: (n, t) => `${n} of ${t} left`,
     none: (t) => (t === 1 ? 'The change is decided' : `All ${t} changes are decided`), working: 'Still adding changes',
     keep: 'Keep', discard: 'Discard', keepAll: 'Keep all', discardAll: 'Discard all', undo: 'Undo', elsewhere: (n) => `Elsewhere: ${n}`,
+    sayWhy: 'Say why', because: 'Why not', save: 'Save',
     kept: 'Kept', discarded: 'Discarded', stale: 'Out of date', now: 'Now', newItem: 'Added', gone: 'Removed', empty: 'empty', first: 'first',
     behind: 'after', moves: 'Moves', runs: 'Runs when you keep it', next: 'Next', previous: 'Previous', close: 'Close', and: (n) => `and ${n} more`,
     why: { changed: 'You changed it after the proposal', gone: 'It no longer exists', ambiguous: 'The text is in several places', already: 'It is already so',
@@ -608,6 +615,16 @@ class Store {
     const back = change ? [change] : this.batches.pop() ?? [];
     if (back.length && this.current) this.current = back[0];            // on to what has just come back
     return p ? this.act([[`/${p.id}/undo`, change ? { changes: [change] } : {}, p.id]], back.map((id) => [id, PENDING])) : null;
+  }
+
+  /** Why something was discarded, in the person's words: the next agent reads it. */
+  async explain(id, why) {
+    const p = this.proposalOf(id);
+    this.explaining = ''; this.draft = '';
+    if (p && why.trim()) {
+      try { await this.ask(`/${p.id}/why`, { why, changes: [id] }); (this.explained ??= new Set()).add(id); } catch (error) { this.error = error.code ? error.message : 'offline'; }
+    }
+    this.tell();
   }
 
   /** A decision shows on the page at once and is sent in its turn, so A, A, A decides three without waiting for anybody. What
@@ -823,6 +840,8 @@ li .value{max-height:16em;overflow:auto;margin:4px 0;max-width:80ch}
 li .why{margin:0 0 6px;max-width:72ch}
 li>.row>button.plain:first-child{margin-left:-8px}
 li.done{padding-top:3px;padding-bottom:3px}
+.because{gap:6px;margin:2px 0 4px}
+.because input{flex:1;min-width:0;height:28px;padding:0 8px;border:1px solid var(--line);border-radius:5px;background:transparent;color:inherit;font:inherit}
 li.done .where .go{font-weight:400;color:var(--ink-2)}
 summary{cursor:pointer;min-height:26px;display:flex;align-items:center;gap:7px;color:var(--ink-2);list-style:none}
 summary::before{content:"";width:5px;height:5px;margin:0 2px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
@@ -834,7 +853,7 @@ summary:focus-visible{outline:2px solid var(--lit);outline-offset:1px}
 :host([brief]) ol{max-height:min(38vh,360px);overflow:auto}
 :host([brief]) li{display:grid;grid-template-columns:minmax(120px,24%) minmax(0,1fr) auto;gap:2px 12px;align-items:baseline;padding:4px 0 4px 8px}
 :host([brief]) li .value{margin:0;max-height:6.2em}
-:host([brief]) li .why{grid-column:2/-1;margin:0}
+:host([brief]) li .why,:host([brief]) li .because{grid-column:2/-1;margin:0}
 @container (max-width:560px){:host([brief]) li{grid-template-columns:minmax(0,1fr) auto}:host([brief]) li .value,:host([brief]) li .why{grid-column:1/-1}:host([brief]) li>.row{grid-column:2;grid-row:1}}
 `;
 
@@ -842,6 +861,11 @@ summary:focus-visible{outline:2px solid var(--lit);outline-offset:1px}
 function buttons(s, change, t, how = '') {
   const stop = (fn) => (event) => { event.stopPropagation(); fn(); };
   if (!WAITING.has(change.status) && !how) {
+    if (change.status === 'discarded' && !s.explained?.has(change.id) && s.explaining !== change.id) {
+      return h('span', { class: 'row' },
+        h('button', { type: 'button', class: 'plain', 'data-key': `${change.id}why`, onclick: stop(() => { s.explaining = change.id; s.draft = ''; s.tell(); }) }, t.sayWhy),
+        h('button', { type: 'button', class: 'plain', disabled: !change.undoable, 'data-key': `${change.id}undo`, onclick: stop(() => s.undo(change.id)) }, t.undo));
+    }
     return h('button', { type: 'button', class: 'plain', disabled: !change.undoable, 'data-key': `${change.id}undo`, onclick: stop(() => s.undo(change.id)) }, t.undo);
   }
   const chosen = s.current === change.id;
@@ -849,6 +873,16 @@ function buttons(s, change, t, how = '') {
   return h('span', { class: 'row' },
     change.status === PENDING || how ? h('button', { type: 'button', class: chosen || how === 'keep' ? 'main' : 'plain', 'data-hundida': how === 'keep', 'aria-busy': change.running ? 'true' : null, 'data-key': `${change.id}keep`, onclick: stop(() => s.decide({ keep: [change.id] })) }, t.keep, key('A')) : null,
     h('button', { type: 'button', class: chosen || how === 'discard' ? '' : 'plain', 'data-hundida': how === 'discard', 'data-key': `${change.id}discard`, onclick: stop(() => s.decide({ discard: [change.id] })) }, t.discard, key('X')));
+}
+
+/** The field for the reason, under a discarded change. */
+function reason(s, change, t) {
+  if (s.explaining !== change.id) return null;
+  const input = h('input', { type: 'text', maxlength: 400, 'aria-label': t.because, placeholder: t.because, 'data-key': `${change.id}because`, value: s.draft || '',
+    oninput: (e) => { s.draft = e.target.value; }, onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Escape') s.explain(change.id, ''); } });
+  queueMicrotask(() => { if (input.isConnected && input.getRootNode().activeElement !== input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); } });
+  return h('form', { class: 'row because', onclick: (e) => e.stopPropagation(), onsubmit: (e) => { e.preventDefault(); s.explain(change.id, input.value); } },
+    input, h('button', { type: 'submit', class: 'plain' }, t.save));
 }
 
 function problem(s, t) {
@@ -863,6 +897,12 @@ const texts = new Set();      // the texts on the page that show their own chang
 const inPlace = (s, change) => [...watches.values()].some((w) => w.store === s && [...w.marked].some((el) => w.of(el).includes(change)))
   || [...texts].some((el) => el.store === s && el.shows?.includes(change.id));
 const repaintBrief = (s) => { for (const panel of [...marksChanged]) if (panel.store === s) panel.paint(); };
+
+/** What a proposal says when nobody said what it was for: the places it changes. The list below already tells them. */
+const named = (changes) => {
+  const labels = [...new Set(changes.map((x) => x.label).filter(Boolean))];
+  return labels.slice(0, 3).join(', ') + (labels.length > 3 ? ` (+${labels.length - 3})` : '');
+};
 
 class Panel extends Base {
   static get observedAttributes() { return ['uri', 'proposal', 'endpoint', 'lang', 'brief']; }
@@ -903,6 +943,7 @@ class Panel extends Base {
 
   one(s, p, t) {
     const c = p.counts;
+    const asked = p.summary || p.request;
     const ids = p.changes.filter((x) => x.status === PENDING).map((x) => x.id);
     const brief = this.hasAttribute('brief');
     const placed = brief ? p.changes.filter((x) => WAITING.has(x.status) && inPlace(s, x)) : [];
@@ -916,7 +957,7 @@ class Panel extends Base {
           c.kept + c.discarded ? h('button', { type: 'button', 'data-key': `${p.id}undo`, class: 'plain', onclick: () => s.undo('', p) }, t.undo, h('kbd', {}, 'Z')) : null,
           ids.length > 1 ? h('button', { type: 'button', 'data-key': `${p.id}discard`, class: 'plain', onclick: () => s.decide({ discard: ids }) }, t.discardAll) : null,
           ids.length > 1 ? h('button', { type: 'button', 'data-key': `${p.id}keep`, onclick: () => s.decide({ keep: ids }) }, t.keepAll) : null)),
-      p.summary || p.request ? h('p', { class: 'asked' }, p.summary || p.request) : null,
+      asked && asked !== named(p.changes) ? h('p', { class: 'asked' }, asked) : null,
       problem(s, t),
       ...this.lists(s, p, listed, placed, t));
   }
@@ -947,7 +988,8 @@ class Panel extends Base {
       change.status === 'stale' ? h('p', { class: 'why' }, t.why[change.stale_reason] ?? t.stale,
         change.current !== null && change.stale_reason === 'changed' ? `. ${t.now}: ${lines(change.current, t).join(' ').slice(0, 200)}` : '') : null,
       waits ? buttons(s, change, t) : null,
-      waits && change.reason && !sameReason ? h('p', { class: 'why' }, change.reason) : null);
+      waits && change.reason && !sameReason ? h('p', { class: 'why' }, change.reason) : null,
+      waits ? null : reason(s, change, t));
   }
 }
 

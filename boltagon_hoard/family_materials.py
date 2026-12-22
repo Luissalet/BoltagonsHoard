@@ -1,10 +1,11 @@
-"""What Boltagon has for the rest of the family: transcripts with their recording, and readings to listen to."""
+"""What Boltagon has for the rest of the family: transcripts with their recording, readings to listen to, and voices of characters."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from . import APP_ID
+from .character_voices import CharacterVoices
 from .hoard_link import fam_materials as fm
 from .hoard_link.agentkit import AppError
 from .hoard_link.media.ffmpeg import FFmpeg
@@ -31,7 +32,7 @@ def followed(block: dict, lines: list[dict], chapters: list[dict] = ()) -> dict:
     return {**block, **({"lines": told} if told else {}), **({"chapters": marks} if marks else {})}
 
 
-def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
+def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary, characters: CharacterVoices):
     def recorded(info: dict) -> list[str]:
         """The formats a transcript can be exported to: only the ones with sound when it has a recording."""
         texts = list(TEXTS) if info["segments_count"] else ["text/markdown", "text/plain"]
@@ -54,10 +55,17 @@ def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
                         formats=ready if info["state"] == "done" else ["text/markdown", "text/plain"],
                         **({"made_from": source["uri"]} if source.get("uri") else {}))
 
+    def voice_row(info: dict) -> dict:
+        moment = (info["at"] or {}).get("label") or {}
+        summary = ", ".join(part for part in (info["voice_name"], moment.get("es")) if part)
+        return fm.thing("voice", info["id"], info["name"], updated=info["updated_at"], created=info["created_at"],
+                        revision=f"r{info['revision']}", summary=summary, matched=True, **({"made_from": info["character"]} if info["character"] else {}))
+
     def things(q: fm.Query) -> list[dict]:
         rows: list[dict] = []
         if q.id:
-            for kind, library, row in (("transcript", transcripts, transcript_row), ("reading", listening, reading_row)):
+            for kind, library, row in (("transcript", transcripts, transcript_row), ("reading", listening, reading_row),
+                                       ("voice", characters, voice_row)):
                 if q.wants(kind):
                     try:
                         rows.append(row(library.view(q.id)))
@@ -68,6 +76,8 @@ def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
             rows += [transcript_row(item) for item in transcripts.listing(q.text, q.limit)["items"] if item["status"] == "done"]
         if q.wants("reading"):
             rows += [reading_row(item) for item in listening.listing(q.text, q.limit)["items"]]
+        if q.wants("voice"):
+            rows += [voice_row(item) for item in characters.listing(q.text, limit=q.limit)["items"]]
         return rows
 
     def preview(ref: fm.Ref) -> list[dict] | None:
@@ -91,6 +101,13 @@ def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
                         line["speaker"] = names.get(line["speaker"], line["speaker"])
                 sound = [followed(fm.audio(listening.audio(ref.id), seconds=view["duration_ms"] / 1000), view["lines"], view["chapters"])] if view["state"] == "done" else []
                 return [*sound, fm.text(view["text"], format="markdown")]
+            if ref.kind == "voice":
+                view = characters.view(ref.id)
+                try:
+                    sound = [fm.audio(characters.sound(ref.id, wait_ms=20_000))]
+                except AppError:
+                    sound = []
+                return [*sound, fm.text(view["sample"])]
         except AppError:
             return None
         return None
@@ -106,6 +123,10 @@ def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
                 kind = {"audio/m4a": "m4a" if listening.audio(ref.id).suffix != ".wav" else "m4b", "audio/ogg": "opus"}.get(wanted) or TEXTS.get(wanted) or wanted.partition("/")[2]
                 content, name, _ = listening.file(ref.id, kind)
                 return fm.file(content, name=name) if isinstance(content, Path) else fm.content(content)
+            if ref.kind == "voice":
+                if wanted == "voice/json":
+                    return fm.content(characters.view(ref.id))
+                return fm.file(characters.sound(ref.id), name=f"{characters.view(ref.id)['name']}.wav")
         except AppError:
             return None
         return None

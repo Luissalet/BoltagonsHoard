@@ -155,6 +155,10 @@ ul, ol { list-style: none; }
 .voice-list .h-fila b { font-weight: 500; }
 .voice-list .h-fila small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .voice-list .group { height: 26px; padding: 4px 8px 0; display: flex; align-items: center; font-size: var(--hoard-f0); color: var(--hoard-tinta-3); }
+.part-first { margin-top: -10px; border-top: 0; box-shadow: none; height: 36px; }
+.character-open { padding: 6px 0 2px; }
+.from-card { margin: 6px 0; font-size: var(--hoard-f1); }
+.h-dato .with-value.wide { width: 100%; }
 .page-foot { margin: 0; padding: 10px 12px; border-top: 1px solid var(--hoard-linea); }
 .player-bar { flex: none; border-top: 1px solid var(--hoard-linea); background: var(--hoard-alza); }
 .player-bar .hp-now { cursor: pointer; }
@@ -215,6 +219,7 @@ ul, ol { list-style: none; }
   .proposal-count { flex: 1; }
   .proposal-strip .h-btn-0 { min-width: 40px; }
   .voice-list .h-fila { height: 44px; }
+  .part-first { height: 52px; }
   .transport { height: 52px; }
   .transport output { min-width: 0; }
   .phrases { padding: 4px 4px 30px; }

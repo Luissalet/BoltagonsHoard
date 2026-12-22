@@ -42,6 +42,8 @@ from .hoard_link.tokens import check_bearer, read_or_create_token
 from . import family_materials
 from .hub_audit import HubAudit, env_enabled
 from .hub_client import NO_HUB, HubClient
+from .character_voices import CharacterVoices
+from .character_voices_api import character_voice_entry_points
 from .listening import ListeningLibrary
 from .destinations import Destinations, destination_entry_points
 from .listening_api import listening_entry_points
@@ -234,6 +236,7 @@ def create_app(
     reading = ReadingStudio(folder, voice)
     listening = ListeningLibrary(folder / "listening", reading)
     upcoming = ListeningList(listening, hub_client, token)
+    characters = CharacterVoices(folder / "listening", reading)
     drain_voice = setting("TTS_DRAIN_ON_CLOSE") == "1"
 
     @asynccontextmanager
@@ -255,6 +258,7 @@ def create_app(
             await run_in_threadpool(library.start)
             await run_in_threadpool(listening.start)
             upcoming.start()
+            await run_in_threadpool(characters.start)
             yield
         finally:
             try:
@@ -436,6 +440,8 @@ def create_app(
     app.include_router(reading_router)
     listening_router, listening_tools = listening_entry_points(listening, upcoming)
     app.include_router(listening_router)
+    character_router, character_tools = character_voice_entry_points(characters)
+    app.include_router(character_router)
     destination_router, destination_tools = destination_entry_points(Destinations(hub_client, token, library, folder))
     app.include_router(destination_router)
     app.include_router(gateway.routes())
@@ -476,7 +482,7 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + transcript_tools + destination_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + speaker_tools + gateway.tools()
+    ) + transcript_tools + destination_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + speaker_tools + character_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "id": APP_ID, "name": name, "audio_capabilities_url": CAPABILITIES_PATH,
@@ -541,7 +547,7 @@ def create_app(
             install_copilot(app, APP_ID, folder, app_name=name)
         except Exception:
             logging.getLogger(__name__).warning("Copilot could not be mounted", exc_info=True)
-    family_materials.install(app, library, listening)
+    family_materials.install(app, library, listening, characters)
     install_spa(app, STATIC, copilot=False)
     # A phone keeps the list with its sound, and sends where it is and what was marked when the connection is back.
     fam_offline.install_fastapi(app, name=name, short_name="Boltagon", static_dir=STATIC, start_url="/#/escuchar", data_dir=folder,

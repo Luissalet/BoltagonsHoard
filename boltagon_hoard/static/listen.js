@@ -1,6 +1,7 @@
 /** The Listen page: the list in the order it is heard, everything that is kept, and one reading with its text. The player is
  *  the family's (`<hoard-player>`); what is kept on this device and the places sent later go through `hoardOffline`. */
 import { asThing, byDay, call, clock, el, facts, iconButton, locale, menu, node, say, sendFile, state, t, toast } from "/core.js";
+import { chosenCharacter, leaveCharacter, loadCharacters, mountCharacters, renderCharacters } from "/characters.js";
 import { showPlaces } from "/deliver.js";
 
 const open = { data: null, timer: null };
@@ -246,13 +247,16 @@ async function clipOf(id, index) {
   return null;
 }
 
-export async function showListening(id, at = null) {
+export async function showListening(id, at = null, character = null) {
   loadReadings();
   loadVoices();
   el("listen-new").hidden = Boolean(id);
   el("listen-open").hidden = el("listen-tools").hidden = !id;
   el("voice-tools").hidden = Boolean(id);
-  if (!id) return paint();
+  if (!id) {
+    loadCharacters(character);
+    return paint();
+  }
   try {
     const data = await call(path(id), "GET");
     if (state.id !== id) return;
@@ -412,11 +416,11 @@ async function add(request) {
 
 const addText = () => {
   const text = el("listen-paste").value.trim();
-  const voice = el("listen-new-voice").value || null;
+  const voice = el("listen-new-voice").value || null, speed = chosenCharacter()?.speed;
   if (!text) return;
   const page = /^https?:\/\/\S+$/.test(text);
   if (page) say("listen-new-status", t("savingPage"));
-  add(call("/api/listening/queue", "POST", { ...(page ? { url: text } : { text }), voice, when: "now" }));
+  add(call("/api/listening/queue", "POST", { ...(page ? { url: text } : { text }), voice, ...(speed ? { speed } : {}), when: "now" }));
 };
 
 async function addFiles(files) {
@@ -505,13 +509,14 @@ export function renderListening() {
   const chosen = el("listen-new-voice").value;
   el("voice-list").replaceChildren(...Object.entries(kinds).flatMap(([gender, label]) => [node("li", { className: "group", textContent: label }),
     ...voices.filter(voice => voice.gender === gender).map(voice => {
-      const choose = node("button", { type: "button", className: "h-fila", onclick: () => { el("listen-new-voice").value = voice.id; renderListening(); } },
+      const choose = node("button", { type: "button", className: "h-fila", onclick: () => { leaveCharacter(); el("listen-new-voice").value = voice.id; renderListening(); } },
         node("b", { textContent: voice.name }), node("small", { className: "h-crece", textContent: (locale === "es" ? voice.traits_es : voice.traits).join(", ") }));
       choose.setAttribute("aria-pressed", String(voice.id === chosen));
       const hear = iconButton("play", `${t("listen")}: ${voice.name}`, () => sample(voice.id, hear));
       hear.disabled = !state.voices;
       return node("li", {}, choose, hear);
     })]));
+  renderCharacters(voices);
   const fit = el("queue-fit").value;
   el("queue-fit").replaceChildren(node("option", { value: "", textContent: t("wholeList") }), ...[15, 30, 45, 60, 90, 120, 180].map(value => node("option", { value, textContent: t("whatFits")(minutes(value * 60000)) })));
   el("queue-fit").value = fit;
@@ -525,6 +530,7 @@ export const listenActions = { play: toggle, paint, mark: () => player().mark() 
 export function mountListening(voicesLoaded) {
   onVoices = voicesLoaded;
   mountPlayer();
+  mountCharacters(person => { if (person) el("listen-new-voice").value = person.voice; renderListening(); });
   loadVoices();
   let timer;
   el("listen-search").oninput = () => { clearTimeout(timer); timer = setTimeout(loadReadings, 250); };

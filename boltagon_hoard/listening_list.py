@@ -187,7 +187,7 @@ class ListeningList:
         return {"minutes": minutes, "rate": rate, "items": chosen, "ms": budget - left, "free_ms": left, "ready": all(item["ready"] for item in chosen)}
 
     # ---------------------------------------------------------------- adding --
-    def add(self, *, uri: str | None = None, text: str | None = None, path: str | None = None, url: str | None = None, title: str = "", voice: str | None = None,
+    def add(self, *, uri: str | None = None, text: str | None = None, path: str | None = None, url: str | None = None, title: str = "", voice: str | None = None, speed: float = 1.0,
             lang: str | None = None, style: str = "read", when: str | None = None, first: bool = False, source: dict | None = None) -> dict:
         kind = "talk" if style == "talk" else "text"
         if url:
@@ -198,7 +198,7 @@ class ListeningList:
         elif path and Path(path).suffix.lower() in (".mp3", ".m4a", ".m4b", ".aac", ".wav", ".ogg", ".opus", ".flac"):
             made = self.library.add_sound(path, title=title, source=source)
         else:
-            made = self.library.create(title=title, text=text, path=path, voice=voice, lang=lang, source=source, kind=kind, start=False)
+            made = self.library.create(title=title, text=text, path=path, voice=voice, lang=lang, speed=speed, source=source, kind=kind, start=False)
         if first or existing:
             self.put(made["id"], first=first)
         if (when or self.settings()["when"]) == "now" and self.library._row(made["id"])["state"] == "waiting" and made["kind"] == "text":

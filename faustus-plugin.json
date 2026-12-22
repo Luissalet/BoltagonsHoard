@@ -9,6 +9,7 @@
     "speech-to-text",
     "text-to-speech",
     "cast-reading",
+    "character-voices",
     "structured-dictation",
     "transcript-library",
     "listening-list",
@@ -24,7 +25,8 @@
       {"uri": "hoard://boltagon/transcript/{id}", "locator": "ms:{at}", "path": "/#/t/{id}?at={at}"},
       {"uri": "hoard://boltagon/transcript/{id}", "path": "/#/t/{id}"},
       {"uri": "hoard://boltagon/reading/{id}", "locator": "ms:{at}", "path": "/#/escuchar/{id}?at={at}"},
-      {"uri": "hoard://boltagon/reading/{id}", "path": "/#/escuchar/{id}"}
+      {"uri": "hoard://boltagon/reading/{id}", "path": "/#/escuchar/{id}"},
+      {"uri": "hoard://boltagon/voice/{id}", "path": "/#/escuchar/nueva?personaje={id}"}
     ],
     "materials": {
       "v": 1,
@@ -32,9 +34,17 @@
         {"kind": "transcript", "type": "text", "label": {"es": "Transcripción", "en": "Transcript"},
          "formats": ["text/markdown", "text/plain", "text/srt", "text/vtt", "audio/wav", "audio/mp3", "audio/ogg"]},
         {"kind": "reading", "type": "audio", "label": {"es": "Lectura en voz alta", "en": "Reading aloud"},
-         "formats": ["audio/mp3", "audio/wav", "audio/m4a", "audio/ogg", "text/markdown", "text/plain", "text/srt"]}
+         "formats": ["audio/mp3", "audio/wav", "audio/m4a", "audio/ogg", "text/markdown", "text/plain", "text/srt"]},
+        {"kind": "voice", "type": "voice", "label": {"es": "Voz de personaje", "en": "Voice of a character"},
+         "formats": ["voice/json", "audio/wav"]}
       ],
       "accepts": [
+        {"type": ["character/json"], "tool": "voice_from_character",
+         "args": {"character": "$json", "source": "$uri?"}, "reads": ["voice", "age", "temper"],
+         "gives": {"kind": "voice", "id": "id", "title": "name"},
+         "does": {"es": "Le da la voz que le va, distinta de las de los demás", "en": "Gives them the voice that fits, unlike the others'"},
+         "time": "seconds", "quality": "good",
+         "asks": [{"arg": "voice", "label": {"es": "Voz", "en": "Voice"}, "required": false}]},
         {"type": ["audio", "video"], "tool": "transcript_create", "args": {"path": "$path", "title": "$title?"},
          "gives": {"kind": "transcript", "id": "id", "title": "title"},
          "does": {"es": "Transcribe la grabación por frases, con sus tiempos", "en": "Transcribes the recording as timed phrases"},
@@ -137,7 +147,7 @@
       "CYRANO_TOKEN_FILE"
     ]
   },
-  "notes": "Use speech_transcribe for a turn, transcribe_file/status/cancel for file jobs whose result is not kept, and transcript_create/get/edit/export/send for a recording that is reviewed, turned into subtitles or sent to minutes. Use dictation_deliver to take a note or a transcript to another app. Use voice_tts for a WAV. To read a chapter with a voice per character, use reading_voices, reading_cast_suggest, reading_prepare and reading_export. To put a page, a chapter, a document or a recording of any app in the list to listen to, use listening_add with its hoard:// address (style talk for a conversation between two voices), and listening_queue with minutes for what fits in a while. Use dictation_understand, dictation_audio or dictation_session_open for structured dictation. The caller chooses follow-up questions and application actions.",
+  "notes": "Use speech_transcribe for a turn, transcribe_file/status/cancel for file jobs whose result is not kept, and transcript_create/get/edit/export/send for a recording that is reviewed, turned into subtitles or sent to minutes. Use dictation_deliver to take a note or a transcript to another app. Use voice_tts for a WAV. To read a chapter with a voice per character, use reading_voices, reading_cast_suggest, reading_prepare and reading_export. To give a character of a world a voice of their own, use voice_from_character and character_voice_say. To put a page, a chapter, a document or a recording of any app in the list to listen to, use listening_add with its hoard:// address (style talk for a conversation between two voices), and listening_queue with minutes for what fits in a while. Use dictation_understand, dictation_audio or dictation_session_open for structured dictation. The caller chooses follow-up questions and application actions.",
   "x-knowledge": {
     "writes": [],
     "events": []

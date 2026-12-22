@@ -54,7 +54,7 @@ async function route() {
       if (visit === visits) location.replace(`#/escuchar/${first?.id ?? "nueva"}`);
       return;
     }
-    showListening(id === "nueva" ? null : id, at);
+    showListening(id === "nueva" ? null : id, at, target.get("personaje"));
   }
 }
 
@@ -110,7 +110,7 @@ const own = kind => things => things.length === 1 && things[0].app === "boltagon
 const word = key => ({ es: t(key), en: t(key) });
 window.hoardGestures = Object.assign(window.hoardGestures || {}, {
   ctrlK: true,
-  open: thing => { location.hash = thing.kind === "reading" ? `#/escuchar/${thing.id}` : `#/t/${thing.id}`; },
+  open: thing => { location.hash = thing.kind === "voice" ? `#/escuchar/nueva?personaje=${thing.id}` : thing.kind === "reading" ? `#/escuchar/${thing.id}` : `#/t/${thing.id}`; },
   actions: () => [
     { id: "dictate", title: word("actDictate"), icon: "audio", keys: "Ctrl Espacio", always: false, run: () => { location.hash = "#/dictar"; setTimeout(toggleMic, 60); } },
     { id: "new-reading", title: word("newReading"), icon: "plus", run: () => { location.hash = "#/escuchar/nueva"; } },
