@@ -29,6 +29,8 @@ The Hub discovers `faustus-plugin.json` and resolves the local app and its stdio
 | `reading_voices` / `reading_cast_suggest` | List the [voices for reading with a cast](docs/READING.md), or get a different voice per character from sex, age and personality as written in their cards |
 | `reading_prepare` / `reading_status` / `reading_forget` | Speak phrases ahead with `voice`, `delivery` and `session`. The result has a `clip` id per phrase, kept by text and voice |
 | `reading_export` / `reading_export_status` / `reading_export_cancel` | Join a chapter as WAV, MP3, M4B or Opus with SRT, labels and phrase times |
+| `listening_add` / `listening_queue` / `listening_arrange` | The [list to listen to](docs/LISTENING.md): put on it a thing of any app (`uri`), a page (`url`), a text or a file; see it in order, with when it will be ready and, with `minutes`, what fits; reorder it, take things off or say by when it is needed |
+| `listening_mark` | Keep the sentence that sounds at a moment. It goes to its place: a highlight in Links, or the memory with its address |
 | `listening_create` | Read a `text` (plain or Markdown) or a document `path` aloud and keep it to listen. Headings become chapters. `voice` takes an id from `reading_voices`, and `source` keeps the address it came from |
 | `listening_list` / `listening_get` | Search the readings, follow one (`state`, `done`, `total`) and get its chapters, place and audio path. `lines: true` adds every phrase with its time |
 | `listening_edit` | Change `title`, `text`, `voice`, `speed` or `position_ms`, or pass `action` to retry, cancel, delete or restore. Only the sentences that change are spoken again |

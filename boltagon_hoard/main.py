@@ -32,7 +32,7 @@ from .contract import (
     Timings, UploadTurn, WireModel,
     checked_fields, checked_operations,
 )
-from .hoard_link import skills, where
+from .hoard_link import fam_offline, skills, where
 from .hoard_link.agentkit import AppError, Tool, ann, call_tool, make_agent_router, tool_catalog
 from .hoard_link.copilot import install_copilot
 from .hoard_link.fam_proposals import install_fastapi as install_proposals
@@ -530,4 +530,8 @@ def create_app(
             logging.getLogger(__name__).warning("Copilot could not be mounted", exc_info=True)
     family_materials.install(app, library, listening)
     install_spa(app, STATIC, copilot=False)
+    # A phone keeps the list with its sound, and sends where it is and what was marked when the connection is back.
+    fam_offline.install_fastapi(app, name=name, short_name="Boltagon", static_dir=STATIC, start_url="/#/escuchar", data_dir=folder,
+                                reads=[r"/api/listening(/(queue|[0-9a-f-]+))?", r"/api/reading/voices", r"/api/health"],
+                                sends=[r"/api/listening/[^/]+/(place|marks)", r"/api/listening/queue(/arrange)?"])
     return app

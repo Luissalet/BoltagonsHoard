@@ -8,6 +8,9 @@
   <script src="/first-paint.js"></script>
   <link rel="stylesheet" href="/hoard-theme.css">
   <link rel="stylesheet" href="/home.css">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <script type="module" src="/api/family/offline.js"></script>
+  <script type="module" src="/api/family/player.js"></script>
   <script type="module" src="/home.js"></script>
 </head>
 <body class="h">
@@ -48,9 +51,25 @@
       <ul id="library-list" class="rows"></ul>
       <p id="library-empty" class="side-status" hidden></p>
     </section>
-    <section data-page="escuchar" hidden>
+    <section data-page="escuchar" id="listen-side" hidden>
       <a href="#/escuchar/nueva" class="h-btn wide"><i data-ic="mas"></i><span data-copy="newReading">Lectura nueva</span></a>
       <input type="search" id="listen-search" class="h-campo">
+      <div id="queue-part" hidden>
+        <div class="queue-head"><h2 class="side-title" data-copy="toHear">Para escuchar</h2><small id="queue-total"></small></div>
+        <div class="queue-tools">
+          <button type="button" id="queue-play" class="h-btn h-btn-1"><i data-ic="play"></i><span data-copy="listen">Escuchar</span></button>
+          <select id="queue-fit" class="h-sel" data-title="howLong"></select>
+        </div>
+        <ol id="queue-list" class="rows"></ol>
+        <p id="queue-note" class="side-status" role="status"></p>
+        <button type="button" id="queue-keep" class="h-btn wide" aria-pressed="false" hidden><i data-ic="bajar"></i><span data-copy="keepList">Tenerla sin conexión</span></button>
+        <p id="queue-kept" class="side-status" role="status"></p>
+        <details class="queue-when"><summary data-copy="preparation">Cuándo se prepara</summary>
+          <label class="h-dato"><span data-copy="neededBy">La necesito para</span><input type="datetime-local" id="queue-by" class="h-campo"></label>
+          <label class="h-dato"><span data-copy="prepare">Preparar</span><select id="queue-mode" class="h-sel"><option value="free" data-copy="whenFree">Con la máquina libre</option><option value="now" data-copy="atOnce">En cuanto llegue</option></select></label>
+        </details>
+      </div>
+      <h2 class="side-title" id="rest-title" data-copy="otherReadings" hidden>Otras lecturas</h2>
       <ul id="listen-list" class="rows"></ul>
       <p id="listen-empty" class="side-status" hidden></p>
     </section>
@@ -137,11 +156,11 @@
         <div class="h-herr">
           <input id="listen-title" class="title-field" maxlength="200" data-aria="titleLabel">
           <p id="listen-status" class="status-line" role="status"></p>
-          <button type="button" id="listen-edit" class="h-btn" data-copy="editText">Editar texto</button>
+          <button type="button" id="listen-queued" class="h-btn"></button>
         </div>
-        <div id="listen-progress" class="h-aviso" hidden><span role="status"></span><div class="h-prog h-crece"></div><button type="button" id="listen-cancel" class="h-btn h-btn-s" data-copy="cancel">Cancelar</button></div>
+        <div id="listen-progress" class="h-aviso" hidden><span role="status"></span><div class="h-prog h-crece"></div><button type="button" id="listen-now" class="h-btn h-btn-s" data-copy="prepareNow">Preparar ya</button><button type="button" id="listen-cancel" class="h-btn h-btn-s" data-copy="cancel">Cancelar</button></div>
         <div id="listen-problem" class="h-aviso problem" hidden><p class="h-crece"></p><button type="button" id="listen-retry" class="h-btn h-btn-s" data-copy="tryAgain">Reintentar</button></div>
-        <div class="h-rueda" id="listen-scroll"><article id="listen-text" class="listen-text" data-look="content"></article></div>
+        <div class="h-rueda" id="listen-scroll"><hoard-player-text id="listen-text" for="listen-player"></hoard-player-text></div>
         <div id="listen-editor" class="page" hidden>
           <div class="note-page"><textarea id="listen-editor-text" data-aria="editText" data-look="content"></textarea></div>
           <div class="h-pie page-foot"><button type="button" id="listen-editor-cancel" class="h-btn" data-copy="cancel">Cancelar</button><button type="button" id="listen-editor-save" class="h-btn h-btn-1" data-copy="saveText">Guardar</button></div>
@@ -149,15 +168,7 @@
       </div>
     </section>
 
-    <div id="player-bar" class="transport player-bar" hidden>
-      <button type="button" id="listen-back" class="h-btn h-btn-0 h-btn-i" data-ic="atras" data-title="previousPhrase"></button>
-      <button type="button" id="listen-play" class="h-btn h-btn-1 h-btn-i" aria-pressed="false"><i data-ic="play" class="when-off"></i><i data-ic="pausa" class="when-on"></i></button>
-      <button type="button" id="listen-next" class="h-btn h-btn-0 h-btn-i" data-ic="adelante" data-title="nextPhrase"></button>
-      <a id="player-title" class="no-small" href="#/escuchar"></a>
-      <div class="seek"><input id="listen-seek" type="range" class="h-des" min="0" step="10" data-aria="position"><span id="listen-ticks"></span></div>
-      <output id="listen-time"></output>
-      <select id="listen-rate" class="h-sel fit" data-title="speed"></select>
-    </div>
+    <hoard-player id="listen-player" class="player-bar" titled hidden></hoard-player>
   </main>
 
   <aside class="h-inspector h-panel">
@@ -208,7 +219,8 @@
       <div class="h-rueda pad">
         <dl id="listen-meta" class="facts"></dl>
         <label class="h-dato"><span data-copy="voice">Voz</span><select id="listen-voice" class="h-sel"></select></label>
-        <div id="listen-chapters-part"><h3 class="part" data-copy="chapters">Capítulos</h3><ol id="listen-chapters" class="chapters"></ol></div>
+        <div class="formats"><button type="button" id="listen-edit" class="h-btn h-btn-s" data-copy="editText">Editar texto</button><button type="button" id="listen-skipped" class="h-btn h-btn-s" aria-pressed="false" hidden></button></div>
+        <div id="listen-marks-part" hidden><h3 class="part" data-copy="marks">Marcado</h3><ul id="listen-marks" class="rows marks"></ul></div>
         <h3 class="part" data-copy="download">Descargar</h3>
         <div id="listen-download" class="formats"></div>
         <div id="listen-places" hidden></div>
