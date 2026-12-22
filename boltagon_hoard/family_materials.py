@@ -125,7 +125,7 @@ def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary, ch
                 return fm.file(content, name=name) if isinstance(content, Path) else fm.content(content)
             if ref.kind == "voice":
                 if wanted == "voice/json":
-                    return fm.content(characters.view(ref.id))
+                    return fm.data(characters.view(ref.id))
                 return fm.file(characters.sound(ref.id), name=f"{characters.view(ref.id)['name']}.wav")
         except AppError:
             return None

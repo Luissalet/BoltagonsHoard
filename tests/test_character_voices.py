@@ -67,7 +67,7 @@ def test_the_family_sees_the_voice_and_can_ask_for_one(app):  # noqa: F811
         [thing] = client.get("/api/family/things", params={"kinds": "voice"}).json()["things"]
         assert (thing["kind"], thing["title"], thing["made_from"]) == ("voice", "Nerea Vidal", URI.format(1)) and "Capítulo 3" in thing["summary"]
         card = client.get("/api/family/material", params={"uri": made["uri"], "type": "voice/json"}).json()
-        assert "error" not in card and "grave" in json.dumps(card, ensure_ascii=False)
+        assert card["json"]["name"] == "Nerea Vidal" and "grave" in json.dumps(card, ensure_ascii=False)
         sound = client.get("/api/family/material", params={"uri": made["uri"], "type": "audio/wav"})
         assert sound.status_code == 200
         seen = client.get("/api/family/things/preview", params={"uri": made["uri"]}).json()["blocks"]

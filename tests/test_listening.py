@@ -88,6 +88,17 @@ def test_a_document_is_read_with_its_sections(app, tmp_path):
         assert client.post("/api/listening/upload", params={"name": "x.exe"}, content=b"x").status_code == 415
 
 
+def test_a_recording_with_no_chapters_is_kept_whole(app, tmp_path):
+    sound = tmp_path / "Reunión 3.wav"
+    sound.write_bytes(recording((1, 3), 6))
+    with app() as client:
+        headers = {"Authorization": f"Bearer {(tmp_path / 'mcp-token').read_text().strip()}"}
+        call = lambda **more: client.post("/api/agent/call", json={"name": "listening_add", "arguments": {"path": str(sound), **more}}, headers=headers)     # noqa: E731
+        made = call()
+        assert made.status_code == 200, made.text
+        assert "Reunión 3" in made.text and client.get("/api/listening", headers=headers).status_code == 200
+
+
 def test_the_family_sees_transcripts_and_readings(app, tmp_path):
     manifest = json.loads(Path("faustus-plugin.json").read_text(encoding="utf-8"))
     declared = fm.read_declaration(manifest)

@@ -351,7 +351,7 @@ class ListeningLibrary:
         said = [{"start_ms": round(line["at"] * 1000), "end_ms": round((line.get("to") or line["at"]) * 1000), "text": one_line(str(line.get("text") or "")),
                  **({"who": str(line["who"])} if line.get("who") else {})} for line in lines if isinstance(line.get("at"), (int, float)) and str(line.get("text") or "").strip()]
         marks = [{"title": one_line(str(item.get("title") or "")) or "—", "start_ms": round(item["at"] * 1000)} for item in chapters if isinstance(item.get("at"), (int, float))]
-        for item, following in zip(marks, [*marks[1:], {"start_ms": duration}], strict=True):
+        for item, following in zip(marks, [*marks, {"start_ms": duration}][1:], strict=True):
             item["end_ms"] = following["start_ms"]
         title = one_line(title or file.stem)[:200]
         text = "\n\n".join(line["text"] for line in said)
