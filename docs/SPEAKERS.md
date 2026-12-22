@@ -77,6 +77,31 @@ the error of the second pass. Int8 rounding is not the same on every processor: 
 Going over the start again brings the share of speech given to the wrong person, live, from 6.7 to 4.9 % after a minute and
 three quarters and from 4.5 to 2.8 % after two minutes and forty seconds (mean of eight of these conversations).
 
+### What it was chosen against
+
+The other way that needs no graphics card is to cut the sound with a small network (pyannote segmentation 3.0, MIT), take a
+print of each piece (the same CAM++) and group them at the end. Seven of the conversations above (Spanish clean, one by
+telephone, everything; English rooms and noise, everything; AMI ES2004a and EN2002a), mean error:
+
+| | Error | With 0.25 s | Mixed up | While people talk |
+|---|---|---|---|---|
+| This engine | **16.5** | **5.2** | **0.8** | yes |
+| Pieces and groups, threshold 0.9 (its best of 0.5, 0.8 and 0.9) | 22.0 | 12.5 | 8.8 | no |
+| Pieces and groups, told how many people there are | 19.1 | 9.4 | 5.9 | no |
+
+It is better in one of the seven, the clean one with two people (14.1 against 23.3). On the same x64 processor with two
+threads it takes 320 to 470 s for an hour of sound; the second pass here, 80 to 110 s.
+
+Prints, with 68 people, half in each language, heard clean, compressed, by telephone, in a room and in noise (equal error
+rate between different conditions, other people of the same language only):
+
+| Print | 2 s | 6 s | One of the two by telephone, 6 s | Processor time for a second of sound |
+|---|---|---|---|---|
+| CAM++ zh-en, 28 MB (chosen) | 5.1 % | 2.0 % | 1.8 % | 12 ms |
+| ERes2Net, English | 4.8 % | 1.6 % | 1.3 % | 34 ms |
+| ResNet34-LM | 5.1 % | 2.5 % | 1.8 % | 28 ms |
+| TitaNet small | 8.7 % | 3.6 % | 2.4 % | 12 ms |
+
 ### Knowing people again
 
 The 16 people of these four AMI groups, each named in one meeting (40 s of voice) and heard in the other three:
