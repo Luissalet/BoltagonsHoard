@@ -30,7 +30,11 @@
       {"id": "who-speaks", "since": "2026-12-22",
        "says": {"es": "Boltagon distingue las voces de una llamada o una grabación y recuerda de quién es cada una",
                 "en": "Boltagon tells apart the voices of a call or a recording and remembers whose each one is"},
-       "try": {"open": "/#/transcripciones"}, "words": "hablantes quién habla separar voces reconocer transcripción"}
+       "try": {"open": "/#/transcripciones"}, "words": "hablantes quién habla separar voces reconocer transcripción"},
+      {"id": "listen-without-a-connection", "since": "2026-12-22",
+       "says": {"es": "Boltagon prepara artículos y capítulos de todas las apps para escucharlos en el móvil sin conexión, y sigue por donde ibas",
+                "en": "Boltagon gets articles and chapters of every app ready to listen to on a phone without a connection, and goes on where you were"},
+       "try": {"open": "/#/escuchar/nueva"}, "words": "escuchar audiolibro podcast leer en voz alta viaje avión sin cobertura sin conexión"}
     ],
     "canonical_id": "boltagon",
     "open": [
@@ -82,9 +86,9 @@
          "wait": {"job": "id", "tool": "listening_get", "args": {"reading_id": "$job"}, "state": "state",
                   "done": ["done"], "failed": ["error", "cancelled"], "every_s": 2}},
         {"type": "link", "tool": "listening_add", "id": "listening_page",
-         "args": {"url": "$url", "title": "$title?"},
+         "args": {"url": "$url"},
          "gives": {"kind": "reading", "id": "reading.id", "title": "reading.title"},
-         "does": {"es": "Guarda la página en Links y la deja en la lista para escuchar", "en": "Saves the page in Links and leaves it in the list to listen to"},
+         "does": {"es": "Deja la página en la lista para escuchar", "en": "Leaves the page in the list to listen to"},
          "time": "seconds", "needs": ["internet"]},
         {"type": "audio", "tool": "listening_add", "id": "listening_sound",
          "args": {"path": "$path", "title": "$title?", "source": "$origin?"},
