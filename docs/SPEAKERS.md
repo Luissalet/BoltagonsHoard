@@ -89,8 +89,9 @@ telephone, everything; English rooms and noise, everything; AMI ES2004a and EN20
 | Pieces and groups, threshold 0.9 (its best of 0.5, 0.8 and 0.9) | 22.0 | 12.5 | 8.8 | no |
 | Pieces and groups, told how many people there are | 19.1 | 9.4 | 5.9 | no |
 
-It is better in one of the seven, the clean one with two people (14.1 against 23.3). On the same x64 processor with two
-threads it takes 320 to 470 s for an hour of sound; the second pass here, 80 to 110 s.
+The other way is better in the clean one with two people (14.1 against 23.3) and, told how many there are, in the Spanish
+one with everything (14.9 against 16.0). On the same x64 processor with two threads it takes 320 to 470 s for an hour of
+sound; the second pass here, 80 to 110 s.
 
 Prints, with 68 people, half in each language, heard clean, compressed, by telephone, in a room and in noise (equal error
 rate between different conditions, other people of the same language only):
