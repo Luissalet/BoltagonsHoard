@@ -1,5 +1,4 @@
 import { mountPronunciations } from "./pronunciations.js";
-import { mountReadingVoices } from "./reading-voices.js";
 import { mountVoiceProfiles } from "./voice-profiles.js";
 import { DictationClient } from "/boltagon-client.js";
 
@@ -7,7 +6,6 @@ const copy = {
   es: {
     try: "Probar", intro: "Procesa texto o audio y revisa el contrato de dictado.",
     engineStatus: "Estado de los motores", speech: "Transcripción", voice: "Voz", contract: "Contrato",
-    models: "Sin tarjeta gráfica", modelReady: "Instalado", modelGet: megabytes => `Descargar, ${megabytes} MB`, modelComing: percent => `Descargando, ${percent} %`,
     refresh: "Actualizar estado", checking: "Consultando…", ready: "Disponible", unavailable: "No disponible",
     degraded: "Rendimiento reducido", no_hub: "Sin conexión con el Hub", unknownEngineState: "Estado desconocido",
     unknownEngineReason: "El motor no ha indicado la causa.",
@@ -33,8 +31,8 @@ const copy = {
     input: "Entrada", mode: "Modo", free: "Libre", structured: "Estructurado", dictationLanguage: "Idioma del dictado",
     es: "Castellano (España)", en: "Inglés", schema: "Esquema de campos (JSON)", context: "Contexto del turno (JSON)",
     contextHelp: "Puedes pasar un borrador o un campo activo, por ejemplo { \"field\": \"concept\" }.",
-    source: "Origen", text: "Texto", audio: "Audio", utterance: "Texto dictado", audioFile: "Archivo de audio",
-    chooseFile: "Elegir archivo", chooseFiles: "Elegir archivos", noFile: "Ningún archivo",
+    source: "Origen", text: "Texto", audio: "Audio", utterance: "Texto dictado", audioFile: "Fichero de audio",
+    chooseFile: "Elegir fichero", chooseFiles: "Elegir ficheros", noFile: "Ningún fichero",
     vocabulary: "Vocabulario opcional, separado por comas", align: "Ver tiempos por palabra",
     timings: "Palabra, intervalo y confianza", seek: "Pulsa una palabra para escuchar desde ese punto.",
     downloadTimings: "Descargar tiempos para Dorian (JSON)",
@@ -44,10 +42,10 @@ const copy = {
     process: "Procesar", addTurn: "Añadir turno", processing: "Procesando…", processed: "Resultado actualizado.",
     session: "Sesión incremental", start: "Abrir sesión", undo: "Deshacer", cancel: "Cancelar sesión",
     noSession: "Abre una sesión para acumular campos entre turnos.",
-    activeSession: (rev, time) => `Revisión ${rev}, Caduca a las ${time}`,
+    activeSession: (rev, time) => `Revisión ${rev} · Caduca a las ${time}`,
     cancelled: "Sesión cancelada.", expired: "La sesión ha caducado. Puedes abrir otra.",
-    emptyText: "Escribe una frase.", emptyAudio: "Elige un archivo de audio.",
-    badAudio: "Elige un archivo de audio compatible de hasta 12 MiB.", noSpeech: "No se ha detectado voz.",
+    emptyText: "Escribe una frase.", emptyAudio: "Elige un fichero de audio.",
+    badAudio: "Elige un fichero de audio compatible de hasta 12 MiB.", noSpeech: "No se ha detectado voz.",
     transcriptionUnavailable: "La transcripción no está disponible. Puedes escribir el dictado.",
     audioTooLong: "La transcripción rápida admite hasta 30 segundos. Para grabaciones largas, usa transcribe_file y consulta transcribe_status mediante tu agente.",
     invalidRequest: "El servicio ha rechazado la entrada. Revisa el esquema y el contexto.",
@@ -62,7 +60,7 @@ const copy = {
     filter: "Filtrar por frase o identificador", bankLoading: "Cargando frases…", bankFailed: "No se pudo cargar el banco de frases.",
     bankCount: count => `Frases disponibles: ${count}`,
     bankProgress: (done, total) => `Ejecutadas: ${done}/${total}`,
-    bankSummary: (matched, total, failed) => `Coinciden ${matched}/${total}, Diferencias ${total - matched - failed}, Errores ${failed}`,
+    bankSummary: (matched, total, failed) => `Coinciden ${matched}/${total} · Diferencias ${total - matched - failed} · Errores ${failed}`,
     match: "Coincide", different: "Difiere", failed: "Error", pending: "Sin ejecutar",
     expected: "Resultado esperado", observed: "Contrato recibido", differences: "Diferencias",
     attached: "Grabación asociada", noCases: "Ninguna frase coincide con el filtro.", switch: "English",
@@ -70,7 +68,6 @@ const copy = {
   en: {
     try: "Try it", intro: "Process text or audio and inspect the dictation contract.",
     engineStatus: "Engine status", speech: "Transcription", voice: "Voice", contract: "Contract",
-    models: "Without a graphics card", modelReady: "Installed", modelGet: megabytes => `Download, ${megabytes} MB`, modelComing: percent => `Downloading, ${percent} %`,
     refresh: "Refresh status", checking: "Checking…", ready: "Available", unavailable: "Unavailable",
     degraded: "Reduced performance", no_hub: "No Hub connection", unknownEngineState: "Unknown status",
     unknownEngineReason: "The engine did not report a reason.",
@@ -107,7 +104,7 @@ const copy = {
     process: "Process", addTurn: "Add turn", processing: "Processing…", processed: "Result updated.",
     session: "Incremental session", start: "Open session", undo: "Undo", cancel: "Cancel session",
     noSession: "Open a session to accumulate fields across turns.",
-    activeSession: (rev, time) => `Revision ${rev}, Expires at ${time}`,
+    activeSession: (rev, time) => `Revision ${rev} · Expires at ${time}`,
     cancelled: "Session cancelled.", expired: "The session expired. You can open a new one.",
     emptyText: "Enter a phrase.", emptyAudio: "Choose an audio file.",
     badAudio: "Choose a supported audio file up to 12 MiB.", noSpeech: "No speech detected.",
@@ -125,7 +122,7 @@ const copy = {
     filter: "Filter by phrase or ID", bankLoading: "Loading phrases…", bankFailed: "Could not load the phrase bank.",
     bankCount: count => `Available phrases: ${count}`,
     bankProgress: (done, total) => `Completed: ${done}/${total}`,
-    bankSummary: (matched, total, failed) => `Matches ${matched}/${total}, Differences ${total - matched - failed}, Errors ${failed}`,
+    bankSummary: (matched, total, failed) => `Matches ${matched}/${total} · Differences ${total - matched - failed} · Errors ${failed}`,
     match: "Match", different: "Different", failed: "Error", pending: "Pending",
     expected: "Expected result", observed: "Returned contract", differences: "Differences",
     attached: "Recording matched", noCases: "No phrases match the filter.", switch: "Castellano",
@@ -140,14 +137,13 @@ let locale = ["es", "en"].includes(preferred) ? preferred : navigator.language.s
 const t = () => copy[locale];
 const setProfileLocale = mountVoiceProfiles(locale);
 const pronunciations = mountPronunciations(client, () => el("dictation-language").value);
-const readingVoices = mountReadingVoices(client, () => (locale === "es" ? "es-ES" : "en-GB"));
 const audioTypes = new Map(Object.entries({
   wav: "audio/wav", webm: "audio/webm", ogg: "audio/ogg", mp3: "audio/mpeg",
   m4a: "audio/m4a", mp4: "audio/mp4", aac: "audio/aac", flac: "audio/flac",
 }));
 const resultKeys = ["edits", "fields", "missing", "ambiguous", "changed", "is_final", "timings_ms", "warnings"];
 const state = {
-  health: undefined, voice: undefined, healthLoading: false, result: null, models: null, modelsTimer: 0,
+  health: undefined, voice: undefined, healthLoading: false, result: null,
   voicePowerBusy: false, voicePowerError: false,
   session: null, inputBusy: false, inputMessage: [], inputError: false,
   cases: [], rows: new Map(), files: new Map(), ignored: 0, bankBusy: false,
@@ -211,7 +207,7 @@ function renderHealth() {
   renderEngine("speech", speechKey, speechDiagnostic);
   renderEngine("voice", voiceKey, voiceDiagnostic);
   el("speech-engine").textContent = stt?.engine === "family" ? "" :
-    [stt?.engine, stt?.model, stt?.gpu == null ? "" : `GPU ${stt.gpu}`].filter(Boolean).join(", ");
+    [stt?.engine, stt?.model, stt?.gpu == null ? "" : `GPU ${stt.gpu}`].filter(Boolean).join(" · ");
   el("voice-engine").textContent = voice?.engine_id ?? "";
   el("voice-power").hidden = !voice?.power_available;
   el("voice-power").disabled = state.voicePowerBusy || state.healthLoading;
@@ -220,7 +216,8 @@ function renderHealth() {
   renderMessage("service-version", [health === undefined ? "checking" : health?.dictation_version ?? "unavailable"]);
   renderMessage("rules-state", [health ? health.rules_ready ? "rulesReady" : "rulesAbsent" : ""]);
   const name = health?.name || "Boltagon's Hoard";
-  document.title = `${t().try}, ${name}`;
+  el("app-name").textContent = name;
+  document.title = `${t().try} · ${name}`;
   el("refresh").disabled = state.healthLoading || state.voicePowerBusy;
 }
 
@@ -228,45 +225,6 @@ function tone(key) {
   if (["ready", "busy"].includes(key)) return "ready";
   if (["no_hub", "voiceAbsent", "disabled"].includes(key)) return "problem";
   return "";
-}
-
-/** What recognises, speaks and tells voices apart on the processor: what there is, and fetching what is missing. */
-function renderModels() {
-  const box = el("speech-models");
-  box.hidden = !state.models?.length;
-  box.querySelectorAll("dd").forEach(row => row.remove());
-  for (const model of state.models ?? []) {
-    const row = document.createElement("dd");
-    row.className = "speech-model";
-    const name = document.createElement("span");
-    name.textContent = model.name[locale] ?? model.name.en;
-    row.append(name);
-    if (["installed", "fetching"].includes(model.state)) {
-      const said = document.createElement("span");
-      said.className = "meta";
-      said.textContent = model.state === "installed" ? t().modelReady : t().modelComing(Math.round(model.progress * 100));
-      row.append(said);
-    } else {
-      const get = document.createElement("button");
-      get.type = "button";
-      get.className = "h-btn h-btn-s";
-      get.textContent = t().modelGet(Math.round(model.bytes / 1e6));
-      get.title = model.error ?? "";
-      get.addEventListener("click", () => readModels(`/${model.id}/install`));
-      row.append(get);
-    }
-    box.append(row);
-  }
-}
-
-async function readModels(action = "") {
-  clearTimeout(state.modelsTimer);
-  const found = await client.request("/api/speech/models" + action, action ? "POST" : "GET", action ? {} : undefined, AbortSignal.timeout(8000)).catch(() => null);
-  const coming = state.models?.some(model => model.state === "fetching");
-  if (found) state.models = found.models;
-  renderModels();
-  if (state.models?.some(model => model.state === "fetching")) state.modelsTimer = setTimeout(readModels, 1500);
-  else if (coming) refreshHealth();
 }
 
 async function refreshHealth() {
@@ -340,9 +298,8 @@ function renderAlignment(result) {
   const seconds = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   for (const { word, start, end, probability } of result.words ?? []) {
     const button = document.createElement("button");
-  button.className = "h-btn";
     const caption = document.createElement("small");
-    const confidence = probability == null ? "" : `, ${Math.round(probability * 100)} %`;
+    const confidence = probability == null ? "" : ` · ${Math.round(probability * 100)} %`;
     caption.textContent = `${seconds.format(start)}–${seconds.format(end)} s${confidence}`;
     button.append(word, caption);
     button.onclick = () => {
@@ -537,11 +494,11 @@ function renderCase(phrase) {
   const verdict = observed?.error ? "failed" : !observed ? "pending" :
     observed.differences.length ? "different" : "match";
   entry.badge.dataset.tone = observed?.error ? "error" : verdict;
-  entry.badge.textContent = observed ? `${t()[observed.source]}, ${t()[verdict]}` : t().pending;
+  entry.badge.textContent = observed ? `${t()[observed.source]} · ${t()[verdict]}` : t().pending;
   const file = state.files.get(phrase.case);
-  entry.attached.textContent = file ? `${t().attached}, ${file.name}` : "";
+  entry.attached.textContent = file ? `${t().attached} · ${file.name}` : "";
   entry.differences.textContent = observed?.differences?.length
-    ? `${t().differences}, ${observed.differences.join(", ")}` : "";
+    ? `${t().differences} · ${observed.differences.join(", ")}` : "";
   entry.data.replaceChildren(caseBox(t().expected, phrase.expected));
   if (observed?.result) entry.data.append(caseBox(t().observed, observed.result));
   if (observed?.error) entry.data.append(create("p", "meta", messageText(errorNotice(observed.error))));
@@ -581,8 +538,6 @@ function renderLocale() {
   el("case-filter").placeholder = t().filter;
   setProfileLocale(locale);
   pronunciations.setLocale();
-  readingVoices.setLocale();
-  renderModels();
   renderHealth();
   renderInput();
   renderResult();
@@ -684,7 +639,7 @@ el("ui-language").addEventListener("click", () => {
   history.replaceState(null, "", url);
   renderLocale();
 });
-el("refresh").addEventListener("click", () => { refreshHealth(); readModels(); });
+el("refresh").addEventListener("click", refreshHealth);
 el("voice-power").addEventListener("click", changeVoicePower);
 el("input-form").addEventListener("change", renderInput);
 el("align").addEventListener("click", () => withInput(alignAudio));
@@ -720,5 +675,4 @@ el("run-audio").addEventListener("click", () => runBank("audio"));
 el("case-filter").addEventListener("input", filterCases);
 renderLocale();
 refreshHealth();
-readModels();
 loadBank();
