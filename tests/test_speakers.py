@@ -184,6 +184,10 @@ def test_people_are_recognised_next_time_with_how_sure_it_is_and_never_twice(tmp
     assert known["v2"]["confidence"] >= 0.9 and known["v1"]["name"] is None and known["v3"]["name"] is None
     second.refuse("v2")
     assert next(v for v in second.describe() if v["id"] == "v2")["name"] is None
+    second.name("v1", "Teo", source="two")
+    assert [p["name"] for p in people.listing()] == ["Marta", "Teo"]
+    second.refuse("v1")                                       # said by mistake: nothing of it stays
+    assert [p["name"] for p in people.listing()] == ["Marta"]
 
 
 def test_little_voice_names_nobody(tmp_path):

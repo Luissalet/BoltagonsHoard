@@ -161,8 +161,12 @@ class KnownVoices:
             self._cache = None
 
     def unlearn(self, source: str) -> None:
+        """Forget what was learnt there; a person of whom nothing is left is not known any more."""
         with self._db() as db:
+            touched = [row["person"] for row in db.execute("SELECT DISTINCT person FROM prints WHERE source=?", (source,))]
             db.execute("DELETE FROM prints WHERE source=?", (source,))
+            for person in touched:
+                db.execute("DELETE FROM people WHERE id=? AND NOT EXISTS (SELECT 1 FROM prints WHERE person=people.id)", (person,))
             self._cache = None
 
     def rename(self, person: str, name: str | None = None, uri: str | None = None) -> dict | None:

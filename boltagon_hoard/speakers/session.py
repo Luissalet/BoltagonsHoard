@@ -328,7 +328,9 @@ class Conversation:
         with self._lock:
             person = person or (self.named[voice].person if voice in self.named else None) or \
                 (self._chosen[voice].person if voice in self._chosen else None)
-            self.named.pop(voice, None)
+            given = self.named.pop(voice, None)
+            if given is not None and given.source and self.people is not None:
+                self.people.unlearn(given.source)       # what was learnt with that name was not theirs
             if person:
                 self.refused.setdefault(voice, set()).add(person)
             self._recognise(list(self.voices))
