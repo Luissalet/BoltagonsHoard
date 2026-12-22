@@ -125,6 +125,40 @@ def test_live_turns_are_replaced_from_where_they_change_and_the_review_covers_th
     assert [(v["id"], v["name"], v["state"]) for v in final["voices"]] == [("v1", None, "unknown"), ("v2", None, "unknown")]
 
 
+class Hasty(Pitches):
+    """With little heard it takes luz and teo for one person; started again later, it does not."""
+
+    def open(self, profile):
+        first, self.opened = not getattr(self, "opened", False), True
+        one = super().open(profile)
+        if first:
+            one.slots = {("luz", False): 1, ("teo", False): 1, ("ana", False): 0}
+        return one
+
+
+def test_the_start_is_gone_over_again_during_the_conversation_and_names_stay_with_their_voice(tmp_path):
+    people = KnownVoices(tmp_path / "people.sqlite3", "tones")
+    sound = talk(("ana", 6), 1, ("luz", 7), 1, ("teo", 5), 1, ("ana", 5), 1, ("luz", 4), 1, ("teo", 4), 1, ("ana", 4), 6)
+    nets = Hasty()
+    item, mine, voices = Conversation(nets.open, nets.printer, people), [], []
+    for at in range(0, len(sound), RATE):
+        changed = item.feed(sound[at:at + RATE])
+        if changed:
+            mine = [t for t in mine if t["start_s"] < changed["from_s"]] + changed["turns"]
+            voices.append(len(item.voices))
+        if at == RATE * 2 * 24:
+            assert len(item.voices) == 2
+            item.name("v2", "Luz", source="call")
+    assert voices[-1] == 3 and mine == item.view()["turns"]
+    who = {v["id"]: v["name"] for v in item.view()["voices"]}
+    assert [(who[t["voice"]] or t["voice"], round(t["start_s"])) for t in mine] == \
+        [("v1", 0), ("Luz", 7), ("v3", 15), ("v1", 21), ("Luz", 27), ("v3", 32), ("v1", 37)]
+    # What is remembered of her is only her voice, not the mixture of the start.
+    printed = PitchPrinter()
+    assert people.match(printed.print_of(tone("luz", 3)), 10)[0].confidence > 0.95
+    assert not [m for m in people.match(printed.print_of(tone("teo", 3)), 10) if m.confidence > 0.4]
+
+
 def test_somebody_who_comes_back_as_someone_new_is_the_same_voice():
     sound = talk(("ana", 6), 1, ("luz", 6), 1, ("ana", 8), 4)
     item = listen(sound, splits={"ana": 1000}.items())

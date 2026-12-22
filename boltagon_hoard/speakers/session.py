@@ -22,6 +22,11 @@ OTHER = 0.22
 SAMPLE_S = 6.0
 #: A voice that has said less than this in all only agreed along the way («ajá», «vale»).
 LISTENER_S = 2.0
+#: Moments at which the conversation is gone over again while it goes on: with little heard the network takes two people
+#: for one, and what it decided about a voice at the start it keeps.
+AGAIN_S = (32.0, 48.0, 90.0, 180.0)
+#: Sound of the past taken with each new piece, so that going over it never delays what is being said.
+AGAIN_STEP = 31 * RATE
 
 
 @dataclass
@@ -31,6 +36,7 @@ class Named:
     name: str
     uri: str | None = None
     person: str | None = None
+    source: str | None = None
 
 
 @dataclass
@@ -59,6 +65,10 @@ class Conversation:
         self._open, self._printer, self.people = open_activity, printer, people
         self._lock = RLock()
         self._live: Activity | None = None
+        self._second: Activity | None = None           # the same conversation from the start, catching up with the live one
+        self._second_rows: list[np.ndarray] = []
+        self._second_at = 0
+        self._again = list(AGAIN_S)
         self._sound = bytearray()                      # 16-bit samples at 16 kHz
         self._rows = np.zeros((0, VOICES), np.uint8)   # activity, 0..255
         self._looked = 0                               # rows already searched for clean stretches
@@ -100,12 +110,39 @@ class Conversation:
         with self._lock:
             self._sound += samples.tobytes()
         rows = self._live.feed(samples.astype(np.float32) / 32768.0)
-        if not len(rows):
+        if len(rows):
+            with self._lock:
+                self._rows = np.concatenate([self._rows, np.round(rows * 255).astype(np.uint8)])
+                self._follow(last=False)
+        again = self._look_back()
+        if not len(rows) and not again:
             return None
         with self._lock:
-            self._rows = np.concatenate([self._rows, np.round(rows * 255).astype(np.uint8)])
-            self._follow(last=False)
             return self._publish(final=False)
+
+    def _windows(self) -> list[Window]:
+        with self._lock:
+            return [item for voice in self.voices.values() for item in voice.windows]
+
+    def _look_back(self) -> bool:
+        """Go over the start again a little at a time; once it has caught up, it takes the place of the live pass."""
+        if self._second is None:
+            if not self._again or self.seconds < self._again[0]:
+                return False
+            self._again = [moment for moment in self._again if moment > self.seconds]
+            self._second, self._second_rows, self._second_at = self._open("live"), [], 0
+        at, total = self._second_at, len(self._sound) // 2
+        self._second_at = min(total, at + AGAIN_STEP)
+        self._second_rows.append(self._second.feed(self.sound(at / RATE, self._second_at / RATE)))
+        if self._second_at < total:
+            return False
+        rows = np.concatenate(self._second_rows)
+        self._live, self._second, self._second_rows = self._second, None, []
+        fresh = windows_of(rows, self.sound, self._printer(), last=False, known=self._windows())
+        with self._lock:
+            self._regroup(rows, fresh)
+            self._looked = max([item.end for item in fresh] + [len(rows) - 8 * FPS, 0])
+        return True
 
     def skip(self, seconds: float) -> dict | None:
         """Time that passed without sound: a pause, or a channel that dropped."""
@@ -272,8 +309,9 @@ class Conversation:
             person = None
             if self.people is not None and remember and item.vector is not None:
                 person = self.people.person(name, uri)
-                self.people.learn(person, item.vector, item.seconds, source and f"{source}/{voice}")
-            self.named[voice] = Named(" ".join(name.split())[:80], uri, person)
+                source = source and f"{source}/{voice}"
+                self.people.learn(person, item.vector, item.seconds, source)
+            self.named[voice] = Named(" ".join(name.split())[:80], uri, person, source)
             self._recognise(list(self.voices))
             self._publish(final=self.result.final)
 
@@ -359,7 +397,7 @@ class Conversation:
     def finish(self, on_progress: Callable[[float], None] | None = None, cancelled: Callable[[], bool] = lambda: False) -> dict:
         """The second pass: the whole conversation again, knowing how it went on. Names and voices keep their place."""
         with self._lock:
-            sound, before = bytes(self._sound), (self.tracks() if self.voices else ([], None))
+            sound = bytes(self._sound)
         activity = self._open("whole")
         rows, step = [], RATE * 30
         samples = np.frombuffer(sound, "<i2")
@@ -375,28 +413,35 @@ class Conversation:
         if on_progress is not None:
             on_progress(0.95)
         with self._lock:
-            old = {name: voice for name, voice in self.voices.items()}
-            names, tracks = before
-            self._rows = np.round(whole * 255).astype(np.uint8)
-            whole = whole.astype(np.float32)
-            groups = settle_voices(whole, fresh)
-            self.voices, self.pieces, self.matches = {}, {}, {}
-            links = self._links(groups, whole, names, tracks, old)
-            for index, group in enumerate(groups):
-                name = links.get(index)
-                if name is None:
-                    self._count += 1
-                    name = f"v{self._count}"
-                voice = Voice(name, {piece.slot for piece in group.pieces}, group.windows)
-                voice.settle()
-                self.voices[name], self.pieces[name] = voice, group.pieces
-            self.voices = dict(sorted(self.voices.items(), key=lambda item: min((p.start for p in self.pieces[item[0]]), default=0)))
-            self.named = {name: given for name, given in self.named.items() if name in self.voices}
-            self._recognise(list(self.voices))
+            self._regroup(whole, fresh)
             return self._publish(final=True)
 
-    def _links(self, groups, whole, names, tracks, old) -> dict[int, str]:
-        """Which voice of the live pass each group of the second one is: the one it shares most time with."""
+    def _regroup(self, activity: np.ndarray, fresh: list[Window]) -> None:
+        """A new pass over the conversation takes the place of the last one; each voice keeps its name and its number."""
+        names, tracks = self.tracks() if self.voices else ([], None)
+        self._rows = np.round(activity * 255).astype(np.uint8)
+        activity = activity.astype(np.float32)
+        groups = settle_voices(activity, fresh)
+        self.voices, self.pieces, self.matches = {}, {}, {}
+        links = self._links(groups, activity, names, tracks)
+        for index, group in enumerate(groups):
+            name = links.get(index)
+            if name is None:
+                self._count += 1
+                name = f"v{self._count}"
+            voice = Voice(name, {piece.slot for piece in group.pieces}, group.windows)
+            voice.settle()
+            self.voices[name], self.pieces[name] = voice, group.pieces
+        self.voices = dict(sorted(self.voices.items(), key=lambda item: min((p.start for p in self.pieces[item[0]]), default=0)))
+        self.named = {name: given for name, given in self.named.items() if name in self.voices}
+        for name, given in self.named.items():      # what is remembered of them is how they sound now that they are told apart
+            voice = self.voices[name]
+            if given.person and given.source and self.people is not None and voice.vector is not None:
+                self.people.learn(given.person, voice.vector, voice.seconds, given.source)
+        self._recognise(list(self.voices))
+
+    def _links(self, groups, whole, names, tracks) -> dict[int, str]:
+        """Which voice of the last pass each group of the new one is: the one it shares most time with."""
         if tracks is None or not names or not groups:
             return {}
         rows = min(len(whole), len(tracks))

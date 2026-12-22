@@ -21,6 +21,8 @@ The models are opened with the first sound and closed five minutes after the las
 1. **Live.** Sound is read in stretches of four seconds with 0.64 s of look-ahead, next to a memory of how each voice
    sounded, so a turn is known 4.6 s after it is said. When the computer falls behind, it catches up in longer, cheaper
    stretches: nothing is skipped.
+   In the first three minutes the start is gone over again four times, a little with each new piece of sound: with little
+   heard the network may take two people for one, and it would keep that mistake.
 2. **One voice, one person.** Every stretch where a voice sounds alone gets a print, 192 numbers. Two voices that sound
    alike and never speak at once are one person who came back; a slot that starts to sound like somebody else is cut there.
 3. **Once more at the end.** The whole conversation is read again in stretches of 27 s, knowing how it went on. Names and
@@ -28,7 +30,8 @@ The models are opened with the first sound and closed five minutes after the las
 4. **Who said each line.** Words go to the voice that sounds while they are said. Changing in the middle of a phrase costs
    more than after a full stop, so a «yes» in passing does not cut it. A line of several people comes back in parts.
 5. **Known people.** A name given once is remembered with its print. Next time the voice comes with the name and how far it
-   can be trusted; below 90 % it is a question. With less than four seconds of voice nobody is recognised.
+   can be trusted; below 90 % it is a question. With less than four seconds of voice nobody is recognised. What is kept of
+   a person is how they sound in the whole conversation, not in the first minute.
 
 Sound is only in memory, at most six hours after the end. Prints are in `data/speakers/people.sqlite3`; deleting a person
 overwrites them on disk.
@@ -54,14 +57,36 @@ LibriSpeech in English, both CC BY 4.0), each person with their own room, microp
 | Spanish, echo and noise | 5 | 64.2 (66.7) | 25.0 (5.2) | 0.1 |
 | Spanish, cuts | 6 | 77.3 (76.3) | 17.6 (3.5) | 0.1 |
 | Spanish, noise 20 dB | 7 | 65.3 (63.5) | 14.4 (2.6) | 1.3 |
+| Spanish, echo, noise, telephone, cuts and rooms | 5 | 69.9 (69.5) | 16.0 (2.5) | 0.2 |
 | English, telephone | 2 | 47.8 (45.2) | 13.4 (1.1) | 0.1 |
 | English, noise 8 dB | 3 | 63.1 (61.4) | 18.2 (1.5) | 0.3 |
 | English, clean | 4 | 53.3 (48.8) | 12.0 (1.1) | 0.1 |
-| English, rooms and noise | 5 | 66.8 (65.4) | 12.9 (0.9) | 0.3 |
+| English, rooms and noise | 5 | 66.8 (65.4) | 12.8 (0.9) | 0.3 |
+| English, cuts | 6 | 68.2 (66.1) | 10.8 (1.2) | 0.2 |
+| English, everything at once | 7 | 75.8 (74.4) | 16.1 (2.3) | 0.7 |
+| Spanish and English | 4 | 66.6 (66.9) | 14.2 (1.5) | 0.4 |
 
 Joining by print is what brings «one by telephone» from 24.6 (five voices) to 10.4 (four). On Linux ARM64 with four
-threads an hour of sound takes 83 s in the second pass and 263 s live, with up to 480 MB while it works.
-`likeness → confidence` (`people.py`) is still a cautious guess: it has to be fitted on more people.
+threads an hour of sound takes 83 s in the second pass and 263 s live, with up to 480 MB while it works. Through the
+service, a call played in real time is known 2.3 s behind the sound that has been sent (3.6 s at most), and it ends with
+the error of the second pass. Int8 rounding is not the same on every processor: IS1009a gives 26.1 on x64.
+
+Going over the start again brings the share of speech given to the wrong person, live, from 6.7 to 4.9 % after a minute and
+three quarters and from 4.5 to 2.8 % after two minutes and forty seconds (mean of eight of these conversations).
+
+### Knowing people again
+
+The 16 people of these four AMI groups, each named in one meeting (40 s of voice) and heard in the other three:
+
+| Voice heard | Same microphones: name written | asked | nothing | Through a telephone: name written | asked | nothing |
+|---|---|---|---|---|---|---|
+| 5 s | 92 % | 7 % | 1 % | 8 % | 69 % | 24 % |
+| 10 s | 100 % | 0 % | 0 % | 11 % | 81 % | 8 % |
+| 20 s | 100 % | 0 % | 0 % | 15 % | 83 % | 1 % |
+
+No written name was wrong, and nobody who was missing from the list was given one. Two different people were never more
+alike than 0.63; the same person, 0.71 to 0.91 with the same microphones and 0.43 to 0.70 through a telephone. AMI records
+each group on one day and in one room, so real life is harder: that is why the confidence never goes above 98 %.
 
 The wire contract is in the module `boltagon_hoard/speakers/api.py`; tools: `speakers_separate`, `speakers_get`,
 `speakers_name`, `speakers_people` and `speakers_forget`.

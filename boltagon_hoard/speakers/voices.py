@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -134,10 +135,16 @@ def clean_stretches(activity: np.ndarray, *, last: bool = True) -> list[tuple[in
     return sorted(out)
 
 
-def windows_of(activity: np.ndarray, sound, printer: VoicePrinter, first: int = 0, *, last: bool = True) -> list[Window]:
-    """The clean stretches with their prints. ``sound(start_s, end_s)`` gives the samples."""
+def windows_of(activity: np.ndarray, sound, printer: VoicePrinter, first: int = 0, *, last: bool = True,
+               known: Sequence[Window] = ()) -> list[Window]:
+    """The clean stretches with their prints. ``sound(start_s, end_s)`` gives the samples; a stretch that is almost one of
+    the ``known`` ones takes its print."""
     out = []
     for a, b, slot in clean_stretches(activity, last=last):
+        near = next((w for w in known if min(w.end, first + b) - max(w.start, first + a) > 0.9 * max(w.end - w.start, b - a)), None)
+        if near is not None:
+            out.append(Window(first + a, first + b, slot, near.vector, near.level))
+            continue
         samples = sound((first + a) / FPS, (first + b) / FPS)
         vector = printer.print_of(samples)
         if vector is not None:

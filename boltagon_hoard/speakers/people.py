@@ -43,9 +43,10 @@ class Match:
 
 
 def trust(likeness: float, seconds: float) -> float:
-    """Chance that two voices this alike are one person. Little voice says little: it pulls towards not knowing."""
+    """Chance that two voices this alike are one person. Little voice says little: it pulls towards not knowing.
+    Only the person can be certain, so it never says so."""
     middle = MIDDLE + 0.10 * math.exp(-seconds / 6.0)
-    return 1 / (1 + math.exp(-SLOPE * (likeness - middle)))
+    return min(0.98, 1 / (1 + math.exp(-SLOPE * (likeness - middle))))
 
 
 class KnownVoices:
