@@ -18,7 +18,7 @@ from uuid import uuid4
 from . import APP_ID
 from .listening_text import guess_language
 from .reading import DELIVERIES, Line, ReadingError, ReadingStudio, one_line
-from .reading_voices import catalogue, suggest
+from .reading_voices import catalogue, read_traits, suggest
 from .transcripts import KEEP_DELETED, now, problem
 
 READS = ("voice", "age", "temper")
@@ -145,10 +145,11 @@ class CharacterVoices:
             elif world is None or row["world"] in (None, world):
                 others[row["source"] or row["id"]] = {"id": row["id"], "name": row["name"], "voice": row["voice"], "lines": 5}
         found = suggest([*others.values(), {"id": "new", **person}])[-1]
-        reasons = {key: found["reasons"].get(key) for key in ("gender", "age", "traits")}
+        # ``heard`` is what the card says; ``traits``, what of it the chosen voice has.
+        reasons = {**{key: found["reasons"].get(key) for key in ("gender", "age", "traits")}, "heard": read_traits(person["about"])}
         if previous and previous["voice"] in catalogue():
             before = json.loads(previous["reasons"])
-            if all(before.get(key) == reasons[key] for key in ("gender", "age")) and set(reasons["traits"] or ()) <= set(before.get("traits") or ()):
+            if before.get("chosen") or all(before.get(key) == reasons[key] for key in ("gender", "age", "heard")):
                 return previous["voice"], {**before, "kept": True}
         return found["voice"], reasons
 

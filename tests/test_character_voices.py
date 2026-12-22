@@ -33,9 +33,12 @@ def test_each_character_gets_a_fitting_voice_unlike_the_others(app):  # noqa: F8
         # Another moment of the same person keeps the voice they had while nothing that is heard has changed.
         later = client.post("/api/character-voices", json={"character": {**NEREA, "age": 35, "at": {"id": "wr_9"}}, "source": URI.format(1)}).json()
         assert later["voice"] == nerea["voice"] and later["id"] != nerea["id"] and later["reasons"]["kept"]
+        hoarse = {**NEREA["traits"], "voice": {"revision": "r-9", "values": {"Voz": "ronca y rota"}}}
+        broken = client.post("/api/character-voices", json={"character": {**NEREA, "traits": hoarse, "at": {"id": "wr_12"}}, "source": URI.format(1)}).json()
+        assert "kept" not in broken["reasons"] and "rough" in broken["reasons"]["heard"]
         old = client.post("/api/character-voices", json={"character": {**NEREA, "age": 82, "at": {"id": "wr_20"}}, "source": URI.format(1)}).json()
         assert old["voice"] != nerea["voice"] and old["reasons"]["age"] == "elder"
-        assert client.get("/api/character-voices", params={"character": URI.format(1)}).json()["total"] == 3
+        assert client.get("/api/character-voices", params={"character": URI.format(1)}).json()["total"] == 4
         other_world = client.post("/api/character-voices", json={"character": {**NEREA, "name": "Iria", "project": "otro"}, "source": URI.format(7)}).json()
         assert other_world["voice"] == nerea["voice"]
         assert client.post("/api/character-voices", json={"character": {"age": 3}}).status_code == 422

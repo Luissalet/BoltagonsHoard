@@ -12,8 +12,22 @@ let onChoose = () => {};
 export const chosenCharacter = () => people.find(person => person.id === open) ?? null;
 const moment = person => person.at?.label?.[locale] ?? person.at?.label?.es;
 
+/** Voices made again of the same character and moment: the ones the person did not keep are left out of the list. */
+async function current(items) {
+  const place = person => `${person.character}#${person.at?.id ?? ""}`;
+  const many = [...new Set(items.filter(person => person.character && items.some(other => other !== person && place(other) === place(person))).map(person => person.character))];
+  const kept = new Map(await Promise.all(many.map(async uri => {
+    const world = await fetch(`/api/family/hub/api/world?uri=${encodeURIComponent(uri)}`).then(reply => reply.json()).catch(() => null);
+    return [uri, world?.ok ? new Set(world.made.flatMap(row => [row.result?.uri, row.offer?.result?.uri])) : null];
+  })));
+  return items.filter(person => {
+    const known = kept.get(person.character);
+    return !known || known.has(person.uri) || !items.some(other => other !== person && place(other) === place(person) && known.has(other.uri));
+  });
+}
+
 export async function loadCharacters(id = null) {
-  people = (await call(base, "GET").catch(() => ({ items: [] }))).items;
+  people = await current((await call(base, "GET").catch(() => ({ items: [] }))).items);
   if (id && people.some(person => person.id === id)) open = id;
   if (!chosenCharacter()) open = null;
   render();

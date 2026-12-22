@@ -20,19 +20,19 @@ TRAITS = {
 }
 # Word stems in a character card that point to a trait. Folded to lower case without accents.
 TRAIT_STEMS = {
-    "calm": "seren tranquil calm pacien sosega templad ecuanim calm patient composed",
+    "calm": "seren tranquil calm pacien sosega templad ecuanim calm patient composed pausad unhurried",
     "clear": "claro direct sincer franc honest elocuent articulate honest candid",
     "firm": "firm autorit mand decidid segur valient lider tenaz terc testarud obstinad estrict severa severo bold stubborn stern leader commanding resolute brave",
     "dry": "seco seca ironic sarcast cinic practic pragmat escuet lacon dry ironic sarcastic cynical blunt laconic",
     "warm": "calid carinos afectuos bondad generos maternal paternal amable entranab warm kind affectionate generous loving",
-    "gentle": "dulce suave delicad tiern compasiv sensib gentle sweet tender soft compassionate",
-    "lively": "aleg energic impuls inquiet habladora hablador charlatan entusiast vivaz extrovert lively energetic cheerful talkative impulsive eager",
-    "bright": "optimist risuen luminos ingenu curios ilusionad optimistic curious naive sunny",
+    "gentle": "dulce suave delicad tiern compasiv sensib gentle sweet tender soft compassionate aterciopelad meliflu melodios susurr velvety mellow",
+    "lively": "aleg energic impuls inquiet habladora hablador charlatan entusiast vivaz extrovert lively energetic cheerful talkative impulsive eager atropellad",
+    "bright": "optimist risuen luminos ingenu curios ilusionad optimistic curious naive sunny agud cristalin cantarin crystalline",
     "shy": "timid insegur nervios callad introvert retraid miedos asustad reservad shy nervous quiet insecure timid withdrawn",
-    "deep": "grave corpulent robust imponent grandull enorme deep burly imposing huge",
+    "deep": "grave corpulent robust imponent grandull enorme deep burly imposing huge profund cavernos baritono baritone",
     "solemn": "solemn formal religios ceremonios noble aristocrat grandilocuent solemn formal pious noble",
     "wise": "sabi anciana anciano prudent reflexiv filosof experimentad wise prudent thoughtful experienced",
-    "rough": "rud brusc aspero aspera grunon hosc cascarrab curtid tosc marinero gruff rough grumpy coarse",
+    "rough": "rud brusc aspero aspera grunon hosc cascarrab curtid tosc marinero gruff rough grumpy coarse ronc rota rasgad cascad rasposa rasposo aguardentos hoarse raspy husky gravelly",
     "playful": "travies juguet bromist picar gracios burlon playful mischievous joker cheeky",
     "cold": "fria frio calculador distant cruel arrogant manipulador cold distant cruel arrogant calculating ruthless",
 }
