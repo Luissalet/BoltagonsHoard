@@ -724,13 +724,65 @@ CODECS = {
 }
 
 
-def encode(wav: Path, target: Path, *, title: str, chapters: list[dict], duration_ms: int) -> None:
-    """Write ``wav`` in the format of the target's extension, with its title and its chapters."""
+#: The same formats with the codecs that come with PyAV, for a machine without the FFmpeg program.
+INSIDE = {"mp3": ("libmp3lame", 128_000, "mp3", 24_000), "m4b": ("aac", 96_000, "mp4", 24_000), "m4a": ("aac", 64_000, "mp4", 24_000), "opus": ("libopus", 48_000, "ogg", 48_000)}
+#: What the voices say is as quiet as a film leaves its dialogues, and on a train that is not heard. The peaks are held.
+LOUDER = (("volume", "5dB"), ("alimiter", "level=false:limit=0.85:attack=5:release=60"))
+
+
+def can_encode(kind: str) -> bool:
+    if FFmpeg().available():
+        return kind in CODECS
+    try:
+        import av
+    except ImportError:
+        return False
+    return kind in INSIDE and INSIDE[kind][0] in av.codecs_available
+
+
+def encode_inside(wav: Path, target: Path, *, title: str, chapters: list[dict], louder: bool = False) -> None:
+    from fractions import Fraction
+
+    import av
+    codec, bits, container, rate = INSIDE[target.suffix.lstrip(".")]
+    with av.open(str(wav)) as source, av.open(str(target), "w", format=container, options={"movflags": "+faststart"} if container == "mp4" else {}) as out:
+        sound = source.streams.audio[0]
+        stream = out.add_stream(codec, rate=rate, layout="mono")
+        stream.bit_rate = bits
+        out.metadata["title"] = one_line(title)
+        if hasattr(out, "set_chapters"):
+            out.set_chapters([{"id": n, "start": c["start_ms"], "end": max(c["end_ms"], c["start_ms"] + 1), "time_base": Fraction(1, 1000), "metadata": {"title": one_line(c["title"])}}
+                              for n, c in enumerate(chapters)])
+        graph = av.filter.Graph()
+        steps = [graph.add_abuffer(template=sound), *(graph.add(name, args) for name, args in (LOUDER if louder else ())),
+                 graph.add("aformat", f"sample_fmts={stream.format.name}:sample_rates={rate}:channel_layouts=mono"), graph.add("abuffersink")]
+        graph.link_nodes(*steps).configure()
+
+        def drain() -> None:
+            while True:
+                try:
+                    frame = graph.pull()
+                except (av.error.BlockingIOError, av.error.EOFError):
+                    return
+                out.mux(stream.encode(frame))
+
+        for frame in source.decode(sound):
+            graph.push(frame)
+            drain()
+        graph.push(None)
+        drain()
+        out.mux(stream.encode(None))
+
+
+def encode(wav: Path, target: Path, *, title: str, chapters: list[dict], duration_ms: int, louder: bool = False) -> None:
+    """Write ``wav`` in the format of the target's extension, with its title and its chapters. ``louder``: to be heard on the road."""
+    if not FFmpeg().available():
+        return encode_inside(wav, target, title=title, chapters=chapters, louder=louder)
     info = target.with_name(target.name + ".ffmeta")
     info.write_text(ffmetadata(title, chapters), encoding="utf-8", newline="\n")
     try:
         FFmpeg().run(["-i", str(wav), "-i", str(info), "-map", "0:a", "-map_metadata", "1", "-map_chapters", "1",
-                      *CODECS[target.suffix.lstrip(".")], str(target)], duration_s=duration_ms / 1000)
+                      *(["-af", ",".join(f"{name}={args}" for name, args in LOUDER)] if louder else []), *CODECS[target.suffix.lstrip(".")], str(target)], duration_s=duration_ms / 1000)
     finally:
         info.unlink(missing_ok=True)
 

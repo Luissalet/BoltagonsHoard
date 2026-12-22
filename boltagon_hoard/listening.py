@@ -22,10 +22,11 @@ from time import time
 from uuid import uuid4
 
 from . import APP_ID
+from .hoard_link.agentkit import AppError
 from .hoard_link.media.ffmpeg import FFmpeg
 from .hoard_link.paths import unsafe_file
 from .listening_text import Phrase, Script, guess_language, script, units_text
-from .reading import CODECS, DONE, Line, ReadingError, ReadingStudio, encode, one_line, srt
+from .reading import CODECS, DONE, Line, ReadingError, ReadingStudio, can_encode, encode, one_line, srt
 from .reading_voices import catalogue, likeness
 from .transcripts import KEEP_DELETED, now, problem, short_title
 
@@ -118,7 +119,7 @@ class ListeningLibrary:
         self.folder = Path(folder)
         self.path = self.folder / "listening.sqlite3"
         self.studio = studio
-        self._lock = RLock()
+        self._lock, self._encoding = RLock(), RLock()
         self._ready = False
         self._stop = Event()
         self._jobs: dict[str, str] = {}
@@ -285,7 +286,7 @@ class ListeningLibrary:
                 log.info("The reading's phrases are being asked for again")
         return {**self._summary(row), "chapters": result.get("chapters", []), "lines": lines,
                 "skipped": [item.wire() for item in made.skipped], "marks": self.marks(reading_id),
-                "formats": ["wav", *CODECS] if FFmpeg().available() else ["wav"], **({"text": row["text"]} if text else {})}
+                "formats": ["wav", *(kind for kind in CODECS if can_encode(kind))], **({"text": row["text"]} if text else {})}
 
     # ---------------------------------------------------------------- work --
     def create(self, *, title: str = "", text: str | None = None, path: str | None = None, name: str = "", voice: str | None = None,
@@ -430,6 +431,11 @@ class ListeningLibrary:
             self._update(reading_id, state=job["state"], error=json.dumps(job["error"], ensure_ascii=False) if job["error"] else None)
         self._jobs.pop(reading_id, None)
         self.changed(reading_id, "ready" if job["state"] == "done" else "failed")
+        if job["state"] == "done" and can_encode("m4a"):
+            try:
+                self.file(reading_id, "m4a")        # a phone asks for it at once, and would wait minutes for the one of a whole book
+            except (ReadingError, AppError, OSError):
+                log.warning("The small file of a reading could not be made", exc_info=True)
 
     def _same_place(self, row: dict, result: dict) -> int:
         """Where the listener was, in a reading that has been spoken again: the same sentence, wherever it is now."""
@@ -651,15 +657,15 @@ class ListeningLibrary:
         if kind == wav.suffix.lstrip(".") or kind == "m4a" and wav.suffix in PLAYS:
             return wav, f"{name}{wav.suffix}", PLAYS.get(wav.suffix, MIMES.get(kind, "audio/wav"))
         target = wav.with_suffix("." + kind)
-        with self._lock:
+        with self._encoding:
             if not target.is_file():
-                if not FFmpeg().available():
+                if not (FFmpeg().available() if kind == "wav" else can_encode(kind)):
                     raise problem("reading_format", "That audio format needs FFmpeg, which was not found.",
                                   "Ese formato necesita FFmpeg y no se ha encontrado.", 503)
                 partial = target.with_name("part-" + target.name)
                 if kind == "wav":
                     FFmpeg().run(["-i", str(wav), "-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(partial)])
                 else:
-                    encode(wav, partial, title=row["title"], chapters=result["chapters"], duration_ms=result["duration_ms"])
+                    encode(wav, partial, title=row["title"], chapters=result["chapters"], duration_ms=result["duration_ms"], louder=True)
                 partial.replace(target)
         return target, f"{name}.{kind}", MIMES[kind]

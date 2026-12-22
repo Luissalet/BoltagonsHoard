@@ -9,6 +9,7 @@
 - `GET /api/listening/{id}` da el estado (`queued`, `speaking`, `done`, `error`, `cancelled`), las frases con sus tiempos y los capítulos. Mientras se prepara, cada frase trae la dirección de su audio, y `POST /api/listening/{id}/ahead` con `start` adelanta las que se van a escuchar.
 - `PATCH /api/listening/{id}` cambia `title`, `text`, `voice`, `lang`, `speed` o `position_ms`. Solo se vuelven a leer las frases que cambian.
 - `GET /api/listening/{id}/file?format=` da `mp3`, `m4a`, `m4b`, `opus`, `wav`, `srt`, `md` o `txt`.
+- Los formatos comprimidos salen con el volumen de un pódcast (unos −17 LUFS) y sus capítulos. Los escribe FFmpeg o, donde no está, el códec que viene con el extra `processor`.
 - Un reinicio continúa la lectura donde se quedó. Las lecturas borradas se recuperan durante 30 días.
 
 
@@ -41,6 +42,7 @@ Un clic en una frase la reproduce. Con el foco fuera de un campo, `R` escucha o 
 - `GET /api/listening/{id}` gives the state (`queued`, `speaking`, `done`, `error`, `cancelled`), the phrases with their times and the chapters. While it is being prepared, each phrase carries the address of its audio, and `POST /api/listening/{id}/ahead` with `start` brings forward the ones about to be heard.
 - `PATCH /api/listening/{id}` changes `title`, `text`, `voice`, `lang`, `speed` or `position_ms`. Only the sentences that change are spoken again.
 - `GET /api/listening/{id}/file?format=` gives `mp3`, `m4a`, `m4b`, `opus`, `wav`, `srt`, `md` or `txt`.
+- Compressed formats come at the volume of a podcast (about −17 LUFS) and with their chapters. FFmpeg writes them or, where it is missing, the codecs of the `processor` extra.
 - A restart goes on where the reading stopped. Deleted readings can be restored for 30 days.
 
 

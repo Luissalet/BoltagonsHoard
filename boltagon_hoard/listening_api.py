@@ -13,9 +13,9 @@ from fastapi.responses import FileResponse, Response
 from pydantic import Field, field_validator
 
 from .hoard_link.agentkit import AppError, Tool, ann
-from .hoard_link.media.ffmpeg import FFmpeg
 from .listening import MAX_FILE, MAX_TEXT, PLAYS, ListeningLibrary
 from .listening_list import ListeningList
+from .reading import can_encode
 from .transcripts import content_disposition, problem
 from .transcripts_api import Model
 from .voice_api import LANGUAGES
@@ -285,7 +285,7 @@ def listening_entry_points(library: ListeningLibrary, upcoming: ListeningList) -
     @router.get("/{reading_id}/audio")
     def audio(reading_id: str, format: Literal["wav", "m4a"] = "wav"):
         """The sound of a reading. ``m4a`` takes a tenth of the space, for a phone."""
-        if format == "m4a" and FFmpeg().available():
+        if format == "m4a" and can_encode("m4a"):
             content, _, mime = library.file(reading_id, "m4a")
             return FileResponse(content, media_type=mime, headers={"Cache-Control": "no-cache"})
         path = library.audio(reading_id)

@@ -230,7 +230,11 @@ function keepList() {
         if (item.state !== "done" || !keeps() || had?.whole && had.revision === mark(item)) continue;
         await call(path(item.id), "GET");                      // its text and its marks stay too
         const answer = await off().keep(key(item.id), soundOf(item, true), { revision: mark(item), meta: { title: item.title }, progress: (have, of) => drawKeep({ title: item.title, share: of ? have / of : 0 }) });
-        if (!answer.ok) { list.keepError = answer.reason === "space" ? t("noSpace") : null; break; }
+        if (!answer.ok) {
+          list.keepError = answer.reason === "space" ? t("noSpace") : null;
+          if (!list.keepError) setTimeout(keepList, 15000);       // a long one is still being written, or the line was lost: it goes on from there
+          break;
+        }
         await readKept();
       }
       const recent = Object.entries(places()).filter(([, place]) => place.when > Date.now() / 1000 - 2 * DAY).map(([id]) => id);      // to hear again
