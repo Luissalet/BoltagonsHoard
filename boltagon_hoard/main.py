@@ -45,6 +45,7 @@ from .hub_client import NO_HUB, HubClient
 from .listening import ListeningLibrary
 from .destinations import Destinations, destination_entry_points
 from .listening_api import listening_entry_points
+from .listening_list import ListeningList
 from .live_turns import LiveTurns, live_turn_routes
 from .longform import FileJobs, LongTranscriber
 from .processor_stt import ProcessorSpeech
@@ -223,6 +224,7 @@ def create_app(
     voice.load_conversations(folder / "voice-conversations.json")
     reading = ReadingStudio(folder, voice)
     listening = ListeningLibrary(folder / "listening", reading)
+    upcoming = ListeningList(listening, hub_client, token)
     drain_voice = setting("TTS_DRAIN_ON_CLOSE") == "1"
 
     @asynccontextmanager
@@ -243,6 +245,7 @@ def create_app(
             voice.start()
             await run_in_threadpool(library.start)
             await run_in_threadpool(listening.start)
+            upcoming.start()
             yield
         finally:
             try:
@@ -251,6 +254,7 @@ def create_app(
                 await run_in_threadpool(files.close)
             except Exception:
                 log.warning("The transcript work did not stop cleanly", exc_info=True)
+            await run_in_threadpool(upcoming.close)
             await run_in_threadpool(listening.close)
             await run_in_threadpool(reading.close)
             try:
@@ -263,6 +267,7 @@ def create_app(
 
     app = FastAPI(title=name, version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.data_folder = folder
+    app.state.upcoming = upcoming
     app.state.request_voice_close = lambda force=False: voice.request_close(drain=drain_voice and not force)
 
     origins = [origin.strip() for origin in setting("WEB_ORIGINS").split(",") if origin.strip()]
@@ -417,7 +422,7 @@ def create_app(
     app.include_router(voice_router)
     reading_router, reading_tools = reading_entry_points(reading, dictionaries)
     app.include_router(reading_router)
-    listening_router, listening_tools = listening_entry_points(listening)
+    listening_router, listening_tools = listening_entry_points(listening, upcoming)
     app.include_router(listening_router)
     destination_router, destination_tools = destination_entry_points(Destinations(hub_client, token, library, folder))
     app.include_router(destination_router)

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import re
+import shutil
+import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from .hoard_link._hubclient import fetch_detailed
+from .hoard_link._hubclient import _opener, fetch_detailed
 from .hoard_link.agentkit import AppError
 from .hoard_link.lease import lease
 
@@ -38,6 +41,16 @@ class HubClient:
             raise AppError(str(answer.get("reason") or "hub_refused"), str(answer.get("error") or "The Hub refused it. / El Hub no lo admite."),
                            status=status if status >= 400 else 409, details={key: answer[key] for key in ("types", "blocked") if key in answer})
         return answer
+
+    def download(self, path: str, target: Path, *, token: str, timeout: float = 120) -> Path:
+        """The bytes of something the Hub serves, for a thing that lives on another machine."""
+        request = urllib.request.Request(self.url.rstrip("/") + path, headers={"Authorization": f"Bearer {token}", "User-Agent": "hoard-link"})
+        try:
+            with _opener(request).open(request, timeout=timeout) as answer, Path(target).open("wb") as out:
+                shutil.copyfileobj(answer, out, 1 << 20)
+        except OSError as exc:
+            raise AppError("hub_down", "The Hub did not send the file. / El Hub no ha enviado el fichero.", status=502) from exc
+        return Path(target)
 
     def start_app(self, app: str, *, token: str) -> bool:
         """Ask the Hub to open a family app. ``False`` when the Hub did not accept it."""

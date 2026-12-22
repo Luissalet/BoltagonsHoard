@@ -44,6 +44,7 @@ FORMATS = ("wav", "mp3", "m4b", "opus")
 KEY = re.compile(r"^[0-9a-f]{40}$")
 DONE = {"done", "error", "cancelled"}
 APP = "boltagon-reading"
+BACKGROUND = 3      # phrases of this rank wait until the machine has nothing better to do
 
 # How a phrase is said. gain dB, pace, semitones, share of breathy voice, and the direction for engines that take one.
 DELIVERIES = {
@@ -268,6 +269,8 @@ class ReadingStudio:
         self._active: dict[str, str] = {}
         self._written = 0
         self.rendered = 0
+        self.free = lambda: True        # is it a good moment for what nobody is waiting for?
+        self.pace: dict[str, float] = {}        # seconds of work for each second of sound, by engine
 
     # -- what can speak -------------------------------------------------
     def engines(self) -> list[dict]:
@@ -427,14 +430,20 @@ class ReadingStudio:
             worker.start()
 
     def _next(self, engine: str) -> Clip | None:
-        waiting = [clip for clip in self._clips.values() if clip.state == "queued" and clip.engine == engine and clip.wants]
-        return min(waiting, key=lambda clip: min(clip.wants.values()), default=None)
+        best = min(self._waiting(engine), key=lambda clip: min(clip.wants.values()), default=None)
+        return None if best is not None and min(best.wants.values())[0] >= BACKGROUND and not self.free() else best
+
+    def _waiting(self, engine: str) -> list[Clip]:
+        return [clip for clip in self._clips.values() if clip.state == "queued" and clip.engine == engine and clip.wants]
 
     def _work(self, engine: str) -> None:
+        idle_since = monotonic()
         while not self._stop.is_set():
             with self._condition:
-                self._condition.wait_for(lambda: self._stop.is_set() or self._next(engine) is not None, IDLE_S)
+                self._condition.wait_for(lambda: self._stop.is_set() or self._next(engine) is not None, 4 if self._waiting(engine) else IDLE_S)
                 clip = None if self._stop.is_set() else self._next(engine)
+                if clip is None and not self._stop.is_set() and (self._waiting(engine) or monotonic() - idle_since < IDLE_S):
+                    continue
                 if clip is None:
                     if engine == "cpu":
                         self.cpu.close()
@@ -442,12 +451,14 @@ class ReadingStudio:
                     return
                 clip.state = "working"
                 self._active[engine] = clip.key
-            error, duration = None, None
+            error, duration, began = None, None, monotonic()
             try:
                 samples = (self._speak_cpu if engine == "cpu" else self._speak_gpu)(clip)
                 pcm = to_pcm(samples)
                 write_wav(self._path(clip.key), pcm)
                 duration = round(len(pcm) / 2 * 1000 / SAMPLE_RATE)
+                share = (monotonic() - began) * 1000 / max(1, duration)
+                self.pace[engine] = share if engine not in self.pace else 0.9 * self.pace[engine] + 0.1 * share
                 self._written += len(pcm)
             except VoiceStopped:
                 error = ReadingError("reading_closing")
@@ -465,6 +476,7 @@ class ReadingStudio:
                 clip.wants.clear()
                 self.rendered += error is None
                 self._condition.notify_all()
+            idle_since = monotonic()
             if self._written > 64 * 1024 * 1024:
                 self._written = 0
                 self._prune()
@@ -540,7 +552,7 @@ class ReadingStudio:
 
     # -- a whole chapter ------------------------------------------------
     def export(self, lines: list[Line], *, title: str, format: str = "wav", engine: str = "cpu",
-               dictionary: Mapping[str, str] | None = None) -> dict:
+               dictionary: Mapping[str, str] | None = None, rank: int = 2) -> dict:
         self._check_engine(engine)
         if format != "wav" and not FFmpeg().available():
             raise ReadingError("reading_format")
@@ -563,11 +575,20 @@ class ReadingStudio:
                 raise ReadingError("reading_closing")
             self._exports[job.id] = job
             for index, clip in enumerate(fresh):
-                self._want(clip, f"export:{job.id}", (2, index))
+                self._want(clip, f"export:{job.id}", (rank, index))
             self._start(engine)
             self._condition.notify_all()
         Thread(target=self._assemble, args=(job,), name="reading-export", daemon=True).start()
         return self.export_view(job.id)
+
+    def hurry(self, job_id: str) -> None:
+        """Somebody is waiting for this export: do not leave it for a quiet moment."""
+        with self._condition:
+            owner = f"export:{self._find_export(job_id).id}"
+            for clip in self._clips.values():
+                if owner in clip.wants:
+                    clip.wants[owner] = (min(2, clip.wants[owner][0]), clip.wants[owner][1])
+            self._condition.notify_all()
 
     def _find_export(self, job_id: str) -> Export:
         job = self._exports.get(job_id)
@@ -698,6 +719,7 @@ class PendingClip(Exception):
 CODECS = {
     "mp3": ["-c:a", "libmp3lame", "-b:a", "128k", "-id3v2_version", "3"],
     "m4b": ["-c:a", "aac", "-b:a", "96k", "-f", "mp4", "-movflags", "+faststart"],
+    "m4a": ["-c:a", "aac", "-b:a", "64k", "-f", "mp4", "-movflags", "+faststart"],
     "opus": ["-c:a", "libopus", "-b:a", "48k"],
 }
 

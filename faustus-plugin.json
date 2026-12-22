@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "cyrano",
   "name": "Boltagon's Hoard",
-  "purpose": "Local dictation, timed transcripts of recordings, subtitles and text to speech.",
+  "purpose": "Local dictation, timed transcripts of recordings, subtitles, text to speech and a list to listen to with things of any app.",
   "capabilities": [
     "dictation",
     "voice-input",
@@ -11,6 +11,7 @@
     "cast-reading",
     "structured-dictation",
     "transcript-library",
+    "listening-list",
     "subtitles"
   ],
   "x-family": {
@@ -43,7 +44,7 @@
         {"type": ["text/markdown", "text/plain"], "tool": "listening_create",
          "args": {"text": "$text", "title": "$title?", "source": "$origin?"},
          "gives": {"kind": "reading", "id": "id", "title": "title"},
-         "does": {"es": "Lee el texto en voz alta y lo guarda para escucharlo", "en": "Reads the text aloud and keeps it to listen"},
+         "does": {"es": "Lee el texto en voz alta y lo deja en la lista para escuchar", "en": "Reads the text aloud and leaves it in the list to listen to"},
          "time": "minutes",
          "asks": [{"arg": "voice", "label": {"es": "Voz", "en": "Voice"}, "required": false}],
          "wait": {"job": "id", "tool": "listening_get", "args": {"reading_id": "$job"}, "state": "state",
@@ -52,11 +53,16 @@
          "tool": "listening_create", "id": "listening_document",
          "args": {"path": "$path", "title": "$title?", "source": "$origin?"},
          "gives": {"kind": "reading", "id": "id", "title": "title"},
-         "does": {"es": "Lee el documento en voz alta, con sus capítulos", "en": "Reads the document aloud, with its chapters"},
+         "does": {"es": "Lee el documento en voz alta, con sus capítulos, y lo deja en la lista para escuchar", "en": "Reads the document aloud, with its chapters, and leaves it in the list to listen to"},
          "time": "minutes",
          "asks": [{"arg": "voice", "label": {"es": "Voz", "en": "Voice"}, "required": false}],
          "wait": {"job": "id", "tool": "listening_get", "args": {"reading_id": "$job"}, "state": "state",
-                  "done": ["done"], "failed": ["error", "cancelled"], "every_s": 2}}
+                  "done": ["done"], "failed": ["error", "cancelled"], "every_s": 2}},
+        {"type": "audio", "tool": "listening_add", "id": "listening_sound",
+         "args": {"path": "$path", "title": "$title?", "source": "$origin?"},
+         "gives": {"kind": "reading", "id": "reading.id", "title": "reading.title"},
+         "does": {"es": "Deja la grabación en la lista para escuchar", "en": "Leaves the recording in the list to listen to"},
+         "time": "seconds"}
       ],
       "delivers": []
     },
@@ -131,7 +137,7 @@
       "CYRANO_TOKEN_FILE"
     ]
   },
-  "notes": "Use speech_transcribe for a turn, transcribe_file/status/cancel for file jobs whose result is not kept, and transcript_create/get/edit/export/send for a recording that is reviewed, turned into subtitles or sent to minutes. Use dictation_deliver to take a note or a transcript to another app. Use voice_tts for a WAV. To read a chapter with a voice per character, use reading_voices, reading_cast_suggest, reading_prepare and reading_export. Use dictation_understand, dictation_audio or dictation_session_open for structured dictation. The caller chooses follow-up questions and application actions.",
+  "notes": "Use speech_transcribe for a turn, transcribe_file/status/cancel for file jobs whose result is not kept, and transcript_create/get/edit/export/send for a recording that is reviewed, turned into subtitles or sent to minutes. Use dictation_deliver to take a note or a transcript to another app. Use voice_tts for a WAV. To read a chapter with a voice per character, use reading_voices, reading_cast_suggest, reading_prepare and reading_export. To put a page, a chapter, a document or a recording of any app in the list to listen to, use listening_add with its hoard:// address (style talk for a conversation between two voices), and listening_queue with minutes for what fits in a while. Use dictation_understand, dictation_audio or dictation_session_open for structured dictation. The caller chooses follow-up questions and application actions.",
   "x-knowledge": {
     "writes": [],
     "events": []

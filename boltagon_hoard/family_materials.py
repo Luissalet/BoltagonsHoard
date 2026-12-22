@@ -9,6 +9,7 @@ from .hoard_link import fam_materials as fm
 from .hoard_link.agentkit import AppError
 from .hoard_link.media.ffmpeg import FFmpeg
 from .listening import ListeningLibrary
+from .reading_voices import catalogue
 from .transcripts import TranscriptLibrary
 
 SOUND = {"audio/wav": ".wav", "audio/mp3": ".mp3", "audio/ogg": ".ogg"}
@@ -47,9 +48,10 @@ def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
         source = info["source"] or {}
         summary = " · ".join(part for part in (clock(info["duration_ms"]) if info["duration_ms"] else "", info["voice_name"],
                                                info["excerpt"]) if part)
+        ready = ["audio/m4a", "text/markdown", "text/plain", "text/srt"] if info["kind"] == "sound" else None
         return fm.thing("reading", info["id"], info["title"], updated=info["updated_at"], created=info["created_at"],
                         revision=f"r{info['revision']}", summary=summary, matched=True,
-                        formats=None if info["state"] == "done" else ["text/markdown", "text/plain"],
+                        formats=ready if info["state"] == "done" else ["text/markdown", "text/plain"],
                         **({"made_from": source["uri"]} if source.get("uri") else {}))
 
     def things(q: fm.Query) -> list[dict]:
@@ -83,6 +85,10 @@ def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
                 return [*blocks, *([fm.text(text)] if text.strip() else [])]
             if ref.kind == "reading":
                 view = listening.view(ref.id, text=True)
+                names = {"a": view["voice_name"], "b": catalogue()[view["voice_b"]].name} if view["kind"] == "talk" else {}
+                for line in view["lines"]:
+                    if line.get("speaker"):
+                        line["speaker"] = names.get(line["speaker"], line["speaker"])
                 sound = [followed(fm.audio(listening.audio(ref.id), seconds=view["duration_ms"] / 1000), view["lines"], view["chapters"])] if view["state"] == "done" else []
                 return [*sound, fm.text(view["text"], format="markdown")]
         except AppError:
@@ -97,7 +103,7 @@ def install(app, transcripts: TranscriptLibrary, listening: ListeningLibrary):
                 path, media = transcripts.media_file(ref.id)
                 return fm.file(sound_as(path, transcripts.folder / "sound", ref.id, wanted), name=Path(media["name"]).stem + SOUND[wanted])
             if ref.kind == "reading":
-                kind = {"audio/m4a": "m4b", "audio/ogg": "opus"}.get(wanted) or TEXTS.get(wanted) or wanted.partition("/")[2]
+                kind = {"audio/m4a": "m4a" if listening.audio(ref.id).suffix != ".wav" else "m4b", "audio/ogg": "opus"}.get(wanted) or TEXTS.get(wanted) or wanted.partition("/")[2]
                 content, name, _ = listening.file(ref.id, kind)
                 return fm.file(content, name=name) if isinstance(content, Path) else fm.content(content)
         except AppError:
