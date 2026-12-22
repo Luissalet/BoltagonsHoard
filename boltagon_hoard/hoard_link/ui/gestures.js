@@ -18,8 +18,9 @@
 //   actions: [{ id, title: {es, en}, keywords, icon, keys, when(things), run(things) }]     rows of the app in Ctrl K
 //   onDrop: (things, target) => true          the app takes the drop itself
 //   place: () => ({title, uri})               where the person is, when the page's title does not say it
+//   pathsOf: (files) => ['C:\\…']           where dropped files are on this computer, when the window can tell
 //   calm: () => true                          nothing opens by itself now: a detail that is missing waits in its notice
-//   off: ['space', 'palette', 'search', 'tray', 'trayUI', 'drag', 'touch', 'back']   or  true  for all of them
+//   off: ['space', 'palette', 'search', 'tray', 'trayUI', 'drag', 'touch', 'back', 'model']   or  true  for all of them
 //
 // and it gives back: preview(), palette(), tray, convert(), ask(), tonight(), listen(), provide(), shortcut(), toast(), paint(), ratio(), here(), goBack().
 // <hoard-preview uri="hoard://…" small></hoard-preview> paints a thing anywhere; .data = {blocks} paints without asking.
@@ -98,6 +99,9 @@ function when(iso) {
   if (days === 1) return (lang() === 'es' ? 'ayer, ' : 'yesterday, ') + hour;
   return d.toLocaleDateString(lang(), { day: 'numeric', month: 'short', ...(Math.abs(days) > 300 ? { year: 'numeric' } : {}) });
 }
+/** What an app says of a thing, as it is read: its parts with commas and its days as days. */
+const inWords = (text) => String(text || '').replace(/\s+/g, ' ').trim().split(' · ').map((x) => (/^\d{4}-\d\d-\d\d$/.test(x)
+  ? new Date(x + 'T12:00').toLocaleDateString(lang(), { day: 'numeric', month: 'short', ...(x.slice(0, 4) === String(new Date().getFullYear()) ? {} : { year: 'numeric' }) }) : x)).join(', ');
 const clock = (s) => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600); return (h ? h + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') : Math.floor(s / 60)) + ':' + String(s % 60).padStart(2, '0'); };
 
 // ------------------------------------------------------------------------------------------------------------ small tools
@@ -139,7 +143,7 @@ function icon(name) {
 }
 const mark = (app) => el('i.h-canal', { style: `--hoard-tono:${toneOf(app)}` });
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-const coarse = () => matchMedia('(pointer: coarse)').matches || innerWidth <= 760;
+const coarse = () => matchMedia('(pointer: coarse)').matches || (innerWidth <= 760 && !root.dataset.outside);      // a small window on the desk is no phone
 const store = {
   get(k) { try { return JSON.parse(localStorage.getItem('hoard-gestures.' + k)); } catch { return null; } },
   set(k, v) { try { v == null ? localStorage.removeItem('hoard-gestures.' + k) : localStorage.setItem('hoard-gestures.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
@@ -157,9 +161,13 @@ export function parse(uri) {
 /** Who this page is: {app, name, hub, things, open: {kind: pattern}}. */
 let info = { app: root.dataset.hoardApp || '', name: doc.title, hub: FAMILY + 'hub', things: false, open: {} };
 const asked = (tries = 0) => fetch(FAMILY + 'gestures/info', { credentials: 'same-origin', headers: HEADERS }).then((r) => (r.ok ? r.json()
-  : r.status === 401 && tries < 4 ? new Promise((next) => { setTimeout(next, 400 * 2 ** tries); }).then(() => asked(tries + 1)) : null));   // the page may still be getting its session
+  : r.status === 401 && tries < 4 ? new Promise((next) => { setTimeout(next, 400 * 2 ** tries); }).then(() => asked(tries + 1)) : null), () => null);   // the page may still be getting its session
 export const ready = asked()
-  .then((data) => { if (data && typeof data.app === 'string') info = { ...info, ...data }; return info; }).catch(() => info);
+  .then((data) => {
+    // Without an answer (no connection), the last one: where the Hub is does not change from one day to the next.
+    try { if (data && typeof data.app === 'string') localStorage.setItem('hoard-gestures.info', JSON.stringify(data)); else data = JSON.parse(localStorage.getItem('hoard-gestures.info')); } catch { /* private mode */ }
+    if (data && typeof data.app === 'string') info = { ...info, ...data }; return info;
+  }).catch(() => info);
 
 class Failure extends Error { constructor(message, status, body) { super(message); this.status = status; this.body = body; } }
 async function ask(path, { method = 'GET', body, base, raw, type, signal } = {}) {
@@ -383,7 +391,7 @@ blockSheet.replaceSync(`
 .gr .minis{display:flex;gap:8px;padding:2px 14px 12px;overflow-x:auto;flex:none;scrollbar-width:none}
 .gr .minis button{flex:none;height:66px;padding:0;border:0;border-radius:3px;background:none;cursor:pointer;overflow:hidden}.gr .minis img{height:100%;width:auto}
 .gr .minis button[aria-current=true]{box-shadow:0 0 0 2px var(--hoard-acento)}
-.gr .hoja{max-width:660px;margin:24px auto;min-height:calc(100% - 48px);padding:52px 60px 64px;font:400 14.5px/22px var(--hoard-sans);background:var(--hoard-papel);color:var(--hoard-papel-tinta);border-radius:2px;box-shadow:var(--hoard-s2)}
+::highlight(hoard-found){background-color:rgba(232,178,58,.42)}.gr .hoja{max-width:660px;margin:24px auto;min-height:calc(100% - 48px);padding:52px 60px 64px;font:400 14.5px/22px var(--hoard-sans);background:var(--hoard-papel);color:var(--hoard-papel-tinta);border-radius:2px;box-shadow:var(--hoard-s2)}
 .gr .hoja>*{margin:0 0 12px}.gr .hoja h1{font-size:22px;line-height:28px;font-weight:600;margin-bottom:16px}.gr .hoja h2{font-size:17px;line-height:23px;font-weight:600;margin-top:22px}.gr .hoja :is(h3,h4,h5){font-size:14.5px;font-weight:600;margin-top:16px}
 .gr .hoja.letras{max-width:680px;margin:0 auto;padding:44px 32px 80px;font:400 17px/28px var(--hoard-serif);background:none;color:var(--hoard-tinta);box-shadow:none;text-wrap:pretty}
 .hoja a{color:inherit;text-underline-offset:2px}.hoja code{font-family:var(--hoard-mono);font-size:.9em}.hoja pre{overflow:auto;font-family:var(--hoard-mono);font-size:.88em}.hoja blockquote{padding-left:14px;border-left:2px solid currentColor;opacity:.8}
@@ -753,9 +761,10 @@ async function readMesh(buffer, format) {
   return { parts, min, max, format };
 }
 const meshes = new Map();
+let landed = Promise.resolve();                                           // reading a model and drawing it for the first time takes a while: not during a journey
 const loadMesh = (b) => {
   if (!meshes.has(b.src)) {
-    meshes.set(b.src, fetch(b.src, { credentials: 'same-origin' }).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); }).then((bytes) => readMesh(bytes, b.format)).catch((e) => { meshes.delete(b.src); throw e; }));
+    meshes.set(b.src, fetch(b.src, { credentials: 'same-origin' }).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); }).then(async (bytes) => { await landed; return readMesh(bytes, b.format); }).catch((e) => { meshes.delete(b.src); throw e; }));
     if (meshes.size > 6) meshes.delete(meshes.keys().next().value);
   }
   return meshes.get(b.src);
@@ -898,8 +907,8 @@ function meshView(box, b, ready = () => {}) {
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('wheel', (e) => { e.preventDefault(); if (!scene) return; moving = true; scene.zoom = Math.max(0.3, Math.min(12, scene.zoom * Math.exp(-e.deltaY * 0.0012))); render(); rest(); }, { passive: false });
   const size = new ResizeObserver(fit); size.observe(canvas); canvas.shot = () => scene?.draw(14);      // for whoever copies it: a canvas like this one is blank a moment after it is drawn
-  loadMesh(b).then((mesh) => {
-    if (gone) return; scene = new Scene(canvas); scene.load(mesh); wait.remove(); box.append(lines);
+  loadMesh(b).then(async (mesh) => {
+    await landed; if (gone) return; scene = new Scene(canvas); scene.load(mesh); wait.remove(); box.append(lines);
     if (Array.isArray(b.view)) { [scene.yaw, scene.pitch] = b.view; scene.zoom = b.view[2] || 1; scene.pan = [b.view[3] || 0, b.view[4] || 0]; }      // the angle someone chose
     box.angle = () => [scene.yaw, scene.pitch, scene.zoom, ...scene.pan];
     const button = el('button.h-btn.cotas', { type: 'button', 'aria-pressed': String(showDims), onclick: () => { showDims = !showDims; store.set('dims', showDims); button.setAttribute('aria-pressed', String(showDims)); render(); } }, t('dims'));
@@ -954,6 +963,15 @@ class HoardCompare extends HTMLElement {
   attributeChangedCallback(name, before, after) { if (before === after || !this.isConnected) return; if (name === 'before' || name === 'after') this.#data = null; this.#go(); }
   set data(value) { this.#data = value; if (this.isConnected) this.#go(); }
   get data() { return this.#data; }
+  // every element has methods called `before` and `after`, so a framework that looks for a property of that name gives the two versions here
+  set before(value) { this.#side('before', value); }
+  get before() { return (...nodes) => Element.prototype.before.apply(this, nodes); }
+  set after(value) { this.#side('after', value); }
+  get after() { return (...nodes) => Element.prototype.after.apply(this, nodes); }
+  #side(name, value) {
+    if (value === undefined || typeof value === 'function') return; if (typeof value === 'string' && /^hoard:/i.test(value)) { this.setAttribute(name, value); return; }
+    const other = name === 'before' ? 'after' : 'before'; this.#data = { [other]: this.getAttribute(other), ...this.#data, [name]: value }; if (this.isConnected) this.#go();
+  }
   get result() { return this.#view?.result || null; }
   get merged() { return this.#view ? this.#view.merged : null; }
   next() { return this.#view?.next(); }
@@ -1004,7 +1022,7 @@ export function asThing(value) {
   if (!value) return null;
   if (value instanceof Element) {
     const node = value.closest(THING); const p = node && parse(node.dataset.hoardThing);
-    return p ? { ...p, title: titleIn(node), type: node.dataset.hoardType || '', el: node } : null;
+    return p ? { ...p, title: titleIn(node), type: node.dataset.hoardType || '', el: node, ...(node.hoardFound ? { found: node.hoardFound } : {}) } : null;
   }
   if (typeof value === 'string') {
     const p = parse(value); if (!p) return null;
@@ -1351,7 +1369,7 @@ export function preview(what, options = {}) {
     const paintCard = () => {
       if (mine !== turn) return;
       if (one && one.title && !thing.title) { thing.title = one.title; name.textContent = one.title; }
-      if (one && one.summary && !sub.textContent) sub.textContent = one.summary;
+      if (one && one.summary && !sub.textContent) sub.textContent = inWords(one.summary);
       const from = one && one.made_from;
       card.replaceChildren(...[
         row(t('what'), both(one?.type_label) || typeName(type)), ...facts.map((f) => row(both(f.label), both(f.value))),
@@ -1368,6 +1386,7 @@ export function preview(what, options = {}) {
       const blocks = data.blocks || []; const main = blocks.map((b, i) => [b, i]).filter(([b]) => b.as !== 'facts'); if (main.length) facts = blocks.filter((b) => b.as === 'facts').flatMap((b) => b.items || []);
       const show = (index) => {
         if (stop) stop(); else if (!guess) last?.(); panel.toggleAttribute('data-bajo', brief(blocks[index])); view.className = blocks[index]?.as === 'mesh' ? 'ver aire' : 'ver'; const frame = el('div', { style: 'position:relative;height:100%' }); view.replaceChildren(frame); view.scrollTop = 0; stop = paint(frame, { ...data, uri: thing.uri || data.uri }, { block: index });
+        if (thing.found) { const { found } = thing; const now = stop; Promise.resolve(now.ready).then(() => { if (stop === now) lightFound(view, frame, found); }, () => {}); }
         [...seg.children].forEach((x) => x.setAttribute('aria-pressed', String(Number(x.dataset.i) === index)));
       };
       if (main.length > 1) { seg.hidden = false; seg.replaceChildren(...main.map(([b, i]) => el('button', { type: 'button', 'data-i': String(i), onpointerdown: noFocus, onclick: () => show(i) }, blockName(b)))); }
@@ -1390,8 +1409,21 @@ export function preview(what, options = {}) {
     else if (key === 'enter' && !is('button,a')) { e.preventDefault(); if (!stop?.play?.()) leaveTo(() => openThing(thing), 'open')(); }
   };
   look = { close: box.close, show: (next, data, node) => { at = node || next.el || at; draw(next, data); }, get uri() { return thing.uri; }, next: () => go(1), previous: () => go(-1) };
-  loadNames(); draw(thing, answer); const mine = look; Promise.all([styled, moving]).then(() => { if (look === mine) arrive(); });
+  if (M && !M.still() && at) landed = new Promise((ok) => { setTimeout(ok, M.MOVE + 20); }); loadNames(); draw(thing, answer); const mine = look; Promise.all([styled, moving]).then(() => { if (look === mine) arrive(); });
   return look;
+}
+/** The words that found a thing, lit in what is seen of it, and the place that has most of them in sight. */
+function lightFound(view, frame, found) {
+  const words = new Set((found?.marks || []).map(([a, b]) => plain(found.text.slice(a, b)))); if (!words.size || !window.Highlight || !CSS.highlights || !frame.isConnected || !frame.shadowRoot) return;
+  const hits = []; const walk = doc.createTreeWalker(frame.shadowRoot, NodeFilter.SHOW_TEXT); let length = 0;
+  while (walk.nextNode() && hits.length < 400) {
+    const node = walk.currentNode;
+    for (const m of node.data.matchAll(/[\p{L}\p{N}]+/gu)) if (words.has(plain(m[0]))) { const range = doc.createRange(); range.setStart(node, m.index); range.setEnd(node, m.index + m[0].length); hits.push({ range, word: plain(m[0]), at: length + m.index }); }
+    length += node.data.length;
+  }
+  if (!hits.length) return; CSS.highlights.set('hoard-found', new Highlight(...hits.map((h) => h.range)));
+  let most = 0; let place = hits[0]; hits.forEach((h, i) => { const near = new Set(); for (let j = i; j < hits.length && hits[j].at < h.at + 260; j += 1) near.add(hits[j].word); if (near.size > most) { most = near.size; place = h; } });
+  const v = view.getBoundingClientRect(); const r = place.range.getBoundingClientRect(); if (r.height && (r.top < v.top || r.bottom > v.bottom - 48)) view.scrollTop += r.top - v.top - view.clientHeight / 3;
 }
 /** Little to see: it gets a smaller window. */
 const brief = (b) => !b || /^(audio|facts|link|place|colors)$/.test(b.as) || (b.as === 'text' && (b.text || '').length < 700 && (b.text || '').split('\n').length < 14) || (b.as === 'table' && (b.rows || []).length < 12);
@@ -1406,13 +1438,20 @@ function take(route, things, into) {
 // The Hub joins a sentence («imprimir el mapa de mi novela»), or a thing, with what every app declares, and answers with
 // plans: what it does, with which thing of the person, through which apps (docs/commons/can.md).
 
-const plansFor = (text, uri, signal, limit = 4) => ask('/api/can', { method: 'POST', body: { q: text, limit, ...(uri ? { uri } : {}) }, signal }).then((d) => (d.plans || []).filter((p) => p.sure));
+const plansFor = (text, uri, signal, limit = 4) => ask('/api/can', { method: 'POST', body: { q: text, limit, ...(uri ? { uri } : {}) }, signal }).then((d) => (d.plans || []).filter((p) => p.sure).map((p) => ({ ...p, q: text })));
 const appsIn = (p) => (p.apps || []).map((a) => names[a.id] || shortName(a.name) || appName(a.id)).join(', ');
 /** Start a plan. Which thing, when it was not said, and what only the person knows are asked first. */
 export async function begin(p, { things = null, into = p.into, args = null } = {}) {
   const list = things || (p.with ? [asThing(p.with)] : p.loose ? [asThing(p.loose)] : []); const asks = p.asks || [];
+  if (p.q && p.key) { ask('/api/can/chose', { method: 'POST', body: { q: p.q, key: p.key } }).catch(() => {}); p = { ...p, q: '' }; }      // the next time it is said, this goes first
   if (p.act === 'convert') { const route = { id: p.id.replace(/^route:/, ''), to: p.gives, to_label: p.gives_label, does: p.does, asks }; take(route, list, into?.uri); return; }
   if (p.act === 'ask') { askFaustus(list, p.text || both(p.does)); return; }
+  if (p.act === 'shortcut') { shortcut(p.id.replace(/^shortcuts:/, ''), list, p.does); return; }
+  if (p.act === 'open') {
+    if (!info.hub && String(p.path || '').startsWith('#')) { location.hash = p.path; return; }
+    const at = await ask('/api/can/start', { method: 'POST', body: { id: 'open', app: p.app, path: p.path || '', ...(p.path ? {} : { uri: list[0]?.uri || p.uri }) } }); if (at.mode === 'url' && at.url) window.open(at.url, '_blank', 'noopener'); return;
+  }
+  args = args || p.args || null;                                              // what the sentence already said
   if (!args && asks.some((a) => a.required)) { palette({ things: list, form: { to_label: p.does, asks, submit: (more) => begin(p, { things: list, into, args: more }) } }); return; }
   const done = await ask('/api/can/start', { method: 'POST', body: { id: p.id, args: args || {}, ...(list[0]?.uri ? { uri: list[0].uri } : {}), ...(into ? { into: into.uri } : {}) } });
   if (done.url || done.open) window.open(done.url || done.open, '_blank', 'noopener'); else toast(both(p.does), { iconName: 'ok' });
@@ -1470,7 +1509,7 @@ export function palette({ things = null, query = '', form = null, into = null, o
     const text = input.value.trim(); const out = way ? [{ id: 'back', group: t('goto'), title: wayText(), detail: wayFrom(), icon: 'previous', keys: BACK_KEYS(), keywords: 'volver atras regresar anterior back return', weight: on.length ? -1 : 20, run: goBack }] : []; const one = on.length === 1 ? on[0] : null; const movable = on.filter((x) => x.uri || x.path || x.text || x.url);
     if (only) return only;
     const said = new Set(plans.map((p) => p.id + (p.into?.uri || '')));
-    plans.forEach((p, i) => out.push({ ...planRow(p, { things: on.length ? on : null }), always: true, weight: 62 - i * 3 }));
+    plans.forEach((p, i) => out.push({ ...planRow(p, { things: on.length && (!p.with || p.guessed || on.some((x) => x.uri === p.with.uri)) ? on : null }), always: true, weight: 62 - i * 3 }));
     // Used first in each group; what was never tried behind it, in sight. The first few of each, and the rest at a press.
     for (const g of on.length && goals ? goals : []) {
       const used = g.plans.some((p) => p.used); const list = g.plans.filter((p) => !said.has(p.id + (p.into?.uri || ''))); const cut = text || spread.has(g.id) || list.length <= 5 ? list.length : 4;
@@ -1493,7 +1532,7 @@ export function palette({ things = null, query = '', form = null, into = null, o
       movable.length > 0 && !isOff('tray') && !on[0].tray && { id: 'tray', title: t('toTray'), icon: 'tray', keywords: 'bandeja guardar llevar mover tray keep carry move', run: () => tray.add(on) },
       one && one.uri && { id: 'copy', title: t('copy'), icon: 'copy', keywords: 'copiar enlace direccion copy link address', run: () => copy(one.uri) },
       ...(one ? formats.map((f) => ({ id: 'save:' + f, title: t('save', nameOf(f)), icon: 'save', keywords: `guardar descargar exportar bajar save download export ${f} ${ALSO[bare(f)] || ''}`, weight: -4, quiet: true, run: () => saveAs(one, f) })) : []));
-    const listed = new Set(found.map((r) => r.uri)); for (const list of fromProviders.values()) out.push(...list.filter((r) => !(r.thing?.uri && listed.has(r.thing.uri))));
+    const listed = new Set(found.map((r) => r.uri)); for (const list of fromProviders.values()) out.push(...list.filter((r) => !(r.thing?.uri && listed.has(r.thing.uri)) && !out.some((o) => o?.plan?.act === 'shortcut' && r.id === 'shortcut:' + o.plan.id.replace(/^shortcuts:/, ''))));
     for (const a of apps) if (a.id !== info.app) out.push({ id: 'app-' + a.id, group: t('goto'), title: shortName(a.name), icon: mark(a.id), detail: both(a.tagline || a.short || ''), keywords: `${a.id} ${allWords(a.description || '')} app`, weight: -2, quiet: on.length > 0, run: () => openApp(a.id) });
     out.push(...found);
     if (text && !text.startsWith('>')) out.push({ id: 'ask-text', title: t('askQ', text), icon: 'faustus', always: true, weight: /^¿|\?$/.test(text) ? 60 : -90, run: () => askFaustus(on, text) }, on.some((x) => x.uri || g.prepare) && { id: 'night-text', title: t('tonightQ', text), icon: 'moon', always: true, weight: -91, run: () => tonight(on, text) });
@@ -1530,7 +1569,7 @@ export function palette({ things = null, query = '', form = null, into = null, o
     input.hidden = true; listing.replaceWith(f); asking = f; f.querySelector('.h-campo,.h-sel')?.focus();
   };
   const nameOf = (f) => { const [a, b] = f.split('/'); return b ? b.toUpperCase() : typeName(a); };
-  const foundRow = (x, detail, updated, more) => ({ id: 'thing:' + x.uri, uri: x.uri, group: t('found'), title: x.title || x.uri, detail: [appName(x.app), String(detail || '').replace(/\s+/g, ' ')].filter(Boolean).join(', '), after: updated ? when(updated) : '', icon: x.type || x.kind, always: true, weight: 0,
+  const foundRow = (x, detail, updated, more) => ({ id: 'thing:' + x.uri, uri: x.uri, group: t('found'), title: x.title || x.uri, detail: [appName(x.app), inWords(detail)].filter(Boolean).join(', '), after: updated ? when(updated) : '', icon: x.type || x.kind, always: true, weight: 0,
     run: () => openThing(x), alt: { title: t('look'), keys: t('space'), run: () => preview(x) }, thing: x, ...more });
   /** The passage that answers, on one line, its found words lit and in sight. */
   const passage = ({ text, marks = [], before, after }) => {
@@ -1552,7 +1591,7 @@ export function palette({ things = null, query = '', form = null, into = null, o
       const find = () => ask('/api/find', { method: 'POST', body: { q: text, limit: 8 }, signal: mine.signal }).catch((error) => { if (error.status === 404) return ask(`/api/things?limit=8&q=${q(text)}`, { signal: mine.signal }); throw error; });
       const put = (d) => {
         lastFound = { q: text, uris: (d.things || []).map((x) => x.uri), at: Date.now() };
-        const list = (d.things || []).map((x) => foundRow(asThing(x), x.summary, x.updated, { weight: Math.round((x.score || 0) * 20), ...(x.found?.text ? { piece: x.found } : {}) })); found = [...list, ...found.filter((r) => r.deep && !list.some((x) => x.uri === r.uri))];
+        const list = (d.things || []).map((x, i) => foundRow(asThing(x), x.summary, x.updated, { weight: d.named && !i ? 66 : Math.round((x.score || 0) * 20), ...(x.found?.text ? { piece: x.found } : {}) })); found = [...list, ...found.filter((r) => r.deep && !list.some((x) => x.uri === r.uri))];
         if (d.meaning === 'loading' && !put.again) { put.again = true; load(new Promise((resolve) => { setTimeout(resolve, 1000); }).then(() => (mine.signal.aborted ? d : find())), put); }
         // Little found: what no list has reached yet is asked to each app's own search.
         if (list.length < 3 && !put.deep && !isOff('search')) { put.deep = true; load(ask('/api/search', { method: 'POST', body: { q: text, limit: 6 }, signal: mine.signal }), (deep) => {
@@ -1568,8 +1607,10 @@ export function palette({ things = null, query = '', form = null, into = null, o
   box.key = (e) => {
     const key = e.key.toLowerCase(); if ((e.ctrlKey || e.metaKey) && key === 'k') { e.preventDefault(); if (!e.repeat) box.close(); else if (!input.value && !asking) hold(); return; } if (asking || e.isComposing) return;
     if (key === 'arrowdown' || key === 'arrowup') { e.preventDefault(); moved = stepped = true; if (rows.length) active = (active + (key === 'arrowdown' ? 1 : -1) + rows.length) % rows.length; marker(); }
+    else if ((key === 'home' || key === 'end') && (e.ctrlKey || e.metaKey)) { e.preventDefault(); moved = stepped = true; if (rows.length) active = key === 'home' ? 0 : rows.length - 1; marker(); }
     else if (key === 'tab') { e.preventDefault(); const starts = rows.map((r, i) => (i === 0 || groupOf(rows[i - 1]) !== groupOf(r) ? i : -1)).filter((i) => i >= 0); if (!starts.length) return; const now = starts.filter((i) => i <= active).length - 1; active = starts[(now + (e.shiftKey ? -1 : 1) + starts.length) % starts.length]; moved = true; marker(); }
     else if (key === 'enter') { e.preventDefault(); pick(active, e.shiftKey); }
+    else if (key === ' ' && !input.value && !stepped && on.length === 1 && !e.altKey) { e.preventDefault(); if (!e.repeat) preview(on[0]); }                    // nothing written yet: Space looks at what is in front
     else if (key === ' ' && (e.altKey || stepped) && rows[active]?.thing) { e.preventDefault(); if (!e.repeat) preview(rows[active].thing); }              // the arrows left the text: Space looks
     else if (key === 'backspace' && !input.value && on.length) drop();
     else if (e.target !== input && key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) input.focus();
@@ -1613,7 +1654,8 @@ export const tray = {
     return tray.items();
   },
   async addFiles(files) {
-    for (const file of files) try { const data = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1] || ''); r.onerror = () => reject(r.error); r.readAsDataURL(file); }); await trayPost('file', { name: file.name, type: file.type, data }); } catch (error) { complain(error); }
+    files = [...files]; const paths = realPaths(files);              // what is on this computer's disk stays where it is: the Hub reads it there
+    for (const [i, file] of files.entries()) try { if (paths[i]) { await trayPost('add', { items: [{ path: paths[i], title: file.name }] }); continue; } const data = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1] || ''); r.onerror = () => reject(r.error); r.readAsDataURL(file); }); await trayPost('file', { name: file.name, type: file.type, data }); } catch (error) { complain(error); }
     flash(); return tray.items();
   },
   remove: (id) => trayPost('remove', { id }).catch(complain),
@@ -1624,6 +1666,8 @@ export const tray = {
     const down = trayBox.animate({ translate: '0px 68px' }, { duration: M.CLOSE, easing: 'cubic-bezier(.4,0,.7,.4)', fill: 'forwards' }); down.onfinish = () => { down.cancel(); drawTray(); };
   },
 };
+/** The window tells where a dropped file is (`hoardWindow.pathsOf`); what a program only lent for the drop has no lasting place. */
+function realPaths(files) { try { const list = (g.pathsOf || window.hoardWindow?.pathsOf)?.(files) || []; return list.map((p) => (p && !/[\\/](appdata[\\/]local[\\/]temp|temporary internet files|inetcache)[\\/]|^\/tmp\//i.test(p) ? p : '')); } catch { return []; } }
 /** The previews of what has just been left, so its place below is painted when it lands. */
 const lately = new Map();
 /** Once the tray has its place for it, the picture goes there and becomes it. */
@@ -1681,7 +1725,7 @@ function piece(item) {
       else if (key === 'arrowright' || key === 'arrowleft') (key === 'arrowright' ? node.nextElementSibling : node.previousElementSibling)?.focus(); else if (key === 'escape') tray.close(); else took = false;
       if (took) { e.preventDefault(); e.stopPropagation(); }
     } }, el('div.mm', null, mini), el('div.nm', null, thing.app ? mark(thing.app) : null, el('span.corta', null, item.title || typeName(item.type))), goesTo(item), el('button.qt', { type: 'button', 'aria-label': t('remove'), title: t('remove'), onclick: () => tray.remove(item.id) }, icon('x')));
-  node.addEventListener('dragstart', (e) => { e.stopPropagation(); startDrag(e, [thing]); });
+  node.addEventListener('pointerdown', () => learnFile(thing.uri)); node.addEventListener('dragstart', (e) => { e.stopPropagation(); startDrag(e, [thing]); });
   return node;
 }
 /** A loose piece says where it would go (`goes`, from the Hub's capture door): one touch takes it there. */
@@ -1788,7 +1832,17 @@ export function dragData(event) {
   try { const list = JSON.parse(data.getData(DRAG_TYPE) || '[]'); if (Array.isArray(list) && list.length) return list.map(asThing).filter(Boolean); } catch { /* not ours */ }
   return String(data.getData('text/uri-list') || '').split('\n').map((x) => asThing(x.trim())).filter((x) => x && x.uri);
 }
+/** What a thing is as a file, known before it is dragged (a drag cannot wait): uri → {name, src}. */
+const asFiles = new Map(); const ENDS = { plain: 'txt', markdown: 'md', jpeg: 'jpg', mpeg: 'mp3', 'x-wav': 'wav', calendar: 'ics', quicktime: 'mov' };
+const named = (title, end) => { const name = (title || 'hoard').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90).replace(/[. ]+$/, '') || 'hoard'; return !end || name.toLowerCase().endsWith('.' + end) ? name : `${name}.${end}`; };
+function learnFile(uri) {
+  if (!uri || asFiles.has(uri)) return;
+  thingOf(uri).then((x) => { const f = (x.formats || []).find((v) => v.includes('/')); if (f) asFiles.set(uri, { name: named(x.title, ENDS[f.split('/')[1]] || f.split('/')[1]), src: `/api/things/material?raw=1&uri=${q(uri)}&type=${q(f)}` }); }).catch(() => {});
+}
+const fileOf = (x) => (x.uri ? asFiles.get(x.uri) : x.tray ? { name: named(x.title, x.text ? 'txt' : x.url ? 'url' : ''), src: `/api/tray/file/${q(x.tray)}` } : null);
 function startDrag(e, things) {
+  // Out of the page it is a real file: the Explorer, a mail or a chat take it.
+  const file = things.length === 1 ? fileOf(things[0]) : null; if (file) e.dataTransfer.setData('DownloadURL', `application/octet-stream:${file.name}:${new URL(info.hub + file.src, location.href).href}`);
   const list = things.map(({ uri, title, type, text, url, path }) => ({ uri, title, type, text, url, path }));
   e.dataTransfer.effectAllowed = 'copyLink'; e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(list)); const links = list.map((x) => x.uri || x.url).filter(Boolean).join('\n'); if (links) e.dataTransfer.setData('text/uri-list', links);
   e.dataTransfer.setData('text/plain', list.map((x) => x.text || x.title || x.uri || x.url).join('\n'));
@@ -1869,7 +1923,13 @@ async function shortcutsFor(things, signal) {
   const one = things[0]; const key = one ? one.uri : ''; const had = kept.get(key); if (had && Date.now() - had.at < 20000) return had.list;
   const list = (await ask(`/api/shortcuts/buttons?place=palette${one ? `&uri=${q(one.uri)}&type=${q(one.type || '')}` : ''}`, { signal })).buttons || []; kept.set(key, { at: Date.now(), list }); return list;
 }
-provide('shortcuts', async (text, things, signal) => (await shortcutsFor(things, signal)).map((b) => ({ id: 'shortcut:' + b.id, group: { es: 'Atajos', en: 'Shortcuts' }, title: b.name, detail: b.does, icon: b.icon === 'play' ? 'go' : b.icon, weight: 7, keywords: 'atajo shortcut automatismo', run: () => shortcut(b.id, things, b.name) })));
+const WHEN = /^(cuando|cada|si|todos los|todas las|(de|los) (lunes|martes|miércoles|jueves|viernes|sábados?|domingos?)|when(ever)?|every|each|if|on (mon|tues|wednes|thurs|fri|satur|sun)days?)\s/i;
+/** «cuando guarde una receta, pásala al recetario»: it is put together, kept switched off and opened. */
+async function build(text) {
+  const note = toast({ es: 'Montando el atajo', en: 'Building the shortcut' }[lang()], { progress: 0.3, ms: 0 });
+  try { const made = await ask('/api/shortcuts/write', { method: 'POST', body: { text, lang: lang(), save: true } }); note.close(); if (made.url) { if (new URL(made.url).origin === location.origin) location.href = made.url; else window.open(made.url, '_blank', 'noopener'); } } catch (error) { note.close(); complain(error); }
+}
+provide('shortcuts', async (text, things, signal) => [...(text.length > 14 && WHEN.test(text) ? [{ id: 'build', title: { es: 'Montar un atajo con eso', en: 'Build a shortcut from that' }, detail: '', icon: 'plus', always: true, weight: 90, run: () => build(text) }] : []), ...(await shortcutsFor(things, signal)).map((b) => ({ id: 'shortcut:' + b.id, group: { es: 'Atajos', en: 'Shortcuts' }, title: b.name, detail: b.does, icon: b.icon === 'play' ? 'go' : b.icon, weight: 7, keywords: 'atajo shortcut automatismo', run: () => shortcut(b.id, things, b.name) }))]);
 /** shortcut('sc-1a2b', things) runs one now and follows it to its end. */
 export async function shortcut(id, things = [], name = '') {
   const list = (Array.isArray(things) ? things : [things]).map(asThing).filter((x) => x && x.uri); const title = both(name) || t('working'); const note = toast(title, { progress: 0.05, ms: 0 });
@@ -1916,6 +1976,7 @@ doc.addEventListener('click', (e) => {
   const r = key.getBoundingClientRect(); if (r.width) last = { box: r, at: performance.now() }; if (M && key.matches('.h-btn') && (e.detail === 0 || performance.now() - downAt < 70)) M.sink(key);
 }, { capture: true, passive: true });
 doc.addEventListener('change', (e) => { const n = e.composedPath()[0]; if (n instanceof Element && n.matches('.h-cas') && n.checked) { n.dataset.recien = ''; setTimeout(() => { delete n.dataset.recien; }, 300); } }, true);
+doc.addEventListener('pointerdown', (e) => { const node = !isOff('drag') && e.target instanceof Element && e.target.closest(THING); if (node?.draggable && parse(node.dataset.hoardThing)) learnFile(node.dataset.hoardThing); }, { capture: true, passive: true });
 doc.addEventListener('dragstart', (e) => {
   if (isOff('drag') || !(e.target instanceof Element) || e.target === host || (e.dataTransfer && [...e.dataTransfer.types].includes(DRAG_TYPE))) return;
   const node = e.target.closest(THING); const thing = node && e.target === node && asThing(node); if (!thing) return; const all = selected();
@@ -1939,9 +2000,9 @@ doc.addEventListener('contextmenu', (e) => { if (long || press) e.preventDefault
 // ------------------------------------------------------------------------------------------------------------ start
 
 /** What another module of the family draws with (world.js, compare-view.js): the same nodes, look, windows, 3D and way to the Hub. */
-/** Hold and talk (voice.js), loaded the first time it is needed; on a phone, at the start: there is no Ctrl K there. */
+/** Hold and talk (voice.js; the browser extension does not carry it), loaded the first time it is needed; on a phone, at the start: there is no Ctrl K there. */
 const voice = () => import('./voice.js');
-const canListen = async () => { if (!navigator.mediaDevices?.getUserMedia || isOff('talk')) return false; const s = await cached('talk', 60000, () => ask('/api/talk')).catch(() => null);
+const canListen = async () => { if (!navigator.mediaDevices?.getUserMedia || isOff('talk') || !import.meta.url.startsWith('http')) return false; const s = await cached('talk', 60000, () => ask('/api/talk')).catch(() => null);
   try { if (s) localStorage.setItem('hoard-voice.can', s.listen?.ready ? '1' : '0'); else return localStorage.getItem('hoard-voice.can') === '1'; } catch { /* private mode */ } return Boolean(s?.listen?.ready); };   // without a connection, what it said last: the sound waits
 const dictate = (input, options) => { const held = voice().then((v) => v.dictate(input, options)); const done = held.then((h) => h.done); done.catch(() => {}); return { stop: () => held.then((h) => h.stop()), cancel: () => { held.then((h) => h.cancel(), () => {}); }, done }; };
 doc.addEventListener('pointerdown', (e) => {
@@ -1962,8 +2023,9 @@ export default g;
 async function start() {
   await Promise.all([ready, styled]); if (g.off === true || root.dataset.hoardGestures === 'off') return;
   layer(); dispatch('hoard-gestures', { version: VERSION });
-  if (coarse() && !nested && !isOff('talk')) setTimeout(() => voice().then((v) => v.edge()).catch(() => {}), 600);
+  if (coarse() && !nested && !isOff('talk') && !isOff('talkKey')) setTimeout(() => voice().then((v) => v.edge()).catch(() => {}), 600);
   import(FAMILY + 'place.js').catch(() => {});                        // where each thing was left (place.js)
+  if (!isOff('model')) import(FAMILY + 'modelq.js').catch(() => {});  // who is waiting for the model, and how long
   for (const job of running()) if (Date.now() - job.at < 6 * 36e5) follow(job.id, job.title); else store.set('jobs', running().filter((x) => x.id !== job.id));
   const kept = session.get('way'); if (kept && Date.now() / 1000 - kept.ts < 43200) { way = kept; drawWay(); }
   lookBack(true); for (const type of ['hashchange', 'popstate', 'focus', 'pageshow']) addEventListener(type, () => lookBack()); doc.addEventListener('visibilitychange', () => lookBack());
