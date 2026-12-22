@@ -17,6 +17,12 @@
   ],
   "x-family": {
     "isolated_instance": {"data_env": "BOLTAGON_DATA_DIR", "port_env": "BOLTAGON_PORT", "token_env": "BOLTAGON_TOKEN_FILE"},
+    "travel": {
+      "ok": true, "suggested": true, "left": ["models", "voice-cache"], "extras": ["processor", "documents"],
+      "env": {"BOLTAGON_STT_ENGINE": "cpu", "BOLTAGON_TTS_ENGINE": "kokoro", "BOLTAGON_READING_ENGINE": "auto", "BOLTAGON_KOKORO_DIR": "{data}/models/kokoro"},
+      "after": [["venv/bin/python", "-m", "boltagon_hoard.speech_models", "--data-dir", "data"]],
+      "loses": [{"es": "Las voces de la gráfica: escucha y habla con el procesador.", "en": "The graphics card's voices: it listens and speaks with the processor."}]
+    },
     "hosted": {"ok": false, "why": {"es": "Las voces se quedan cargadas en la gráfica.", "en": "The voices stay loaded on the graphics card."}},
     "copilot": true,
     "news": [
