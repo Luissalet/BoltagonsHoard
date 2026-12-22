@@ -43,7 +43,7 @@ def read_document(path: str | Path, name: str = "") -> tuple[str, str]:
     suffix = Path(name or file.name).suffix.lower()
     if suffix not in DOCUMENTS:
         raise problem("unsupported_document", "Use a text, Markdown, HTML, PDF, DOCX, ODT, RTF, EPUB or PPTX file.",
-                      "Usa un fichero de texto, Markdown, HTML, PDF, DOCX, ODT, RTF, EPUB o PPTX.", 415)
+                      "Usa un archivo de texto, Markdown, HTML, PDF, DOCX, ODT, RTF, EPUB o PPTX.", 415)
     if not file.is_absolute() or unsafe_file(file, lang="en") or not file.is_file() or file.stat().st_size > MAX_FILE:
         raise problem("invalid_document", "Provide the absolute path of a readable document of up to 200 MB.",
                       "Indica la ruta absoluta de un documento que se pueda leer, de hasta 200 MB.")
@@ -61,7 +61,7 @@ def read_document(path: str | Path, name: str = "") -> tuple[str, str]:
     if not text.strip():
         if any("no PDF library" in note for note in found.get("notes") or ()):
             raise problem("pdf_reader_missing", "Install the «documents» extra to read PDF files.",
-                          "Instala el extra «documents» para leer ficheros PDF.", 503)
+                          "Instala el extra «documents» para leer archivos PDF.", 503)
         raise problem("no_text", "The document has no text. If it is a scan, recognise its text first.",
                       "El documento no tiene texto. Si es un escaneo, reconoce antes su texto.")
     return (found.get("title") or "").strip() or Path(name or file.name).stem, text
@@ -131,7 +131,7 @@ class ListeningLibrary:
                 row = db.execute("SELECT * FROM readings WHERE id=?", (reading_id,)).fetchone()
         if row is None or (row["deleted_at"] and not deleted):
             raise problem("reading_missing", "This reading does not exist or was deleted.",
-                          "Esta lectura no existe o se ha borrado.", 404)
+                          "Esta lectura no existe o se ha eliminado.", 404)
         return dict(row)
 
     def _update(self, reading_id: str, *, touch: bool = True, **values) -> None:

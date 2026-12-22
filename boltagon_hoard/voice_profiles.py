@@ -460,6 +460,6 @@ class VoiceProfiles:
                 record.unlink()
             except OSError as exc:
                 raise ProfileError("profile_delete_failed", "Deletion failed. Retry to remove the remaining files.",
-                                   "No se ha completado el borrado. Reinténtalo para quitar los ficheros restantes.",
+                                   "No se ha completado el borrado. Reinténtalo para quitar los archivos restantes.",
                                    503) from exc
         return deleted

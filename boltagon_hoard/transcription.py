@@ -133,7 +133,7 @@ def reject_private_audio(path: str | Path, private_audio_root: Path | None) -> N
     if private_audio_root is not None and is_inside(path, private_audio_root):
         raise AppError(
             "profile_private_audio", "Local transcription cannot read private voice profile files.", status=403,
-            details={"details": {"message_es": "La transcripción local no puede leer ficheros privados de perfiles de voz."}},
+            details={"details": {"message_es": "La transcripción local no puede leer archivos privados de perfiles de voz."}},
         )
 
 

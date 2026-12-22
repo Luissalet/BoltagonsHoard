@@ -42,7 +42,7 @@ class Cancelled(Exception):
 
 def _unreadable(exc: Exception | None = None) -> AppError:
     return AppError("invalid_audio", "The file has no audio that can be decoded.", status=422, details={
-        "details": {"message_es": "El fichero no contiene audio que se pueda decodificar."}})
+        "details": {"message_es": "El archivo no contiene audio que se pueda decodificar."}})
 
 
 def pcm_blocks(source: Path | io.BytesIO, start_s: float = 0.0, end_s: float | None = None) -> Iterator[np.ndarray]:

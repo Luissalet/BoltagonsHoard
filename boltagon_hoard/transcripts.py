@@ -63,7 +63,7 @@ def problem(code: str, message: str, message_es: str, status: int = 422, **detai
 
 def missing() -> AppError:
     return problem("transcript_missing", "This transcript does not exist or was deleted.",
-                   "Esta transcripción no existe o se ha borrado.", 404)
+                   "Esta transcripción no existe o se ha eliminado.", 404)
 
 
 class Deliverable(Exception):
@@ -270,7 +270,7 @@ class TranscriptLibrary:
         suffix = Path(name).suffix.lower()
         if suffix not in SUFFIXES:
             raise problem("unsupported_media", "Use an audio or video file: WAV, MP3, M4A, OGG, FLAC, WebM, MP4, MKV or MOV.",
-                          "Usa un fichero de audio o vídeo: WAV, MP3, M4A, OGG, FLAC, WebM, MP4, MKV o MOV.", 415)
+                          "Usa un archivo de audio o vídeo: WAV, MP3, M4A, OGG, FLAC, WebM, MP4, MKV o MOV.", 415)
         return suffix
 
     def incoming(self, name: str) -> tuple[str, Path]:
@@ -299,7 +299,7 @@ class TranscriptLibrary:
             self.suffix(file.name)
             if not file.is_absolute() or unsafe_file(file, lang="en") or not file.is_file():
                 raise problem("invalid_audio", "Provide the absolute path of a readable audio or video file.",
-                              "Indica la ruta absoluta de un fichero de audio o vídeo que se pueda leer.")
+                              "Indica la ruta absoluta de un archivo de audio o vídeo que se pueda leer.")
             media = {"path": str(file), "name": name or file.name}
         if media is not None:
             media.update(mime=(asset or {}).get("mime") or MIMES.get(file.suffix.lower(), "application/octet-stream"),

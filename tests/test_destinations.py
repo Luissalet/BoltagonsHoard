@@ -83,7 +83,7 @@ def hub():
             if url.path == "/api/materials/lineage":
                 return self.answer({"ok": True, "made": [
                     {"result": {"uri": "hoard://kafka/document/7", "title": "Derrama", "app": "kafka", "app_name": "Kafka's Hoard", "gone": False}, "outdated": True},
-                    {"result": {"uri": "hoard://kafka/document/8", "title": "Borrado", "app": "kafka", "gone": True}}]})
+                    {"result": {"uri": "hoard://kafka/document/8", "title": "Eliminado", "app": "kafka", "gone": True}}]})
             if url.path == "/api/materials/convert":
                 job = jobs[query["id"]]
                 return self.answer({**job, "state": "done", "result": {"uri": "hoard://kafka/document/9", "title": job["title"]}})

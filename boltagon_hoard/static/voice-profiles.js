@@ -6,7 +6,7 @@ const copy = {
   es: {
     heading: "Grabación guiada",
     intro: "Graba una toma por lectura o carga un WAV. Las tomas y el consentimiento se guardan en este equipo.",
-    file: "Cargar toma (WAV)", pick: "Elegir WAV", noFile: "Ningún fichero", level: "Nivel de voz", noise: "Ruido de fondo",
+    file: "Cargar toma (WAV)", pick: "Elegir WAV", noFile: "Ningún archivo", level: "Nivel de voz", noise: "Ruido de fondo",
     source: "Origen de la voz", ownVoice: "Mi propia voz", syntheticVoice: "Voz sintética",
     ownConsent: (purpose) => "Esta es mi propia voz, la grabo yo y autorizo su uso para " + (purpose || "la finalidad indicada") + " en este equipo.",
     record: "Grabar toma", repeat: "Repetir toma", stop: "Parar grabación", requestMic: "Pidiendo acceso al micrófono…",
@@ -18,13 +18,13 @@ const copy = {
     consent: "Confirmo que las muestras son sintéticas y autorizo el uso indicado.", save: "Guardar perfil",
     saved: "Perfiles guardados", loading: "Cargando el guion…", failed: "No se ha podido completar la operación.",
     reading: "Lee las cifras así", checking: "Comprobando la toma…", accepted: "Toma aceptada.",
-    invalid: "Elige un WAV PCM de hasta 25 segundos.", selected: (filename) => "Toma seleccionada · " + filename,
+    invalid: "Elige un WAV PCM de hasta 25 segundos.", selected: (filename) => "Toma seleccionada: " + filename,
     count: (done, total) => done + " de " + total + " lecturas aceptadas",
     saving: "Guardando perfil…", created: "Perfil guardado.", empty: "No hay perfiles guardados en este navegador.",
     badApps: "Escribe hasta 20 identificadores con letras minúsculas, cifras y guiones.",
     storage: "No se han podido guardar las credenciales en el navegador. Copia los permisos antes de cerrar la página.",
-    test: "Probar voz", testing: "Generando muestra…", ready: "Muestra disponible.", erase: "Borrar",
-    cancel: "Cancelar", confirm: "Borrar perfil y audio", gone: "Perfil, referencias y caché borrados.",
+    test: "Probar voz", testing: "Generando muestra…", ready: "Muestra disponible.", erase: "Eliminar",
+    cancel: "Cancelar", confirm: "Eliminar perfil y audio", gone: "Perfil, referencias y caché eliminados.",
     warning: "El borrado es definitivo. Las aplicaciones autorizadas perderán el acceso.",
     credentials: "Credenciales del perfil", credentialHint: "Entrega a cada aplicación solo su permiso. Guarda el token de borrado.",
     trial: "Esta es una prueba del perfil de voz. ¿Se entiende bien?",
@@ -267,7 +267,7 @@ export function mountVoiceProfiles(initialLocale) {
     }
     el("script").textContent = pass()?.text ?? "";
     el("spoken").hidden = !pass() || pass().text === pass().spoken;
-    if (!el("spoken").hidden) el("spoken").textContent = t().reading + " · " + pass().spoken;
+    if (!el("spoken").hidden) el("spoken").textContent = t().reading + ", " + pass().spoken;
     const locked = busy || Boolean(capture);
     fileInput.disabled = !pass() || locked;
     el("record").disabled = !pass() || busy || Boolean(capture && !capture.active);
@@ -290,7 +290,7 @@ export function mountVoiceProfiles(initialLocale) {
       noiseSummary.textContent = cleanup.denoise_applied ? t().noiseChange(before, after) : t().noNoisePause;
     }
     el("recognized").hidden = !recognized;
-    if (recognized) el("recognized").textContent = t().heard + " · " + recognized;
+    if (recognized) el("recognized").textContent = t().heard + ", " + recognized;
     message(el("take-status"), takeMessage);
     message(el("save-status"), saveMessage);
   }
