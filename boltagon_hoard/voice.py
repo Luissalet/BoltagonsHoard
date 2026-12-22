@@ -369,7 +369,10 @@ class ResidentVoice:
             folder = Path(setting("TTS_CACHE_DIR") or fallback)
             return cls._configured(engine, folder, hub_client, cache_transcriber, data_dir)
         except (OSError, ValueError, OverflowError) as exc:
-            LOG.exception("Voice engine configuration failed")
+            if isinstance(exc, FileNotFoundError) or not setting("TTS_ENGINE"):      # nobody chose a voice yet: nothing is broken
+                LOG.info("No reading voice is installed yet: %s", exc)
+            else:
+                LOG.exception("Voice engine configuration failed")
             error = VoiceError("voice_config_invalid", cause=failure_cause(exc), error=exc)
             return cls(fallback, engine_id=engine, startup_error=error)
 
