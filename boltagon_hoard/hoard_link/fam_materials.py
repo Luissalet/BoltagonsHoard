@@ -73,6 +73,7 @@ TYPES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "link": ("Enlace", "Link", ("url",)),
     "code": ("Código", "Code", ("text", "zip", "json")),
     "design": ("Diseño", "Design", ("html", "json", "svg", "png", "zip")),
+    "miniapp": ("Miniapp", "Mini app", ("html",)),
     "style": ("Estilo", "Style", ("json", "css")),
     "character": ("Personaje", "Character", ("json",)),
     "place": ("Lugar", "Place", ("geojson", "json", "gpx", "kml")),
@@ -240,7 +241,9 @@ def is_textual(type_: str) -> bool:
 # ---------------------------------------------------------------------------------------------------------------------
 CONTENT_MARKS = frozenset({"path", "text", "url", "json"})
 THING_MARKS = frozenset({"uri", "origin"})
-MARKS = CONTENT_MARKS | THING_MARKS | {"id", "revision", "title", "name", "type", "format", "into", "project", "lang", "folder", "job"}
+#: Where a material that was on a web page comes from; unknown for one that comes out of an app.
+WEB_MARKS = frozenset({"source", "source_url", "author", "license"})
+MARKS = CONTENT_MARKS | THING_MARKS | WEB_MARKS | {"id", "revision", "title", "name", "type", "format", "into", "project", "lang", "folder", "job"}
 _WHOLE = re.compile(r"^\$([a-z_]+)(\?)?$")
 _INSIDE = re.compile(r"\$\{([a-z_]+)\}")
 _DROP = object()
@@ -652,7 +655,8 @@ def image(source: Any, alt: str = "", *, width: Optional[int] = None, height: Op
 
 def gallery(images: Iterable[Any], *, total: Optional[int] = None) -> dict[str, Any]:
     rows = [i if isinstance(i, dict) else image(i) for i in images if i]
-    return {"as": "gallery", "images": [{k: v for k, v in r.items() if k != "as"} for r in rows[:MAX_IMAGES]], "total": total if total is not None else len(rows)}
+    rows = [{k: v for k, v in r.items() if k != "as"} for r in rows]
+    return {"as": "gallery", "images": rows[:MAX_IMAGES], "total": total if total is not None else len(rows), **_rest("images", rows, MAX_IMAGES)}
 
 
 def text(value: Any, *, format: str = "plain") -> dict[str, Any]:
@@ -749,9 +753,10 @@ def colors(items: Any) -> dict[str, Any]:
 
 
 def facts(items: Any) -> dict[str, Any]:
-    """``[(label, value)]``; a label is ``{es, en}`` or a pair ``("Importe", "Amount")``."""
+    """``[(label, value)]`` or ``[{label, value}]``; a label is ``{es, en}`` or a pair ``("Importe", "Amount")``."""
     out = []
-    for label, value in items:
+    for item in items:
+        label, value = (item.get("label", ""), item.get("value")) if isinstance(item, dict) else item
         if value in (None, ""):
             continue
         names = label if isinstance(label, dict) else {"es": label[0], "en": label[1]} if isinstance(label, (tuple, list)) else {"es": str(label), "en": str(label)}
@@ -949,7 +954,10 @@ def light_stl(path: str, max_bytes: int = 6_000_000) -> str:
         target = os.path.join(folder, name)
         with open(target + ".part", "wb") as fh:
             fh.write(b"light copy".ljust(80, b" ") + struct.pack("<I", len(out)) + out.tobytes())
-        os.replace(target + ".part", target)
+        try:
+            os.replace(target + ".part", target)
+        except PermissionError:                 # Windows: somebody is reading the same copy, made by another process
+            os.remove(target + ".part")
         return target
     got = _once("light", path, work)
     return got if got and os.path.isfile(got) else path
