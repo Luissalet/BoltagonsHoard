@@ -225,8 +225,6 @@ ul, ol { list-style: none; }
   #listen-new .note-page { flex: 0 1 132px; }
   #listen-new:not(:has(#from-apps:not([hidden]))) .note-page { flex: 1; }
   .from-apps .side-title { white-space: nowrap; }
-  :root:has(.h-app > .h-estado) { --hoard-copilot-bottom: 62px; }
-  :root:has(#listen-player:not([hidden])) .hoard-copilot-toggle { bottom: 262px; }
   .partial { padding-inline: 16px; }
   .capture { grid-template-columns: auto minmax(0, 1fr); height: 64px; }
   .capture-text { display: none; }
