@@ -5,7 +5,7 @@ import { chosenCharacter, leaveCharacter, loadCharacters, mountCharacters, rende
 import { showPlaces } from "/deliver.js";
 
 const open = { data: null, timer: null };
-const list = { items: [], left_ms: 0, settings: {}, forecast: {}, kept: new Map(), keeping: null, chosen: null };
+const list = { items: [], left_ms: 0, settings: {}, forecast: {}, kept: new Map(), keeping: null, chosen: null, hurried: new Set() };
 const WORKING = ["queued", "speaking", "writing"];
 const working = data => WORKING.includes(data?.state);
 const pending = data => working(data) || data?.state === "waiting";
@@ -22,6 +22,28 @@ let voices = [];
 let onVoices = () => {};
 let listTimer;
 
+/* ---- where somebody was, also while it cannot be sent ---- */
+
+const DAY = 86400;
+const places = () => { try { return JSON.parse(localStorage.getItem("boltagon.places")) ?? {}; } catch { return {}; } };
+
+function notePlace(id, { at = null, finished = false }) {
+  const when = Date.now() / 1000, all = places();
+  all[id] = { when, at_ms: finished || at === null ? 0 : Math.round(at * 1000), finished };
+  for (const [other, place] of Object.entries(all)) if (place.when < when - 30 * DAY) delete all[other];
+  try { localStorage.setItem("boltagon.places", JSON.stringify(all)); } catch { /* a private window */ }
+}
+
+/** An answer that is older than what was heard on this device (one that was kept, or before the place was sent) gets its place. */
+function here(item) {
+  const mine = item && places()[item.id];
+  if (!mine || mine.when <= (item.place_at ?? 0)) return item;
+  const length = item.duration_ms ?? item.length_ms ?? 0, position_ms = Math.min(mine.at_ms, length || mine.at_ms);
+  return { ...item, position_ms, finished: mine.finished, place_at: mine.when, place_by: device, queued: item.queued && !mine.finished, left_ms: Math.max(0, length - position_ms) };
+}
+
+const reading = async id => here(await call(path(id), "GET"));
+
 /* ---- the list ---- */
 
 const minutes = ms => { const total = Math.max(1, Math.round(ms / 60000)); return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h${total % 60 ? ` ${total % 60} min` : ""}`; };
@@ -33,7 +55,11 @@ export async function loadReadings() {
     call(`/api/listening?limit=200&query=${encodeURIComponent(query)}`, "GET").catch(() => ({ items: [], total: 0 })),
     call("/api/listening/queue", "GET").catch(() => null),
   ]);
-  if (queue) Object.assign(list, queue);
+  found.items = found.items.map(here);
+  if (queue) {
+    const items = queue.items.map(here).filter(item => !item.finished);
+    Object.assign(list, queue, { items, left_ms: items.reduce((sum, item) => sum + (item.left_ms ?? 0), 0) });
+  }
   await readKept();
   drawQueue(query);
   const rest = query ? found.items : found.items.filter(item => !item.queued);
@@ -41,6 +67,7 @@ export async function loadReadings() {
   el("rest-title").hidden = !rest.length || Boolean(query) || !list.items.length;
   el("listen-empty").hidden = found.items.length > 0;
   el("listen-empty").textContent = t(query ? "noReadingMatches" : "noReadings");
+  if (from.things.length) drawThings();
   if (state.page === "escuchar") {
     el("footer-count").textContent = t("countReadings")(found.total, clock(found.items.reduce((sum, item) => sum + (item.duration_ms ?? 0), 0)));
     if (list.items.some(pending)) listTimer = setTimeout(loadReadings, list.items.some(working) ? 1500 : 6000);
@@ -146,7 +173,7 @@ async function playList() {
   player().queue = queue;
   open.follow = true;
   const first = queue[0];
-  const data = await call(path(first.id), "GET").catch(error => { toast(error.message); return null; });
+  const data = await reading(first.id).catch(error => { toast(error.message); return null; });
   if (!data) return;
   await player().load(trackOf(data), { at: placeOf(data), until: first.until ?? null, play: true });
   location.hash = `#/escuchar/${first.id}`;
@@ -177,6 +204,11 @@ function drawKeep(progress = null) {
 /** One at a time, in the order they are heard: what is at the front is worth more if the train leaves. */
 function keepList() {
   if (!off() || !keeps() || list.keeping) return list.keeping;
+  // Whoever wants it with them is about to leave: what was waiting for a quiet moment is prepared now.
+  for (const item of list.items.filter(item => item.state === "waiting" && item.kind === "text" && !list.hurried.has(item.id))) {
+    list.hurried.add(item.id);
+    call(`${path(item.id)}/ahead`, "POST", { start: 0 }).catch(() => list.hurried.delete(item.id));
+  }
   list.keeping = (async () => {
     list.keepError = null;
     try {
@@ -188,7 +220,8 @@ function keepList() {
         if (!answer.ok) { list.keepError = answer.reason === "space" ? t("noSpace") : null; break; }
         await readKept();
       }
-      const wanted = new Set([...list.items.map(item => item.id), player().track?.id]);
+      const recent = Object.entries(places()).filter(([, place]) => place.when > Date.now() / 1000 - 2 * DAY).map(([id]) => id);      // to hear again
+      const wanted = new Set([...list.items.map(item => item.id), player().track?.id, ...recent]);
       for (const id of list.kept.keys()) if (!wanted.has(id)) await off().release(key(id));
       await readKept();
     } catch { /* no connection now: the next look at the list goes on */ }
@@ -236,7 +269,7 @@ function trackOf(data) {
 
 /** While it is being prepared each sentence is a file of its own, and the one somebody is waiting for goes first. */
 async function clipOf(id, index) {
-  const data = open.data?.id === id ? open.data : await call(path(id), "GET");
+  const data = open.data?.id === id ? open.data : await reading(id);
   const line = data.lines[index];
   if (line?.state === "ready") return { url: line.url, pause: line.pause_ms };
   if (open.asked !== `${id}:${index}`) {
@@ -255,10 +288,11 @@ export async function showListening(id, at = null, character = null) {
   el("voice-tools").hidden = Boolean(id);
   if (!id) {
     loadCharacters(character);
+    findThings();
     return paint();
   }
   try {
-    const data = await call(path(id), "GET");
+    const data = await reading(id);
     if (state.id !== id) return;
     const playing = player().track?.id === id;
     if (open.data?.id !== id) { say("listen-status", ""); editText(false); }
@@ -314,7 +348,7 @@ async function refresh() {
   clearTimeout(open.timer);
   const id = open.data?.id;
   if (!id) return;
-  const data = await call(path(id), "GET").catch(() => null);
+  const data = await reading(id).catch(() => null);
   if (!data || open.data?.id !== id) return;
   const was = open.data.state;
   open.data = data;
@@ -360,6 +394,7 @@ function paint() {
 
 /** Kept even without a connection: the last place replaces the ones that are waiting to be sent. */
 function sendPlace(id, body) {
+  notePlace(id, body);
   const url = `${path(id)}/place`;
   if (off() && !document.hidden) return off().send(url, { body: { ...body, device }, key: `place:${id}`, title: t("lastPlace") }).catch(() => {});
   return fetch(url, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-Hoard-Did-At": new Date().toISOString() }, body: JSON.stringify({ ...body, device }) }).catch(() => {});
@@ -382,13 +417,17 @@ async function keepMark({ id, at, line, text }) {
 function mountPlayer() {
   const bar = player();
   bar.resolve = async item => {
-    const data = await call(path(item.id), "GET");
+    const data = await reading(item.id);
     if (["error", "cancelled"].includes(data.state)) return null;
     open.data = open.data?.id === item.id || !open.data ? data : open.data;
     return { ...trackOf(data), at: placeOf(data) };
   };
   bar.addEventListener("hoard-player-time", ({ detail }) => sendPlace(detail.id, { at: detail.at }));
-  bar.addEventListener("hoard-player-end", async ({ detail }) => { await sendPlace(detail.id, detail.whole ? { at: 0, finished: true } : { at: detail.at }); loadReadings(); });
+  bar.addEventListener("hoard-player-end", async ({ detail }) => {
+    if (list.items.some(item => item.id === detail.id)) bar.queue = asQueue();        // the list goes on, however this one was started
+    await sendPlace(detail.id, detail.whole ? { at: 0, finished: true } : { at: detail.at });
+    loadReadings();
+  });
   bar.addEventListener("hoard-player-mark", ({ detail }) => keepMark(detail));
   bar.addEventListener("hoard-player-change", ({ detail }) => {
     // The next one started on its own: the page goes with it if it was following.
@@ -429,6 +468,50 @@ async function addFiles(files) {
     await add(sendFile(`/api/listening/upload?${query}`, file, share => say("listen-new-status", t("uploading")(file.name, Math.round(share * 100)))));
   }
   el("listen-file").value = "";
+}
+
+/* ---- what the other apps have to be heard ---- */
+
+const HEARD = "page,text,document,book,audio";
+const from = { things: [], turn: 0, busy: new Set() };
+const ofApp = name => String(name ?? "").replace(/['’]s Hoard$/i, "").replace(/ ?Hoard$/i, "");
+
+async function findThings() {
+  const words = el("from-search").value.trim(), turn = ++from.turn;
+  const got = await call(`/api/family/hub/api/${words ? `find?q=${encodeURIComponent(words)}&limit=24` : "things?limit=60"}&type=${HEARD}`, "GET").catch(() => null);
+  if (turn !== from.turn) return;
+  from.things = (got?.things ?? []).filter(thing => thing.app !== "boltagon");
+  el("from-apps").hidden = !from.things.length && !words;
+  el("from-empty").textContent = from.things.length ? "" : t(got ? "nothingFound" : "hubSilent");
+  drawThings();
+}
+
+function drawThings() {
+  const inList = new Map(list.items.map(item => [item.source?.uri, item]));
+  el("from-list").replaceChildren(...from.things.map(thing => {
+    const item = inList.get(thing.uri), busy = from.busy.has(thing.uri);
+    const row = node("button", { type: "button", className: "h-fila", title: thing.summary ?? "", disabled: busy, onclick: () => (item ? putOut(item) : putIn(thing)) },
+      node("i", { className: "tick" }), node("span", { className: "h-crece", textContent: thing.title }), node("small", { textContent: busy ? "…" : ofApp(thing.app_name ?? thing.app) }));
+    row.setAttribute("aria-pressed", String(Boolean(item)));
+    row.setAttribute("aria-label", t(item ? "comesOut" : "goesIn")(thing.title));
+    return node("li", {}, row);
+  }));
+}
+
+async function putIn(thing) {
+  from.busy.add(thing.uri);
+  drawThings();
+  try {
+    await call("/api/listening/queue", "POST", { uri: thing.uri, title: thing.title ?? "", when: "now" });
+    toast(`${t("inTheList")(1)}: ${thing.title}`);
+  } catch (error) { toast(error.message); }
+  from.busy.delete(thing.uri);
+  await loadReadings();
+}
+
+async function putOut(item) {
+  await call(`/api/listening/queue/${item.id}`, "DELETE").catch(error => toast(error.message));
+  await loadReadings();
 }
 
 /** Things of any app, dropped here. */
@@ -521,6 +604,7 @@ export function renderListening() {
   el("queue-fit").replaceChildren(node("option", { value: "", textContent: t("wholeList") }), ...[15, 30, 45, 60, 90, 120, 180].map(value => node("option", { value, textContent: t("whatFits")(minutes(value * 60000)) })));
   el("queue-fit").value = fit;
   el("listen-paste").placeholder = t("pasteText");
+  el("from-search").placeholder = t("searchApps");
   if (list.items.length) drawQueue(el("listen-search").value.trim());
   if (open.data) show(open.data);
 }
@@ -534,6 +618,8 @@ export function mountListening(voicesLoaded) {
   loadVoices();
   let timer;
   el("listen-search").oninput = () => { clearTimeout(timer); timer = setTimeout(loadReadings, 250); };
+  let typing;
+  el("from-search").oninput = () => { clearTimeout(typing); typing = setTimeout(findThings, 180); };
   el("queue-play").onclick = playList;
   el("queue-fit").onchange = choose;
   el("queue-keep").onclick = toggleKeep;

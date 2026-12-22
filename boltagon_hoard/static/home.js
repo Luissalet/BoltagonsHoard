@@ -25,7 +25,10 @@ async function route() {
   const visit = visits += 1;
   const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
   const [name, id] = path.split("/");
+  const last = small.matches && !name ? localStorage.getItem("boltagon.page") : null;      // a phone opens where it was left
+  if (last && last !== "dictar" && PAGE[last] === last) return location.replace(`#/${last}`);
   const page = PAGE[name] ?? "dictar";
+  localStorage.setItem("boltagon.page", page);
   const target = new URLSearchParams(query);
   const at = target.has("at") ? Number(target.get("at")) : null;
   const changed = state.page !== page;

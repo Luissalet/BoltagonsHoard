@@ -64,6 +64,7 @@ export const copy = {
     fitsIn: (n, time, all) => `${n === 1 ? "1 cosa" : `${n} cosas`}, ${time} de ${all}.`, nothingFits: "Nada de la lista cabe en ese tiempo.",
     readyAt: (n, when) => n === 1 ? `Falta 1 por preparar, lista a las ${when}.` : `Faltan ${n} por preparar, listas a las ${when}.`, whenQuiet: n => n === 1 ? "Falta 1 por preparar. Espera a que la máquina esté libre." : `Faltan ${n} por preparar. Esperan a que la máquina esté libre.`,
     lateFor: n => n === 1 ? "1 no estará lista a tiempo." : `${n} no estarán listas a tiempo.`, noVoices: "Faltan las voces de lectura en esta máquina.",
+    fromApps: "De tus apps", searchApps: "Un artículo, un capítulo, un documento…", nothingFound: "Nada con ese nombre", hubSilent: "El Hub no responde", goesIn: title => `Añadir a la lista: ${title}`, comesOut: title => `Quitar de la lista: ${title}`,
     keepList: "Tenerla sin conexión", keepingNow: (name, share) => `Guardando ${name}, ${share} %`, keptCount: (n, all, size) => n ? `Guardadas ${n} de ${all}, ${size}` : "Todavía no hay nada guardado", keptHere: "Guardada en este dispositivo", noSpace: "No queda sitio en este dispositivo.",
     preparation: "Cuándo se prepara", neededBy: "La necesito para", prepare: "Preparar", whenFree: "Con la máquina libre", atOnce: "En cuanto llegue", prepareNow: "Preparar ya", waitsForQuiet: "Se preparará cuando la máquina esté libre",
     rowActions: "Cambiar de sitio", moveFirst: "Poner la primera", moveUp: "Subir", moveDown: "Bajar", takeOut: "Quitar de la lista", putIn: "Añadir a la lista", takenOut: "Fuera de la lista", inTheList: n => n === 1 ? "En la lista para escuchar" : `${n} en la lista para escuchar`,
@@ -148,6 +149,7 @@ export const copy = {
     fitsIn: (n, time, all) => `${n === 1 ? "1 thing" : `${n} things`}, ${time} of ${all}.`, nothingFits: "Nothing on the list fits in that time.",
     readyAt: (n, when) => n === 1 ? `1 left to prepare, ready at ${when}.` : `${n} left to prepare, ready at ${when}.`, whenQuiet: n => n === 1 ? "1 left to prepare. It waits until the machine is free." : `${n} left to prepare. They wait until the machine is free.`,
     lateFor: n => n === 1 ? "1 will not be ready in time." : `${n} will not be ready in time.`, noVoices: "The reading voices are not installed on this machine.",
+    fromApps: "From your apps", searchApps: "An article, a chapter, a document…", nothingFound: "Nothing by that name", hubSilent: "The Hub does not answer", goesIn: title => `Add to the list: ${title}`, comesOut: title => `Take off the list: ${title}`,
     keepList: "Have it offline", keepingNow: (name, share) => `Saving ${name}, ${share}%`, keptCount: (n, all, size) => n ? `${n} of ${all} saved, ${size}` : "Nothing saved yet", keptHere: "Saved on this device", noSpace: "There is no room left on this device.",
     preparation: "When it is prepared", neededBy: "I need it by", prepare: "Prepare", whenFree: "While the machine is free", atOnce: "As soon as it arrives", prepareNow: "Prepare now", waitsForQuiet: "It will be prepared when the machine is free",
     rowActions: "Move", moveFirst: "Put first", moveUp: "Move up", moveDown: "Move down", takeOut: "Take off the list", putIn: "Add to the list", takenOut: "Off the list", inTheList: n => n === 1 ? "On the list to listen to" : `${n} on the list to listen to`,
@@ -252,6 +254,7 @@ export function showService(health) {
     : health && !hears(health) && states.has(speech?.state) ? [t("speechDown"), locale === "es" ? speech.message_es : speech.message].filter(Boolean).join(" ") : "";
   el("service").hidden = !message;
   el("service").textContent = message;
+  el("service").dataset.about = health ? "speech" : "";       // nothing to say to somebody who has come to listen
 }
 
 /* ---- the family look ---- */

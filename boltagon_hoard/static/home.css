@@ -55,6 +55,15 @@ ul, ol { list-style: none; }
 .note-page { flex: 1; min-height: 0; display: flex; }
 .note-page textarea { flex: 1; border: 0; resize: none; background: none; padding: 26px max(28px, calc(50% - 350px)) 40px; font: 400 17px/28px var(--hoard-sans); color: var(--hoard-tinta); outline: none; scrollbar-width: thin; scrollbar-color: var(--hoard-tecla-alta) transparent; }
 .note-page textarea::placeholder { color: var(--hoard-tinta-3); }
+.h-app:has(#view-escuchar:not([hidden])) #service[data-about="speech"] { display: none; }
+.from-apps { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--hoard-linea); }
+.from-apps .h-campo { max-width: 420px; }
+.from-apps .rows { flex: 1; min-height: 0; padding: 4px 8px 12px; }
+.from-apps .rows .h-fila { width: 100%; }
+.from-apps .side-status { padding: 0 16px 12px; }
+.tick { flex: none; width: 14px; height: 14px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--hoard-tinta-3); display: grid; place-items: center; }
+[aria-pressed="true"] > .tick { background: var(--hoard-acento); box-shadow: none; }
+[aria-pressed="true"] > .tick::after { content: ""; width: 4px; height: 7px; margin-top: -2px; border: solid var(--hoard-base); border-width: 0 1.6px 1.6px 0; transform: rotate(45deg); }
 .partial { padding: 0 max(28px, calc(50% - 350px)) 10px; font-size: 17px; line-height: 28px; color: var(--hoard-tinta-3); overflow-wrap: anywhere; }
 .partial:empty { display: none; }
 .capture { flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; height: 72px; padding: 0 12px; border-top: 1px solid var(--hoard-linea); background: var(--hoard-alza); }
@@ -213,6 +222,11 @@ ul, ol { list-style: none; }
   .row-act { display: none; }
   .side-add { grid-template-columns: minmax(0, 1fr) 130px; }
   .note-page textarea { padding: 18px 16px 24px; }
+  #listen-new .note-page { flex: 0 1 132px; }
+  #listen-new:not(:has(#from-apps:not([hidden]))) .note-page { flex: 1; }
+  .from-apps .side-title { white-space: nowrap; }
+  :root:has(.h-app > .h-estado) { --hoard-copilot-bottom: 62px; }
+  :root:has(#listen-player:not([hidden])) .hoard-copilot-toggle { bottom: 262px; }
   .partial { padding-inline: 16px; }
   .capture { grid-template-columns: auto minmax(0, 1fr); height: 64px; }
   .capture-text { display: none; }

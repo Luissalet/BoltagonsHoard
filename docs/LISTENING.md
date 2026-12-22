@@ -28,6 +28,8 @@ Una sola lista para toda la familia, en el orden en que se escucha. Se añade de
 
 La página **Escuchar** lleva la lista con lo que cabe en un rato, el texto con la frase que suena, el reproductor (párrafos, capítulos, velocidad, apagar sola, pantalla bloqueada) y lo que no se lee, en su sitio. **Tenerla sin conexión** guarda en ese aparato el sonido y el texto de toda la lista, y la mantiene al día. Sin conexión se escucha y se marca igual, y lo hecho se envía al volver. El navegador solo lo permite en `localhost` o por HTTPS.
 
+En **Lectura nueva**, **De tus apps** busca entre los artículos, capítulos, documentos y grabaciones de toda la familia: un toque deja cada uno en la lista y otro lo quita. Al pedir la lista sin conexión se prepara ya lo que esperaba a que la máquina estuviera libre. Sin cobertura, el Hub del móvil abre esta página donde la abrió la última vez.
+
 Un clic en una frase la reproduce. Con el foco fuera de un campo, `R` escucha o para, `M` marca, y las flechas pasan de frase, o de párrafo con Mayús. En la lista, Alt con las flechas cambia de sitio. Cada voz se puede oír antes de elegirla, con la primera frase del texto.
 
 ## English
@@ -57,5 +59,7 @@ One list for the whole family, in the order it is heard. Things are added from t
 ### On the page and on a phone
 
 The **Listen** page has the list with what fits in a while, the text with the sentence that sounds, the player (paragraphs, chapters, speed, turning off by itself, locked screen) and what is not read, in its place. **Have it offline** keeps the sound and the text of the whole list on that device, and keeps it up to date. Without a connection it plays and marks the same, and what was done is sent later. Browsers only allow it on `localhost` or over HTTPS.
+
+In **New reading**, **From your apps** looks through the articles, chapters, documents and recordings of the whole family: a tap leaves each one in the list and another takes it out. Asking for the list offline prepares at once what was waiting for a quiet machine. Without coverage, the Hub on the phone opens this page where it opened it last.
 
 Clicking a phrase plays it. With the focus outside a field, `R` plays or pauses, `M` marks, and the arrows move between phrases, or paragraphs with Shift. On the list, Alt with the arrows moves a thing. Every voice can be heard before choosing it, with the first sentence of the text.

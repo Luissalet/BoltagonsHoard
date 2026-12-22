@@ -123,7 +123,7 @@ def test_what_fits_and_what_is_not_read_can_be_seen(site, browser):
     made = site.post("/api/listening/queue", json={"text": text, "title": "Con foto", "when": "now"}).json()["reading"]
     page = visit_open(browser, site, made["id"])
     page.locator("#listen-skipped").click()
-    assert "La torre de noche" in page.locator("#listen-text .out").last.inner_text()
+    assert "La torre de noche" in page.locator("#listen-text .out").last.text_content()        # not painted yet, inner_text is empty
     page.evaluate("document.getElementById('queue-fit').append(new Option('x', '0.4'))")
     page.locator("#queue-fit").select_option("0.4")
     page.wait_for_function("document.querySelectorAll('#queue-list .left-out').length > 0")
@@ -135,6 +135,57 @@ def visit_open(browser, site, reading_id):
     page.goto(f"{site.base_url}/#/escuchar/{reading_id}")
     page.locator("#listen-text h3").first.wait_for()
     return page
+
+
+def test_a_phone_leaves_ready_what_other_apps_have_and_opens_again_where_it_was(site, browser):
+    page = visit(browser, site, phone=True)
+    page.goto(f"{site.base_url}/#/escuchar/nueva")
+    rows = page.locator("#from-list button")
+    rows.first.wait_for()
+    assert {row.split("\n")[0] for row in rows.all_inner_texts()} == {"El faro", "La carta", "Reunión"} and page.locator("#from-list [aria-pressed=true]").count() == 3
+    page.get_by_role("button", name="Quitar de la lista: La carta").click()
+    page.wait_for_function("document.querySelectorAll('#from-list [aria-pressed=true]').length === 2")
+    page.locator("#from-search").fill("carta")
+    page.wait_for_function("document.querySelectorAll('#from-list button').length === 1")
+    page.get_by_role("button", name="Añadir a la lista: La carta").click()
+    page.wait_for_function("document.querySelectorAll('#from-list [aria-pressed=true]').length === 1")
+    assert [item["title"] for item in site.get("/api/listening/queue").json()["items"]] == ["El faro", "Reunión", "La carta"]
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    page.goto("about:blank")
+    page.goto(f"{site.base_url}/")
+    page.wait_for_function("location.hash === '#/escuchar' && document.querySelectorAll('#queue-list a').length === 3")
+
+
+def test_what_was_heard_without_a_connection_stays_heard_when_the_page_is_opened_again(site, browser):
+    page = visit(browser, site, phone=True, offline=True)
+    page.evaluate("navigator.serviceWorker.ready.then(() => true)")
+    page.reload()
+    page.locator("#queue-keep").click()
+    page.wait_for_function("document.querySelectorAll('#queue-list .kept').length === 3", timeout=20000)
+    page.context.set_offline(True)
+    page.reload()
+    page.wait_for_function("document.querySelectorAll('#queue-list a').length === 3")
+    page.locator("#queue-list a").first.click()                       # one opened by itself goes on with the list too
+    page.locator("#listen-player").get_by_role("button", name="Escuchar").click()
+    page.evaluate("document.getElementById('listen-player').seek(document.getElementById('listen-player').seconds - 0.6)")
+    page.wait_for_function("document.getElementById('listen-player').track.title === 'La carta' && document.getElementById('listen-player').time > 0.3", timeout=15000)
+    page.evaluate("document.getElementById('listen-player').seek(3)")
+    page.locator("#listen-player").get_by_role("button", name="Pausa").click()
+    page.goto(f"{site.base_url}/#/escuchar")
+    page.reload()
+    page.wait_for_function("document.querySelectorAll('#queue-list a').length === 2")
+    assert titles(page) == ["La carta", "Reunión"] and page.locator("#listen-list a").first.inner_text().startswith("El faro")
+    page.locator("#queue-play").click()
+    page.wait_for_function("document.getElementById('listen-player').track?.title === 'La carta' && document.getElementById('listen-player').time > 3")
+    page.locator("#listen-player").get_by_role("button", name="Pausa").click()
+    page.context.set_offline(False)
+    page.evaluate("window.dispatchEvent(new Event('online')); window.hoardOffline.flush()")
+    for _ in range(200):
+        view = site.get("/api/listening/queue").json()
+        if view["heard"] and view["items"][0]["position_ms"] > 2900:
+            break
+        time.sleep(0.05)
+    assert view["heard"][0]["title"] == "El faro" and view["items"][0]["title"] == "La carta" and view["items"][0]["position_ms"] > 2900
 
 
 def test_without_a_connection_the_list_still_plays_and_what_was_done_is_sent_later(site, browser):

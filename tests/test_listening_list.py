@@ -43,6 +43,10 @@ class Hub:
                 url = urlsplit(self.path)
                 query = {key: value[0] for key, value in parse_qs(url.query).items()}
                 thing = hub.things.get(query.get("uri"))
+                if url.path in ("/api/things", "/api/find"):
+                    rows = [{"uri": uri, "app": uri.split("/")[2], "app_name": f"{uri.split('/')[2].title()}'s Hoard", "title": row["title"], "type": row["type"]}
+                            for uri, row in hub.things.items() if row["type"] in query["type"].split(",") and query.get("q", "").lower() in row["title"].lower()]
+                    return self.reply({"ok": True, "things": rows})
                 if thing is None:
                     return self.reply({"ok": False, "reason": "not_found"}, 404)
                 if url.path == "/api/things/one":
