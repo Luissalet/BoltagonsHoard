@@ -50,6 +50,7 @@ input[type="file"]:focus-visible + .file-trigger { outline: 2px solid var(--hoar
 .health-list dt { color: var(--hoard-tinta-3); font-size: var(--hoard-f1); }
 .health-list dd:not(.meta) { font-weight: 600; }
 .health-list .health-warning, .health-list [data-tone="problem"] { color: var(--hoard-peligro-tinta); }
+.health-list .speech-model { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; padding-block: 5px; font-weight: 500; }
 .health .h-rueda { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 
 .bank-controls { align-items: start; }

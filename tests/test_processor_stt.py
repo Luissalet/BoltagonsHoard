@@ -1,5 +1,7 @@
 import base64
 import io
+import time
+import json
 import tarfile
 import wave
 from hashlib import sha256
@@ -248,3 +250,29 @@ def test_a_model_is_fetched_checked_and_resumed(tmp_path):
         "https://example.org/x.bin", 4, "0" * 64),))
     with pytest.raises(ValueError, match="damaged"):
         speech_models.fetch(broken, tmp_path / "b", open_url=lambda *_, **__: io.BytesIO(b"abcd"))
+
+
+def test_the_page_and_the_agents_fetch_what_is_missing(client, tmp_path, monkeypatch):
+    fetched = []
+
+    def fetch(model, data_dir, *, on_progress):
+        fetched.append(model.id)
+        raise OSError("There is not enough free space for the speech model.")
+
+    monkeypatch.setattr(speech_models, "fetch", fetch)
+    token = (tmp_path / "data" / "mcp-token").read_text().strip()
+
+    def tool(**arguments):
+        return client.post("/api/agent/call", json={"name": "speech_models", "arguments": arguments}, headers={"Authorization": f"Bearer {token}"}).json()
+
+    assert '"recognise"' in json.dumps(tool()) and fetched == []
+    assert "missing" in json.dumps(tool()) and tool(install="everything").get("ok") is not True
+    tool(install="speak")
+    for _ in range(100):
+        row = next(m for m in client.get("/api/speech/models").json()["models"] if m["id"] == "speak")
+        if row["state"] == "error":
+            break
+        time.sleep(0.02)
+    assert fetched == ["speak"] and row["error"].startswith("There is not enough")
+    page = client.get("/probar").text
+    assert 'id="speech-models"' in page

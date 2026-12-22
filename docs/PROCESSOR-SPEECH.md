@@ -16,7 +16,7 @@ python -m venv .venv && .venv/bin/pip install ".[processor]"
 .venv/bin/python -m boltagon_hoard.speech_models        # descarga y comprueba los dos modelos
 ```
 
-`speech_models` baja el reconocedor (487 MB) y las voces para el procesador (121 MB), comprueba su huella y sigue donde se quedó si se corta. Con `--check` solo dice qué falta. También se puede pedir con `POST /api/speech/models/{recognise|speak}/install` y seguir con `GET /api/speech/models`.
+`speech_models` baja el reconocedor (487 MB) y las voces para el procesador (121 MB), comprueba su huella y sigue donde se quedó si se corta. Con `--check` solo dice qué falta. También se puede pedir con `POST /api/speech/models/{recognise|speak}/install` y seguir con `GET /api/speech/models`, con la herramienta `speech_models` o desde Motores, en la página de prueba.
 En Linux, `scripts/install_linux.sh` hace todo lo anterior y deja el servicio de usuario en marcha.
 
 ### Una grabación en texto, sin guardarla
@@ -36,7 +36,7 @@ Boltagon recognises speech on the processor when there is no graphics card, when
 - **Order of engines.** `BOLTAGON_STT_ENGINE=auto` uses the card when it is ready and the processor otherwise; `cpu` leaves the card alone; `gpu` leaves the processor out. The family's shared service is the last resort.
 - **Settings.** `BOLTAGON_CPU_STT_DIR` (model folder, `<data>/models/parakeet-tdt-0.6b-ultra` by default), `BOLTAGON_CPU_STT_THREADS` (up to 4 by default) and `BOLTAGON_CPU_STT_KEEP_S` (600; `0` keeps it for good).
 
-Install with the commands above. `speech_models` fetches the recogniser (487 MB) and the voices for the processor (121 MB), checks their digests and resumes a broken download; `--check` only says what is missing. On Linux, `scripts/install_linux.sh` does it all and leaves the user service running.
+Install with the commands above. `speech_models` fetches the recogniser (487 MB) and the voices for the processor (121 MB), checks their digests and resumes a broken download; `--check` only says what is missing. The tool `speech_models` and Engine status, in the trial page, do the same. On Linux, `scripts/install_linux.sh` does it all and leaves the user service running.
 
 **A recording to text, without keeping it.** `POST /api/speech/file` with the recording as the body and its `Content-Type`; `language`, `wait_s`, `vocabulary` and `words` go in the query. It returns `text` and `segments` with `start_s` and `end_s`. Follow it with `GET /api/speech/file/{job_id}?wait_s=60`; `DELETE` cancels it.
 

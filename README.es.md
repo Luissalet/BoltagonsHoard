@@ -77,7 +77,7 @@ El manifiesto del plugin registra el servicio y su puente MCP por stdio, `mcp_se
 
 | Grupo | Herramientas MCP |
 | --- | --- |
-| Transcripción | `audio_capabilities`, `speech_transcribe`, `transcribe_file`, `transcribe_status`, `transcribe_cancel` |
+| Transcripción | `audio_capabilities`, `speech_models`, `speech_transcribe`, `transcribe_file`, `transcribe_status`, `transcribe_cancel` |
 | Transcripciones | `transcript_create`, `transcript_list`, `transcript_get`, `transcript_edit`, `transcript_export`, `transcript_send`, `timed_transcript`, `family_delivery_get` |
 | Quién habla | `speakers_separate`, `speakers_get`, `speakers_name`, `speakers_people`, `speakers_forget`, `transcript_voices` |
 | Dictado | `dictation_understand`, `dictation_compose`, `dictation_audio`, `dictation_end_turn`, `dictation_phrase_bank` |

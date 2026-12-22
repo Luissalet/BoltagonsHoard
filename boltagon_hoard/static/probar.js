@@ -7,6 +7,7 @@ const copy = {
   es: {
     try: "Probar", intro: "Procesa texto o audio y revisa el contrato de dictado.",
     engineStatus: "Estado de los motores", speech: "Transcripción", voice: "Voz", contract: "Contrato",
+    models: "Sin tarjeta gráfica", modelReady: "Instalado", modelGet: megabytes => `Descargar, ${megabytes} MB`, modelComing: percent => `Descargando, ${percent} %`,
     refresh: "Actualizar estado", checking: "Consultando…", ready: "Disponible", unavailable: "No disponible",
     degraded: "Rendimiento reducido", no_hub: "Sin conexión con el Hub", unknownEngineState: "Estado desconocido",
     unknownEngineReason: "El motor no ha indicado la causa.",
@@ -69,6 +70,7 @@ const copy = {
   en: {
     try: "Try it", intro: "Process text or audio and inspect the dictation contract.",
     engineStatus: "Engine status", speech: "Transcription", voice: "Voice", contract: "Contract",
+    models: "Without a graphics card", modelReady: "Installed", modelGet: megabytes => `Download, ${megabytes} MB`, modelComing: percent => `Downloading, ${percent} %`,
     refresh: "Refresh status", checking: "Checking…", ready: "Available", unavailable: "Unavailable",
     degraded: "Reduced performance", no_hub: "No Hub connection", unknownEngineState: "Unknown status",
     unknownEngineReason: "The engine did not report a reason.",
@@ -145,7 +147,7 @@ const audioTypes = new Map(Object.entries({
 }));
 const resultKeys = ["edits", "fields", "missing", "ambiguous", "changed", "is_final", "timings_ms", "warnings"];
 const state = {
-  health: undefined, voice: undefined, healthLoading: false, result: null,
+  health: undefined, voice: undefined, healthLoading: false, result: null, models: null, modelsTimer: 0,
   voicePowerBusy: false, voicePowerError: false,
   session: null, inputBusy: false, inputMessage: [], inputError: false,
   cases: [], rows: new Map(), files: new Map(), ignored: 0, bankBusy: false,
@@ -226,6 +228,45 @@ function tone(key) {
   if (["ready", "busy"].includes(key)) return "ready";
   if (["no_hub", "voiceAbsent", "disabled"].includes(key)) return "problem";
   return "";
+}
+
+/** What recognises, speaks and tells voices apart on the processor: what there is, and fetching what is missing. */
+function renderModels() {
+  const box = el("speech-models");
+  box.hidden = !state.models?.length;
+  box.querySelectorAll("dd").forEach(row => row.remove());
+  for (const model of state.models ?? []) {
+    const row = document.createElement("dd");
+    row.className = "speech-model";
+    const name = document.createElement("span");
+    name.textContent = model.name[locale] ?? model.name.en;
+    row.append(name);
+    if (["installed", "fetching"].includes(model.state)) {
+      const said = document.createElement("span");
+      said.className = "meta";
+      said.textContent = model.state === "installed" ? t().modelReady : t().modelComing(Math.round(model.progress * 100));
+      row.append(said);
+    } else {
+      const get = document.createElement("button");
+      get.type = "button";
+      get.className = "h-btn h-btn-s";
+      get.textContent = t().modelGet(Math.round(model.bytes / 1e6));
+      get.title = model.error ?? "";
+      get.addEventListener("click", () => readModels(`/${model.id}/install`));
+      row.append(get);
+    }
+    box.append(row);
+  }
+}
+
+async function readModels(action = "") {
+  clearTimeout(state.modelsTimer);
+  const found = await client.request("/api/speech/models" + action, action ? "POST" : "GET", action ? {} : undefined, AbortSignal.timeout(8000)).catch(() => null);
+  const coming = state.models?.some(model => model.state === "fetching");
+  if (found) state.models = found.models;
+  renderModels();
+  if (state.models?.some(model => model.state === "fetching")) state.modelsTimer = setTimeout(readModels, 1500);
+  else if (coming) refreshHealth();
 }
 
 async function refreshHealth() {
@@ -541,6 +582,7 @@ function renderLocale() {
   setProfileLocale(locale);
   pronunciations.setLocale();
   readingVoices.setLocale();
+  renderModels();
   renderHealth();
   renderInput();
   renderResult();
@@ -642,7 +684,7 @@ el("ui-language").addEventListener("click", () => {
   history.replaceState(null, "", url);
   renderLocale();
 });
-el("refresh").addEventListener("click", refreshHealth);
+el("refresh").addEventListener("click", () => { refreshHealth(); readModels(); });
 el("voice-power").addEventListener("click", changeVoicePower);
 el("input-form").addEventListener("change", renderInput);
 el("align").addEventListener("click", () => withInput(alignAudio));
@@ -678,4 +720,5 @@ el("run-audio").addEventListener("click", () => runBank("audio"));
 el("case-filter").addEventListener("input", filterCases);
 renderLocale();
 refreshHealth();
+readModels();
 loadBank();

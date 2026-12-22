@@ -59,7 +59,7 @@ from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
 from .speakers import Speakers, speaker_entry_points
 from .speech_files import speech_file_routes
-from .speech_models import SpeechModels
+from .speech_models import SpeechModels, SpeechModelsArgs
 from .speech_stream import speech_stream_routes
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .transcript_proposals import rehearse, transcript_proposals
@@ -438,6 +438,13 @@ def create_app(
         except KeyError as exc:
             raise AppError("not_found", "Unknown speech model.", status=404) from exc
 
+    model_tools = (
+        Tool("speech_models", "What recognises speech, speaks and tells voices apart without a graphics card, and fetching one of them "
+             "(install: recognise, speak or speakers) in the background; ask again for its progress / "
+             "Modelos de voz para el procesador: ver los que hay y descargar uno.",
+             SpeechModelsArgs, ann(), lambda _, args: install_model(args.install) if args.install else models.view()),
+    )
+
     app.include_router(voice_router)
     reading_router, reading_tools = reading_entry_points(reading, dictionaries)
     app.include_router(reading_router)
@@ -485,7 +492,7 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + transcript_tools + destination_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + speaker_tools + transcript_voice_tools + character_tools + gateway.tools()
+    ) + transcript_tools + destination_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + speaker_tools + transcript_voice_tools + character_tools + model_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "id": APP_ID, "name": name, "audio_capabilities_url": CAPABILITIES_PATH,

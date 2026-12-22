@@ -15,7 +15,10 @@ import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock, Thread
+from typing import Literal
 from urllib.request import Request, urlopen
+
+from pydantic import BaseModel, ConfigDict
 
 from .config import setting
 from .processor_stt import MODEL, model_dir
@@ -139,6 +142,11 @@ def fetch(model: SpeechModel, data_dir: Path, *, on_progress=lambda done, total:
     if not installed(model, data_dir):
         raise ValueError("The download does not hold the expected files.")
     return folder
+
+
+class SpeechModelsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    install: Literal["recognise", "speak", "speakers"] | None = None
 
 
 class SpeechModels:
