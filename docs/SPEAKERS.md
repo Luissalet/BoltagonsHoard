@@ -66,6 +66,9 @@ LibriSpeech in English, both CC BY 4.0), each person with their own room, microp
 | English, everything at once | 7 | 75.8 (74.4) | 16.1 (2.3) | 0.7 |
 | Spanish and English | 4 | 66.6 (66.9) | 14.2 (1.5) | 0.4 |
 
+When two people speak at once (264 s in the built conversations, 247 s in AMI), both are heard as who they are 80 % and 67 %
+of that time, and at least one of them 100 % and 97 %.
+
 Joining by print is what brings «one by telephone» from 24.6 (five voices) to 10.4 (four). On Linux ARM64 with four
 threads an hour of sound takes 83 s in the second pass and 263 s live, with up to 480 MB while it works. Through the
 service, a call played in real time is known 2.3 s behind the sound that has been sent (3.6 s at most), and it ends with
