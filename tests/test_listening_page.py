@@ -188,6 +188,34 @@ def test_what_was_heard_without_a_connection_stays_heard_when_the_page_is_opened
     assert view["heard"][0]["title"] == "El faro" and view["items"][0]["title"] == "La carta" and view["items"][0]["position_ms"] > 2900
 
 
+def test_with_the_screen_locked_one_place_waits_and_not_one_for_every_few_seconds(site, browser):
+    page = visit(browser, site, phone=True, offline=True)
+    page.evaluate("navigator.serviceWorker.ready.then(() => true)")
+    page.reload()
+    page.locator("#queue-keep").click()
+    page.wait_for_function("document.querySelectorAll('#queue-list .kept').length === 3", timeout=20000)
+    page.context.set_offline(True)
+    page.locator("#queue-play").click()
+    page.wait_for_function("document.getElementById('listen-player').time > 0.3")
+    page.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true})")
+    for at in (1, 2, 3):
+        page.evaluate(f"document.getElementById('listen-player').seek({at})")
+        page.wait_for_timeout(200)
+    kept = page.evaluate("hoardOffline.waiting()")
+    assert [row["key"].split(":")[0] for row in kept] == ["place"]
+    # the page is closed before it could leave: the next time there is a connection, it does
+    page.evaluate("Promise.all([hoardOffline.waiting().then(rows => Promise.all(rows.map(row => hoardOffline.drop(row.id))))])")
+    page.evaluate("document.getElementById('listen-player').audio.pause()")
+    page.goto("about:blank")
+    page.context.set_offline(False)
+    page.goto(f"{site.base_url}/#/escuchar")
+    for _ in range(200):
+        if site.get("/api/listening/queue").json()["items"][0]["position_ms"] >= 3000:
+            break
+        time.sleep(0.05)
+    assert site.get("/api/listening/queue").json()["items"][0]["position_ms"] >= 3000
+
+
 def test_without_a_connection_the_list_still_plays_and_what_was_done_is_sent_later(site, browser):
     page = visit(browser, site, phone=True, offline=True)
     page.evaluate("navigator.serviceWorker.ready.then(() => true)")

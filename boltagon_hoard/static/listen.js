@@ -42,6 +42,18 @@ function here(item) {
   return { ...item, position_ms, finished: mine.finished, place_at: mine.when, place_by: device, queued: item.queued && !mine.finished, left_ms: Math.max(0, length - position_ms) };
 }
 
+/** What could not leave before the page was closed leaves when there is somebody to take it. */
+const brought = new Set();
+function bringPlaces(items) {
+  if (!off()?.online) return;
+  for (const item of items) {
+    const mine = places()[item.id], turn = `${item.id}:${mine?.when}`;
+    if (!mine || mine.when <= (item.place_at ?? 0) + 1 || brought.has(turn)) continue;
+    brought.add(turn);
+    off().send(`${path(item.id)}/place`, { body: { at: mine.at_ms / 1000, ...(mine.finished ? { finished: true } : {}), device }, key: `place:${item.id}`, title: t("lastPlace") }).catch(() => {});
+  }
+}
+
 const reading = async id => here(await call(path(id), "GET"));
 
 /* ---- the list ---- */
@@ -57,6 +69,7 @@ export async function loadReadings() {
   ]);
   found.items = found.items.map(here);
   if (queue) {
+    bringPlaces([...queue.items, ...queue.heard ?? []]);
     const items = queue.items.map(here).filter(item => !item.finished);
     Object.assign(list, queue, { items, left_ms: items.reduce((sum, item) => sum + (item.left_ms ?? 0), 0) });
   }
@@ -396,7 +409,8 @@ function paint() {
 function sendPlace(id, body) {
   notePlace(id, body);
   const url = `${path(id)}/place`;
-  if (off() && !document.hidden) return off().send(url, { body: { ...body, device }, key: `place:${id}`, title: t("lastPlace") }).catch(() => {});
+  // With the screen locked it goes on playing: one place waits, the last one, and not one for every few seconds.
+  if (off() && (!document.hidden || player().playing)) return off().send(url, { body: { ...body, device }, key: `place:${id}`, title: t("lastPlace") }).catch(() => {});
   return fetch(url, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-Hoard-Did-At": new Date().toISOString() }, body: JSON.stringify({ ...body, device }) }).catch(() => {});
 }
 
