@@ -191,6 +191,10 @@ def _page_furniture(lines: list[str]) -> set[int]:
     return found
 
 
+#: «834 palabras · 22/12/2026», under the title of a text that an app wrote out.
+_COUNTED = re.compile(r"\W*\d[\d.,]*\s*(?:palabras|words|caracteres|characters)\b(?:\s*[·|,–—-]\s*[\w/.,: -]{0,40})?\W*", re.IGNORECASE)
+
+
 def _is_menu(line: str) -> bool:
     links = _LINK.findall(line)
     if not links:
@@ -350,7 +354,7 @@ def _kind_of_line(line: str, before: _Block | None) -> str:
         return "related"
     if _ONLY_ADDRESS.match(line):
         return "address"
-    if len(words) < 220 and _NOTICE.search(words):
+    if len(words) < 220 and _NOTICE.search(words) or _COUNTED.fullmatch(words):
         return "notice"
     if len(re.findall(r"\s\|\s", line)) >= 2 and all(len(part.split()) <= 3 for part in line.split("|")):
         return "menu"
