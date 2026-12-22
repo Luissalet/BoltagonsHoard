@@ -242,11 +242,14 @@ export function sendFile(url, file, onProgress) {
   });
 }
 
+/** Somebody can transcribe: another app of the family or the recogniser that runs on the processor. */
+export const hears = health => health?.transcription === "family" || ["ready", "cold"].includes(health?.stt_processor?.state);
+
 export function showService(health) {
   const states = new Set(["unavailable", "error", "disabled", "no_hub"]);
   const speech = health?.stt;
   const message = health === null ? t("serviceDown")
-    : health && health.transcription !== "family" && states.has(speech?.state) ? [t("speechDown"), locale === "es" ? speech.message_es : speech.message].filter(Boolean).join(" ") : "";
+    : health && !hears(health) && states.has(speech?.state) ? [t("speechDown"), locale === "es" ? speech.message_es : speech.message].filter(Boolean).join(" ") : "";
   el("service").hidden = !message;
   el("service").textContent = message;
 }

@@ -1,4 +1,4 @@
-import { client, dress, el, icon, locale, setLocale, showService, state, t } from "/core.js";
+import { client, dress, el, hears, icon, locale, setLocale, showService, state, t } from "/core.js";
 import { mountDictation, renderDictation, toggleMic } from "/dictate.js";
 import { loadLibrary, loadRecent, mountLibrary, newest } from "/library.js";
 import { listenActions, mountListening, newestReading, renderListening, showListening } from "/listen.js";
@@ -60,7 +60,7 @@ async function route() {
 
 function paintFooter() {
   const speech = health?.stt?.state;
-  el("footer-speech").textContent = t(["ready", "degraded"].includes(speech) || health?.transcription === "family" ? "speechReady" : ["prewarming", "loading", "cold"].includes(speech) ? "speechWarming" : "speechOff");
+  el("footer-speech").textContent = t(["ready", "degraded"].includes(speech) || hears(health) ? "speechReady" : ["prewarming", "loading", "cold"].includes(speech) ? "speechWarming" : "speechOff");
   el("footer-voices").textContent = t(state.voices ? "voicesReady" : "voicesOff");
 }
 
