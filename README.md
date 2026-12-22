@@ -79,7 +79,7 @@ The plugin manifest registers the service and its stdio MCP bridge, `mcp_server.
 | --- | --- |
 | Transcription | `audio_capabilities`, `speech_transcribe`, `transcribe_file`, `transcribe_status`, `transcribe_cancel` |
 | Transcripts | `transcript_create`, `transcript_list`, `transcript_get`, `transcript_edit`, `transcript_export`, `transcript_send`, `timed_transcript`, `family_delivery_get` |
-| Who is speaking | `speakers_separate`, `speakers_get`, `speakers_name`, `speakers_people`, `speakers_forget` |
+| Who is speaking | `speakers_separate`, `speakers_get`, `speakers_name`, `speakers_people`, `speakers_forget`, `transcript_voices` |
 | Dictation | `dictation_understand`, `dictation_compose`, `dictation_audio`, `dictation_end_turn`, `dictation_phrase_bank` |
 | Destinations | `dictation_destinations`, `dictation_destination`, `dictation_deliver`, `dictation_delivery` |
 | Sessions | `dictation_session_open`, `dictation_session_get`, `dictation_session_turn`, `dictation_session_fix`, `dictation_session_cancel`, `dictation_session_undo` |

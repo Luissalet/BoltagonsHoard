@@ -19,6 +19,12 @@
     "isolated_instance": {"data_env": "BOLTAGON_DATA_DIR", "port_env": "BOLTAGON_PORT", "token_env": "BOLTAGON_TOKEN_FILE"},
     "hosted": {"ok": false, "why": {"es": "Las voces se quedan cargadas en la gráfica.", "en": "The voices stay loaded on the graphics card."}},
     "copilot": true,
+    "news": [
+      {"id": "who-speaks", "since": "2026-12-22",
+       "says": {"es": "Boltagon distingue las voces de una llamada o una grabación y recuerda de quién es cada una",
+                "en": "Boltagon tells apart the voices of a call or a recording and remembers whose each one is"},
+       "try": {"open": "/#/transcripciones"}, "words": "hablantes quién habla separar voces reconocer transcripción"}
+    ],
     "canonical_id": "boltagon",
     "open": [
       {"uri": "hoard://boltagon/transcript/{id}", "locator": "phrase:{phrase}", "path": "/#/t/{id}?phrase={phrase}"},

@@ -52,6 +52,7 @@ export async function openReview(id, target) {
         goTo(target.at !== null ? target.at / 1000 : phrase.start_ms / 1000);
       }
     }
+    if (!busy(data)) loadVoices(id);
     if (busy(data)) review.timer = setTimeout(() => openReview(id), 1500);
     else if (review.wasBusy) loadLibrary();
     review.wasBusy = busy(data);
@@ -229,15 +230,68 @@ function drawPhrases(data) {
   el("review-document-text").replaceChildren(proposedText("document", data.document) ?? data.document);
 }
 
+/** Telling apart who speaks, and the names that a voice may have: they are asked, with how likely they are, and written with a yes. */
+async function loadVoices(id) {
+  const before = review.voices?.transcript_id === id ? review.voices.state : null;
+  clearTimeout(review.voicesTimer);
+  loadKnown();
+  const found = await call(`/api/transcripts/${id}/voices`, "GET").catch(() => null);
+  if (review.data?.id !== id) return;
+  review.voices = found;
+  if (found?.state === "working") review.voicesTimer = setTimeout(() => loadVoices(id), 1200);
+  else if (before === "working") {
+    if (found?.state === "failed") toast((locale === "es" && found.error?.message_es) || found.error?.message);
+    else toast(t("voicesDone"), t("undo"), () => act("/undo", "POST", {}));
+    return openReview(id);
+  }
+  drawVoices(review.data);
+}
+
+function drawApart(data) {
+  const found = review.voices?.transcript_id === data.id ? review.voices : null, id = data.id;
+  const ask = async (path, body) => { if (await act(path, "POST", body)) loadVoices(id); };
+  const rows = (found?.voices ?? []).filter(voice => voice.maybe).map(({ label, maybe }) => node("div", { role: "group" },
+    node("span", {}, t("voiceIs")(label), node("b", { textContent: maybe.name }), "?", node("i", { textContent: `${Math.round(maybe.confidence * 100)} %` })),
+    node("button", { type: "button", className: "h-btn h-btn-s", textContent: t("yes"), onclick: () => ask("/voices/name", { speaker: label, name: maybe.name, uri: maybe.uri }) }),
+    node("button", { type: "button", className: "h-btn h-btn-0 h-btn-s", textContent: t("no"), onclick: () => ask("/voices/refuse", { speaker: label }) })));
+  if (found?.state === "working") rows.push(node("span", { className: "h-carga", role: "status", textContent: t("voicesWorking")(Math.round(found.progress * 100)) }));
+  else if (found?.can && found.installed && !found.voices.length) rows.push(node("button", { type: "button", className: "h-btn h-btn-s", textContent: t("voicesApart"), onclick: () => ask("/voices", { label: t("voiceLabel") }) }));
+  el("voices-apart").replaceChildren(...rows);
+  return rows.length > 0;
+}
+
+/** The people whose voice is remembered on this computer: their name can be changed, and they can be forgotten. */
+async function loadKnown() {
+  const { people } = await api("/api/speech/speakers/people").catch(() => ({ people: [] }));
+  el("known-part").hidden = !people.length;
+  el("known").replaceChildren(...people.map(({ id, name }) => {
+    const field = node("input", { value: name, maxLength: 80 }), forget = node("button", { type: "button", className: "h-btn h-btn-0 h-btn-s", textContent: t("forgetVoice") });
+    field.setAttribute("aria-label", `${t("knownVoices")}: ${name}`);
+    field.onchange = () => call(`/api/speech/speakers/people/${id}`, "PATCH", { name: field.value.trim() || name }).catch(error => toast(error.message)).then(loadKnown);
+    forget.onclick = async () => {              // it cannot be undone: the second press does it
+      if (!forget.dataset.sure) {
+        forget.dataset.sure = "1";
+        Object.assign(forget, { textContent: t("forgetVoiceNow"), className: "h-btn h-btn-x h-btn-s" });
+        setTimeout(() => { if (forget.isConnected) loadKnown(); }, 5000);
+        return;
+      }
+      await call(`/api/speech/speakers/people/${id}`, "DELETE").then(() => toast(t("voiceForgotten")(name)), error => toast(error.message));
+      loadKnown();
+    };
+    return node("li", {}, field, forget);
+  }));
+}
+
 function drawVoices(data) {
   const spoken = new Map();
   for (const item of data.segments) spoken.set(item.speaker || "", (spoken.get(item.speaker || "") ?? 0) + item.end_ms - item.start_ms);
   const total = [...spoken.values()].reduce((sum, value) => sum + value, 0) || 1;
-  el("voices-part").hidden = !data.segments.length || (spoken.size === 1 && spoken.has(""));
-  el("voices").replaceChildren(...[...spoken].map(([name, value]) => {
+  const unknown = spoken.size === 1 && spoken.has("");
+  el("voices-part").hidden = !drawApart(data) && (!data.segments.length || unknown);
+  el("voices").replaceChildren(...(unknown ? [] : [...spoken]).map(([name, value]) => {
     const field = node("input", { value: name, placeholder: t("nameVoice"), maxLength: 80 });
     field.setAttribute("aria-label", `${t("speaker")}: ${name || t("unnamed")}`);
-    field.onchange = () => act("/replace", "POST", { find: name, replacement: field.value.trim(), speaker: true, revision: review.data.revision }, result => t("replaced")(result.replaced));
+    field.onchange = async () => { if (await act("/voices/name", "POST", { speaker: name, name: field.value.trim() }, result => t("replaced")(result.replaced))) loadVoices(data.id); };
     field.disabled = !name;
     const bar = node("div", { className: "h-prog h-neutro" });
     bar.style.setProperty("--v", value / total);

@@ -136,6 +136,13 @@ ul, ol { list-style: none; }
 .voices input:hover { background: var(--hoard-pasar); }
 .voices input:focus { background: var(--hoard-campo); box-shadow: inset 0 0 0 1px var(--hoard-acento); outline: none; }
 .h b, .h strong { font-weight: 600; }
+.apart { display: grid; gap: 6px; justify-items: start; color: var(--hoard-tinta-2); font-size: var(--hoard-f1); }
+.apart:not(:empty) { padding: 6px 0 10px; }
+.apart > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.apart b { color: var(--hoard-tinta); font-weight: 600; }
+.apart i { color: var(--hoard-tinta-3); font-style: normal; font-variant-numeric: tabular-nums; margin: 0 6px 0 4px; }
+.known li { grid-template-columns: minmax(0, 1fr) auto; }
+#known-part > summary { cursor: pointer; min-height: var(--hoard-fila); line-height: var(--hoard-fila); color: var(--hoard-tinta-2); font-size: var(--hoard-f1); }
 .voices small { font-size: var(--hoard-f0); text-align: right; color: var(--hoard-tinta-3); }
 .h-pie.tight { margin: 6px 0 8px; }
 .sends { font-size: var(--hoard-f1); color: var(--hoard-tinta-2); }

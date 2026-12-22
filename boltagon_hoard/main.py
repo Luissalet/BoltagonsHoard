@@ -64,6 +64,7 @@ from .speech_stream import speech_stream_routes
 from .transcription import SpeechTranscription, Transcriber, require_text
 from .transcript_proposals import rehearse, transcript_proposals
 from .transcripts import TranscriptLibrary
+from .transcript_voices import TranscriptVoices, transcript_voice_entry_points
 from .transcripts_api import PreferenceStore, transcript_entry_points
 from .voice import VERSION as VOICE_VERSION, ResidentVoice
 from .reading import ReadingStudio
@@ -422,6 +423,8 @@ def create_app(
     app.include_router(speech_file_routes(files, folder / "speech-files"))
     speaker_router, speaker_tools = speaker_entry_points(speakers, folder / "speech-files", token)
     app.include_router(speaker_router)
+    transcript_voice_router, transcript_voice_tools = transcript_voice_entry_points(TranscriptVoices(folder / "transcripts" / "voices", library, speakers))
+    app.include_router(transcript_voice_router)
     models = SpeechModels(folder)
 
     @app.get("/api/speech/models")
@@ -482,7 +485,7 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + transcript_tools + destination_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + speaker_tools + character_tools + gateway.tools()
+    ) + transcript_tools + destination_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + speaker_tools + transcript_voice_tools + character_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "id": APP_ID, "name": name, "audio_capabilities_url": CAPABILITIES_PATH,

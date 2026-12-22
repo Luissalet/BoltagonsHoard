@@ -88,5 +88,9 @@ No written name was wrong, and nobody who was missing from the list was given on
 alike than 0.63; the same person, 0.71 to 0.91 with the same microphones and 0.43 to 0.70 through a telephone. AMI records
 each group on one day and in one room, so real life is harder: that is why the confidence never goes above 98 %.
 
+In the page, **Tell voices apart** does it for a kept transcript with its recording (`transcript_voices`): phrases get their
+voice and are cut where people change, as one change that can be undone, and a likely name is asked. **Known voices** lists
+the people that are remembered, to rename or forget them.
+
 The wire contract is in the module `boltagon_hoard/speakers/api.py`; tools: `speakers_separate`, `speakers_get`,
 `speakers_name`, `speakers_people` and `speakers_forget`.

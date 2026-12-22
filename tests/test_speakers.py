@@ -1,6 +1,7 @@
 """Each person is a tone here: the networks are replaced by one that hears pitch, and everything else is the real thing."""
 
 import json
+import time
 
 import numpy as np
 import pytest
@@ -306,3 +307,40 @@ def test_without_the_model_it_says_what_is_missing(tmp_path):
         answer = http.post("/api/speech/speakers/file", content=talk(("ana", 1)), headers={"content-type": "audio/wav"})
         assert answer.status_code == 503 and "Boltagon" in answer.json()["detail"]["details"]["message_es"]
         assert any(m["id"] == "speakers" and m["state"] == "missing" for m in http.get("/api/speech/models").json()["models"])
+
+
+def test_a_kept_transcript_gets_its_voices_and_a_likely_name_is_only_asked(client, tmp_path):
+    sound = wav(tmp_path / "junta.wav", talk(("ana", 6), 1, ("luz", 6), 1, ("ana", 5), 1))
+    phrases = [{"key": "p1", "start_ms": 0, "end_ms": 13_000, "text": "Empezamos ya. Yo aviso mañana.",
+                "words": [{"word": w, "start_ms": a, "end_ms": a + 900} for w, a in (("Empezamos", 500), ("ya.", 4000), ("Yo", 7500), ("aviso", 9000), ("mañana.", 11_000))]},
+               {"key": "p2", "start_ms": 14_000, "end_ms": 19_000, "text": "Muy bien."}]
+    made = client.post("/api/transcripts", json={"path": str(sound), "title": "Junta", "segments": phrases}).json()
+    url = f"/api/transcripts/{made['id']}/voices"
+    first = client.get(url).json()
+    assert (first["state"], first["can"], first["voices"]) == ("none", True, [])
+
+    def finished():
+        client.post(url, json={}).raise_for_status()
+        for _ in range(200):
+            now = client.get(url).json()
+            if now["state"] != "working":
+                return now
+            time.sleep(0.02)
+        raise AssertionError("still working")
+
+    done = finished()
+    said = client.get(f"/api/transcripts/{made['id']}").json()
+    assert [(s["speaker"], s["text"]) for s in said["segments"]] == [("Voz 1", "Empezamos ya."), ("Voz 2", "Yo aviso mañana."), ("Voz 1", "Muy bien.")]
+    assert said["segments"][0]["key"] == "p1" and said["segments"][1]["start_ms"] == 7500 and all("maybe" not in v for v in done["voices"])
+    named = client.post(url + "/name", json={"speaker": "Voz 2", "name": "Luz Prat"}).json()
+    assert named["segments"][1]["speaker"] == "Luz Prat" and named["voices"]["voices"][1]["label"] == "Luz Prat"
+    assert [p["name"] for p in client.get("/api/speech/speakers/people").json()["people"]] == ["Luz Prat"]
+
+    # Another recording: she is asked, not written; and a wrong guess goes away.
+    again = client.post("/api/transcripts", json={"path": str(sound), "title": "Otra", "segments": phrases}).json()
+    url = f"/api/transcripts/{again['id']}/voices"
+    maybe = finished()["voices"][1]
+    assert maybe["label"] == "Voz 2" and maybe["maybe"]["name"] == "Luz Prat" and 0.9 <= maybe["maybe"]["confidence"] <= 0.98
+    assert client.post(url + "/refuse", json={"speaker": "Voz 2"}).json()["voices"][1].keys() == {"label", "voice", "seconds"}
+    back = client.post(f"/api/transcripts/{again['id']}/undo").json()
+    assert [s["text"] for s in back["segments"]] == [p["text"] for p in phrases] and client.get(url).json()["voices"] == []
