@@ -30,8 +30,10 @@ lip-sync = ["espeakng-loader==0.2.4", "phonemizer==3.6.0"]
 processor = [
     "av==16.1.0",
     "kokoro-onnx==0.6.1",
+    "onnxruntime>=1.22",
     "sherpa-onnx==2.0.4",
 ]
+speakers = ["av==16.1.0", "onnxruntime>=1.22"]
 speech = [
     "faster-whisper==1.2.1",
     "ctranslate2==4.9.1",

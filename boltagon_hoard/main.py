@@ -28,8 +28,8 @@ from .config import setting
 from .contract import (
     Ambiguity, AudioArguments, DictationOptions, DictationRequest, DictationResult, FieldValue,
     RulesResult, SessionAgentFix, SessionAgentTurn, SessionAgentUndo, SessionFix, SessionOpen,
-    SessionRef, SessionTurn, SessionUndo, SessionView, SpeechRequest, SpeechResult, TextArguments, TimedSpeechResult,
-    Timings, UploadTurn, WireModel,
+    SessionRef, SessionTurn, SessionUndo, SessionView, SpeechOptions, SpeechRequest, SpeechResult, TextArguments,
+    TimedSpeechResult, Timings, UploadTurn, WireModel,
     checked_fields, checked_operations,
 )
 from .hoard_link import fam_offline, skills, where
@@ -47,7 +47,7 @@ from .destinations import Destinations, destination_entry_points
 from .listening_api import listening_entry_points
 from .listening_list import ListeningList
 from .live_turns import LiveTurns, live_turn_routes
-from .longform import FileJobs, LongTranscriber
+from .longform import FileJobs, LongTranscriber, pcm_blocks, wav_bytes
 from .processor_stt import ProcessorSpeech
 from .pronunciations import PronunciationDictionaries
 from .resident_stt import ResidentSpeech, ResidentUnavailable
@@ -55,6 +55,7 @@ from .rewrite import HubRewriteModel, RewriteModel, rewrite_turn
 from .rules.end_turn import EndTurnRequest, EndTurnResult, end_turn
 from .sessions import SessionStore
 from .speech_api import SpeechNormalizeArguments, speech_normalize
+from .speakers import Speakers, speaker_entry_points
 from .speech_files import speech_file_routes
 from .speech_models import SpeechModels
 from .speech_stream import speech_stream_routes
@@ -207,6 +208,14 @@ def create_app(
                                  processor=processor)
     long_speech = LongTranscriber(speech)
     files = FileJobs(long_speech)
+
+    def timed_words(samples, language: str, vocabulary: list[str]) -> list[dict]:
+        result = speech.audio_bytes(wav_bytes((samples * 32767).astype("<i2")), ".wav",
+                                    SpeechOptions(language=language or "auto", vocabulary=vocabulary),
+                                    fallback=False, word_timestamps=True, batch=True)
+        return [{"word": item.word.strip(), "start_s": item.start, "end_s": item.end} for item in getattr(result, "words", ())]
+
+    speakers = Speakers(folder, recognise=timed_words, decode=pcm_blocks)
     library = TranscriptLibrary(
         folder / "transcripts", long_speech,
         call=(lambda app, tool, arguments, timeout_s: hub_client.call_app(
@@ -252,6 +261,7 @@ def create_app(
                 proposals.close()
                 await run_in_threadpool(library.close)
                 await run_in_threadpool(files.close)
+                await run_in_threadpool(speakers.shutdown)
             except Exception:
                 log.warning("The transcript work did not stop cleanly", exc_info=True)
             await run_in_threadpool(upcoming.close)
@@ -406,6 +416,8 @@ def create_app(
     app.include_router(speech_stream_routes(speech))
     app.include_router(live_turn_routes(LiveTurns(speech)))
     app.include_router(speech_file_routes(files, folder / "speech-files"))
+    speaker_router, speaker_tools = speaker_entry_points(speakers, folder / "speech-files", token)
+    app.include_router(speaker_router)
     models = SpeechModels(folder)
 
     @app.get("/api/speech/models")
@@ -464,7 +476,7 @@ def create_app(
              SessionRef, ann(), lambda _, args: store.cancel(args.session_id)),
         Tool("dictation_session_undo", "Undo the last dictation session change / Deshacer el último cambio de dictado.",
              SessionAgentUndo, ann(), lambda _, args: store.undo(args.session_id, args.undo_token), capped=False),
-    ) + transcript_tools + destination_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + gateway.tools()
+    ) + transcript_tools + destination_tools + pronunciation_tools + voice_tools + reading_tools + listening_tools + speaker_tools + gateway.tools()
     rules_ready = find_spec(".rules", __package__) is not None
     app.include_router(health_router(SERVICE, __version__, extra=lambda: {
         "id": APP_ID, "name": name, "audio_capabilities_url": CAPABILITIES_PATH,
@@ -478,6 +490,7 @@ def create_app(
             "engine": "family", "model": None, "gpu": None, "warm": False, "state": "disabled",
         },
         **({"stt_processor": processor.health()} if processor is not None else {}),
+        "speakers": speakers.health(),
     }, family_health=audit.health))
     def agent_call(tool: str, args: dict) -> dict:
         try:

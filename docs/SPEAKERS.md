@@ -1,0 +1,67 @@
+# Who is speaking
+
+Boltagon tells the voices of a call or a recording apart, says who each one may be and keeps what each person sounds like
+in one place for the whole family. It needs no graphics card and, once the model is fetched, no internet.
+
+## Install
+
+`python -m boltagon_hoard.speech_models` fetches what is missing, or `POST /api/speech/models/speakers/install` from the
+page and the agents. The Python packages are in the `speakers` extra (`pip install ".[speakers]"`): `onnxruntime` and `av`.
+
+| Piece | Model | Licence | Size |
+|---|---|---|---|
+| Who sounds at each moment, up to eight voices | Nemotron 3 Diarization (NVIDIA), int8 ONNX published by k2-fsa | OpenMDW 1.1 | 104 MB |
+| What a voice sounds like | CAM++ `zh_en_16k-common_advanced` (3D-Speaker), ONNX published by k2-fsa | Apache 2.0 | 28 MB |
+
+`BOLTAGON_SPEAKERS_DIR` moves the models and `BOLTAGON_SPEAKERS_THREADS` sets the processor threads (up to four by default).
+The models are opened with the first sound and closed five minutes after the last.
+
+## How it works
+
+1. **Live.** Sound is read in stretches of four seconds with 0.64 s of look-ahead, next to a memory of how each voice
+   sounded, so a turn is known 4.6 s after it is said. When the computer falls behind, it catches up in longer, cheaper
+   stretches: nothing is skipped.
+2. **One voice, one person.** Every stretch where a voice sounds alone gets a print, 192 numbers. Two voices that sound
+   alike and never speak at once are one person who came back; a slot that starts to sound like somebody else is cut there.
+3. **Once more at the end.** The whole conversation is read again in stretches of 27 s, knowing how it went on. Names and
+   voice ids keep their place.
+4. **Who said each line.** Words go to the voice that sounds while they are said. Changing in the middle of a phrase costs
+   more than after a full stop, so a «yes» in passing does not cut it. A line of several people comes back in parts.
+5. **Known people.** A name given once is remembered with its print. Next time the voice comes with the name and how far it
+   can be trusted; below 90 % it is a question. With less than four seconds of voice nobody is recognised.
+
+Sound is only in memory, at most six hours after the end. Prints are in `data/speakers/people.sqlite3`; deleting a person
+overwrites them on disk.
+
+## Measures
+
+Diarization error (missed, invented and mixed-up speech over all speech; overlaps counted, no tolerance) and, in brackets,
+with 0.25 s of tolerance at each change. *One voice* is what a call without separation gives. AMI is ten minutes of each
+real meeting; the rest are conversations of five minutes built from read speech (Multilingual LibriSpeech in Spanish,
+LibriSpeech in English, both CC BY 4.0), each person with their own room, microphone and codec.
+
+| Conversation | People | One voice | Separated | Mixed up |
+|---|---|---|---|---|
+| AMI EN2002a, real | 4 | 54.1 (51.0) | 16.0 (10.3) | 1.8 |
+| AMI ES2004a, real | 4 | 59.2 (55.0) | 21.1 (15.1) | 1.2 |
+| AMI IS1009a, real | 4 | 44.6 (42.2) | 24.1 (17.5) | 7.1 |
+| AMI TS3003a, real, one person talks nearly all the time | 4 | 3.4 (1.1) | 19.0 (15.8) | 0.3 |
+| Spanish, clean | 2 | 47.7 (46.7) | 23.3 (4.3) | 1.5 |
+| Spanish, noise 18 dB | 3 | 55.3 (53.2) | 11.7 (3.4) | 0.2 |
+| Spanish, telephone | 3 | 50.2 (45.1) | 13.1 (2.6) | 0.4 |
+| Spanish, reverberant rooms | 4 | 61.8 (62.6) | 9.9 (1.6) | 0.5 |
+| Spanish, one by telephone | 4 | 67.5 (65.7) | 10.4 (0.7) | 0.1 |
+| Spanish, echo and noise | 5 | 64.2 (66.7) | 25.0 (5.2) | 0.1 |
+| Spanish, cuts | 6 | 77.3 (76.3) | 17.6 (3.5) | 0.1 |
+| Spanish, noise 20 dB | 7 | 65.3 (63.5) | 14.4 (2.6) | 1.3 |
+| English, telephone | 2 | 47.8 (45.2) | 13.4 (1.1) | 0.1 |
+| English, noise 8 dB | 3 | 63.1 (61.4) | 18.2 (1.5) | 0.3 |
+| English, clean | 4 | 53.3 (48.8) | 12.0 (1.1) | 0.1 |
+| English, rooms and noise | 5 | 66.8 (65.4) | 12.9 (0.9) | 0.3 |
+
+Joining by print is what brings «one by telephone» from 24.6 (five voices) to 10.4 (four). On Linux ARM64 with four
+threads an hour of sound takes 83 s in the second pass and 263 s live, with up to 480 MB while it works.
+`likeness → confidence` (`people.py`) is still a cautious guess: it has to be fitted on more people.
+
+The wire contract is in the module `boltagon_hoard/speakers/api.py`; tools: `speakers_separate`, `speakers_get`,
+`speakers_name`, `speakers_people` and `speakers_forget`.

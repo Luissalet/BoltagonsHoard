@@ -1,4 +1,4 @@
-"""The two models that need no graphics card: recognise speech and speak. Fetched once, checked, and used offline.
+"""The models that need no graphics card: recognise speech, speak and tell voices apart. Fetched once, checked, and used offline.
 
 ``python -m boltagon_hoard.speech_models`` fetches what is missing; ``--check`` only says it.
 """
@@ -19,9 +19,11 @@ from urllib.request import Request, urlopen
 
 from .config import setting
 from .processor_stt import MODEL, model_dir
+from .speakers.service import ACTIVITY_FILE, PRINT_FILE, model_folder
 
 log = logging.getLogger(__name__)
-_SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+_RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+_SHERPA = _RELEASES + "asr-models/"
 _KOKORO = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 
 
@@ -61,12 +63,20 @@ MODELS = (
                  "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb"),
         Download(_KOKORO + "voices-v1.0.bin", 28_214_398,
                  "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"))),
+    SpeechModel("speakers", {"es": "Separar las voces de una conversación", "en": "Tell the voices of a conversation apart"},
+                "OpenMDW 1.1, Apache 2.0", (
+        Download(_RELEASES + "speaker-segmentation-models/sherpa-onnx-nemotron-3-diarization-int8-2026-12-21.tar.bz2", 67_813_246,
+                 "cbc655c4bead88b20d4b229b84db6084631a1699170d3c8c5ea38bfa3e5ccf53", (ACTIVITY_FILE,)),
+        Download(_RELEASES + "speaker-recongition-models/" + PRINT_FILE, 28_281_165,
+                 "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b"))),
 )
 
 
 def folder_of(model: SpeechModel, data_dir: Path) -> Path:
     if model.id == "recognise":
         return model_dir(data_dir)
+    if model.id == "speakers":
+        return model_folder(data_dir)
     return Path(setting("KOKORO_DIR") or Path(data_dir) / "models" / "kokoro").expanduser()
 
 
