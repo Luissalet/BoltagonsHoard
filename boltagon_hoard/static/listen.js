@@ -1,6 +1,6 @@
 /** The Listen page: the list in the order it is heard, everything that is kept, and one reading with its text. The player is
  *  the family's (`<hoard-player>`); what is kept on this device and the places sent later go through `hoardOffline`. */
-import { asThing, byDay, call, clock, el, facts, iconButton, locale, menu, node, say, sendFile, state, t, toast } from "/core.js";
+import { asThing, byDay, call, clock, draft, el, facts, iconButton, locale, menu, node, say, sendFile, state, t, toast } from "/core.js";
 import { chosenCharacter, leaveCharacter, loadCharacters, mountCharacters, renderCharacters } from "/characters.js";
 import { showPlaces } from "/deliver.js";
 
@@ -464,6 +464,7 @@ async function add(request) {
   try {
     const made = await request;
     el("listen-paste").value = "";
+    draft.keep("reading", "");
     say("listen-new-status", "");
     location.hash = `#/escuchar/${made.id ?? made.reading.id}`;
   } catch (error) {
@@ -644,6 +645,8 @@ export function mountListening(voicesLoaded) {
   el("queue-by").onchange = () => change(() => call("/api/listening/queue/arrange", "POST", { ready_by: el("queue-by").value }));
   el("queue-mode").onchange = () => change(() => call("/api/listening/queue/arrange", "POST", { when: el("queue-mode").value }));
   el("listen-add").onclick = addText;
+  el("listen-paste").value = draft.read("reading") ?? "";
+  el("listen-paste").oninput = () => draft.keep("reading", el("listen-paste").value);
   el("listen-paste").onkeydown = event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) addText(); };
   el("listen-file").onchange = () => addFiles([...el("listen-file").files]);
   for (const zone of [el("listen-new"), el("listen-side")]) {

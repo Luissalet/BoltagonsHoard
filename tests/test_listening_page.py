@@ -96,6 +96,51 @@ def test_the_list_is_put_in_order_and_plays_on_its_own(site, browser):
     assert site.get("/api/listening/queue").json()["heard"][0]["title"] == "Reunión"
 
 
+def test_what_is_being_written_survives_a_reload(site, browser):
+    page = visit(browser, site)
+    page.goto(f"{site.base_url}/#/dictar")
+    page.locator("#note-text").fill("Llamar al fontanero")
+    page.goto(f"{site.base_url}/#/escuchar/nueva")
+    page.locator("#listen-paste").fill("Un texto pegado")
+    page.reload()
+    assert page.locator("#listen-paste").input_value() == "Un texto pegado"
+    page.goto(f"{site.base_url}/#/dictar")
+    assert page.locator("#note-text").input_value() == "Llamar al fontanero"
+    page.locator("#note-new").click()
+    page.reload()
+    assert page.locator("#note-text").input_value() == ""
+
+
+def test_two_windows_correct_the_same_transcript(site, browser):
+    made = site.post("/api/transcripts", json={"title": "Junta", "segments": [
+        {"start_ms": 0, "end_ms": 900, "text": "uno"}, {"start_ms": 1000, "end_ms": 1900, "text": "dos"}]}).json()
+    first, second = visit(browser, site), visit(browser, site)
+    texts = []
+    for page in (first, second):
+        page.goto(f"{site.base_url}/#/t/{made['id']}")
+        texts.append(page.locator("#phrases .text"))
+        texts[-1].nth(1).wait_for()
+    said = lambda: [item["text"] for item in site.get(f"/api/transcripts/{made['id']}").json()["segments"]]
+
+    def write(at, index, text, wanted):
+        texts[at].nth(index).fill(text)
+        texts[at].nth(index).press("Enter")
+        for _ in range(60):
+            if said() == wanted:
+                return
+            time.sleep(0.05)
+        raise AssertionError(said())
+    write(0, 0, "uno bien", ["uno bien", "dos"])
+    write(1, 1, "dos bien", ["uno bien", "dos bien"])        # another phrase: both corrections stay
+    texts[0].nth(1).fill("dos mejor")                          # the same one: the person says which
+    texts[0].nth(1).press("Enter")
+    first.locator("#toasts").get_by_text("dos mejor").wait_for()
+    assert said() == ["uno bien", "dos bien"]
+    first.locator("#toasts button").click()
+    first.wait_for_function("document.querySelectorAll('#phrases .text')[1].textContent === 'dos mejor'")
+    assert said() == ["uno bien", "dos mejor"]
+
+
 def test_a_mark_and_the_place_reach_the_other_device(site, browser):
     page = visit(browser, site)
     page.locator("#queue-list a").first.click()

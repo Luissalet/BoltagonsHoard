@@ -36,7 +36,7 @@ export const copy = {
     queued: "En cola", running: "Transcribiendo", done: "Lista", error: "No se ha podido transcribir", cancelled: "Cancelada", speaker: "Hablante",
     phraseText: "Texto de la frase", play: time => `Escuchar desde ${time}`, more: "Acciones de la frase", merge: "Unir con la siguiente", split: "Separar en el cursor",
     drop: "Quitar esta frase", again: "Reconocer otra vez", againEs: "Reconocer en castellano", againEn: "Reconocer en inglés", recognising: "Escuchando otra vez",
-    proposal: text => `Propuesta: ${text || "sin voz"}`, use: "Usar", dismiss: "Descartar", splitHelp: "Coloca el cursor dentro de la frase, entre dos palabras.",
+    proposal: text => `Propuesta: ${text || "sin voz"}`, use: "Usar", dismiss: "Descartar", yours: text => `La tuya: «${text}».`, splitHelp: "Coloca el cursor dentro de la frase, entre dos palabras.",
     serviceDown: "El servicio no responde. Ábrelo desde Hoard Hub.", speechDown: "La transcripción no está disponible ahora.", fragments: count => count === 1 ? "1 frase" : `${count} frases`,
     source: { dictation: "Dictado", upload: "Grabación", family: "De otra aplicación", agent: "De tu agente" }, failed: "No se ha podido completar.", dropped: "Frase quitada", sound: "Audio",
     addRecording: "Añadir grabación",
@@ -121,7 +121,7 @@ export const copy = {
     queued: "Queued", running: "Transcribing", done: "Ready", error: "Could not be transcribed", cancelled: "Cancelled", speaker: "Speaker",
     phraseText: "Phrase text", play: time => `Listen from ${time}`, more: "Phrase actions", merge: "Join with the next one", split: "Split at the cursor",
     drop: "Remove this phrase", again: "Recognise again", againEs: "Recognise in Spanish", againEn: "Recognise in English", recognising: "Listening again",
-    proposal: text => `Proposal: ${text || "no speech"}`, use: "Use it", dismiss: "Dismiss", splitHelp: "Place the cursor inside the phrase, between two words.",
+    proposal: text => `Proposal: ${text || "no speech"}`, use: "Use it", dismiss: "Dismiss", yours: text => `Yours: “${text}”.`, splitHelp: "Place the cursor inside the phrase, between two words.",
     serviceDown: "The service is not responding. Open it from Hoard Hub.", speechDown: "Transcription is unavailable right now.", fragments: count => count === 1 ? "1 phrase" : `${count} phrases`,
     source: { dictation: "Dictation", upload: "Recording", family: "From another app", agent: "From your agent" }, failed: "It could not be completed.", dropped: "Phrase removed", sound: "Audio",
     addRecording: "Add recording",
@@ -192,6 +192,14 @@ export async function call(path, method, body) {
   error.code = detail.code;
   throw error;
 }
+
+/** What is being written stays in this tab until it is used, also through a reload or a page the phone let go. */
+export const draft = {
+  read: name => { try { return JSON.parse(sessionStorage.getItem(`boltagon.draft.${name}`)); } catch { return null; } },
+  keep(name, value) {
+    try { value ? sessionStorage.setItem(`boltagon.draft.${name}`, JSON.stringify(value)) : sessionStorage.removeItem(`boltagon.draft.${name}`); } catch { /* a private window */ }
+  },
+};
 
 export function clock(ms) {
   const total = Math.floor(ms / 1000);

@@ -866,8 +866,8 @@ class TranscriptLibrary:
                 if receipt.get("status") == "failed":
                     raise Deliverable(str(receipt.get("code") or "rejected"), bool(receipt.get("retryable")))
         except Deliverable as exc:
-            english, spanish = SEND_PROBLEMS.get(exc.code, (f"The destination did not accept it ({exc.code}).",
-                                                            f"El destino no lo ha aceptado ({exc.code})."))
+            english, spanish = SEND_PROBLEMS.get(exc.code, ("The Hub does not answer.", "El Hub no responde.") if exc.code.endswith("hub_down") else
+                                                 (f"The destination did not accept it ({exc.code}).", f"El destino no lo ha aceptado ({exc.code})."))
             raise problem(exc.code, english, spanish, 502 if exc.retryable else 422, retryable=exc.retryable) from exc
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO sends VALUES (?,?,?,?,?,?,?)",

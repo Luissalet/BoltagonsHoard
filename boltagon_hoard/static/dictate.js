@@ -1,5 +1,5 @@
 import { LiveDictation, wavBlob } from "/live-dictation.js";
-import { call, client, copyText, el, locale, menu, node, say, state, t } from "/core.js";
+import { call, client, copyText, draft, el, locale, menu, node, say, state, t } from "/core.js";
 import { deliver, placeEntries, placeName, rememberPlace, understand } from "/deliver.js";
 import { loadRecent } from "/library.js";
 import { Meter } from "/wave.js";
@@ -20,6 +20,7 @@ function setNote(text, remember = true) {
 
 function renderNote() {
   const text = el("note-text").value;
+  draft.keep("note", text.trim() ? { text, id: note.id } : null);
   el("note-copy").disabled = !text.trim();
   el("note-undo").disabled = !note.history.length;
   el("note-style").disabled = !text.trim() || note.busy || Boolean(note.live);
@@ -255,6 +256,11 @@ async function saveSettings() {
 
 export function mountDictation() {
   meter = new Meter(el("level"));
+  const left = draft.read("note");
+  if (left?.text) {
+    el("note-text").value = left.text;
+    note.id = left.id ?? null;
+  }
   // On a phone the language is chosen once, with the other preferences, and the bar keeps what is done with a note.
   const phone = matchMedia("(max-width: 760px)");
   const placeLanguage = () => phone.matches ? el("language-slot").append(el("note-language")) : el("note-style").before(el("note-language"));

@@ -12,13 +12,25 @@ let wave;
 const base = () => `/api/transcripts/${review.data.id}`;
 const busy = data => ["queued", "running"].includes(data.status);
 
-async function act(path, method, body, message) {
+/** ``mine`` is the phrase somebody was writing (`{ key, was }`): when another window or an agent has changed the transcript
+ *  meanwhile, it goes in anyway if that phrase is still the one it was; if it is another one now, the person decides. */
+async function act(path, method, body, message, mine = null) {
   try {
     const result = await call(base() + path, method, body);
     if (result.segments) showReview(result);
     say("review-status", typeof message === "function" ? message(result) : message ?? "");
     return result;
   } catch (error) {
+    if (error.code === "revision_conflict" && mine) {
+      const now = await call(base(), "GET").catch(() => null), theirs = now?.segments.find(item => item.key === mine.key);
+      if (theirs) {
+        const again = () => act(path, method, { ...body, revision: review.data.revision }, message, { key: mine.key, was: review.data.segments.find(item => item.key === mine.key)?.text });
+        showReview(now);
+        if (theirs.text === mine.was) return again();
+        toast(`${error.message} ${t("yours")(body.text)}`, t("use"), again);
+        return null;
+      }
+    }
     say("review-status", error.message, true);
     toast(error.message);
     if (error.code === "revision_conflict") openReview(review.data.id);
@@ -176,7 +188,7 @@ function phraseRow(item, index, all) {
   text.onkeyup = text.onmouseup = () => { review.caret = { key: item.key, word: caretWord(text) }; };
   text.onblur = () => {
     const value = text.textContent.replace(/\s+/g, " ").trim();
-    if (value !== item.text) act(path, "PATCH", { text: value, revision: revision() });
+    if (value !== item.text) act(path, "PATCH", { text: value, revision: revision() }, undefined, { key: item.key, was: item.text });
   };
   const proposed = proposedForPhrase(item.key);
   const said = node("div", { className: "said" }, proposedText(path.slice(1) + "/text", item.text) ?? text, ...proposed.removal);

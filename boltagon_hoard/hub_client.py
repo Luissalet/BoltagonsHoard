@@ -212,6 +212,8 @@ def _tool_error(
                 if isinstance(value, str) and 0 < len(value) <= 128:
                     details[key] = value
         hint = "The provider may have accepted the request. Check its state before resubmitting."
+    if code == "hub_down" and not message:
+        message = "The Hub does not answer. / El Hub no responde."
     return AppError(code, message or f"{app}.{tool}: {code}", status=status or http_status,
                     details={**details, "details": details}, hint=hint)
 
