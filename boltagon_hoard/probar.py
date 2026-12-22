@@ -20,7 +20,7 @@ def page() -> FileResponse:
 @router.api_route("/hoard-theme.css", methods=["GET", "HEAD"], include_in_schema=False)
 def theme() -> FileResponse:
     return FileResponse(
-        PACKAGE / "hoard_link" / "ui" / "hoard-theme.css",
+        PACKAGE / "static" / "hoard-theme.css",
         media_type="text/css", headers={"Cache-Control": "no-cache"},
     )
 
