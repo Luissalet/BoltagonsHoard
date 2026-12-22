@@ -56,17 +56,17 @@ class SpeechModel:
 
 
 MODELS = (
-    SpeechModel("recognise", {"es": "Reconocer la voz sin tarjeta gráfica", "en": "Recognise speech without a graphics card"},
+    SpeechModel("recognise", {"es": "Reconocer la voz", "en": "Recognise speech"},
                 "CC BY 4.0", (Download(
                     _SHERPA + f"sherpa-onnx-nemo-{MODEL}-int8.tar.bz2", 487_134_290,
                     "d216b71d7f628b3f2f2a20ee7ead39ff0b075984959eb4bf6ddf8dc8da737c09",
                     ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")),)),
-    SpeechModel("speak", {"es": "Voces sin tarjeta gráfica", "en": "Voices without a graphics card"}, "Apache 2.0", (
+    SpeechModel("speak", {"es": "Voces", "en": "Voices"}, "Apache 2.0", (
         Download(_KOKORO + "kokoro-v1.0.int8.onnx", 92_361_271,
                  "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb"),
         Download(_KOKORO + "voices-v1.0.bin", 28_214_398,
                  "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"))),
-    SpeechModel("speakers", {"es": "Separar las voces de una conversación", "en": "Tell the voices of a conversation apart"},
+    SpeechModel("speakers", {"es": "Quién habla", "en": "Who is speaking"},
                 "OpenMDW 1.1, Apache 2.0", (
         Download(_RELEASES + "speaker-segmentation-models/sherpa-onnx-nemotron-3-diarization-int8-2026-12-21.tar.bz2", 67_813_246,
                  "cbc655c4bead88b20d4b229b84db6084631a1699170d3c8c5ea38bfa3e5ccf53", (ACTIVITY_FILE,)),
