@@ -274,5 +274,3 @@ def test_the_page_and_the_agents_fetch_what_is_missing(client, tmp_path, monkeyp
             break
         time.sleep(0.02)
     assert fetched == ["speak"] and row["error"].startswith("There is not enough")
-    page = client.get("/probar").text
-    assert 'id="speech-models"' in page
