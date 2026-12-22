@@ -139,6 +139,7 @@ ul, ol { list-style: none; }
 .apart { display: grid; gap: 6px; justify-items: start; color: var(--hoard-tinta-2); font-size: var(--hoard-f1); }
 .apart:not(:empty) { padding: 6px 0 10px; }
 .apart > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.apart > div .h-btn { min-width: 40px; }
 .apart b { color: var(--hoard-tinta); font-weight: 600; }
 .apart i { color: var(--hoard-tinta-3); font-style: normal; font-variant-numeric: tabular-nums; margin: 0 6px 0 4px; }
 .known li { grid-template-columns: minmax(0, 1fr) auto; }
