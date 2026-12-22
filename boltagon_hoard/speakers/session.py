@@ -80,6 +80,7 @@ class Conversation:
         self.mine: np.ndarray | None = None            # the print of whoever sits at this computer
         self._mine_s = 0.0
         self.result = Result()
+        self._kept: tuple[Result, list[str], np.ndarray] | None = None
         self._chosen: dict[str, Match] = {}
         self._count = 0
 
@@ -466,10 +467,16 @@ class Conversation:
             self._sound += pcm[:len(pcm) // 2 * 2]
 
     # ------------------------------------------------------------------ who said each line
+    def _told(self) -> tuple[list[str], np.ndarray]:
+        """The tracks of the last result, worked out once for all the lines that are asked about it."""
+        with self._lock:
+            if self._kept is None or self._kept[0] is not self.result:
+                self._kept = (self.result, *self.tracks())
+            return self._kept[1], self._kept[2]
+
     def changes(self, start: float, end: float) -> bool:
         """Whether more than one person carries the word in that stretch, not counting a «sí» in passing."""
-        with self._lock:
-            names, tracks = self.tracks()
+        names, tracks = self._told()
         part = tracks[max(0, int(start * FPS)):int(np.ceil(end * FPS))]
         if len(names) < 2 or not len(part):
             return False
@@ -480,8 +487,7 @@ class Conversation:
     def attribute(self, start: float, end: float, words: list[dict] | None = None) -> list[dict]:
         """Who says what lies between two moments. With timed ``words`` a line of several people is cut where they change:
         ``[{voice, from, to, start_s, end_s, sure, over}]``, ``from``/``to`` being word positions."""
-        with self._lock:
-            names, tracks = self.tracks()
+        names, tracks = self._told()
         a, b = max(0, int(start * FPS)), min(len(tracks), int(np.ceil(end * FPS)))
         count = len(words) if words else 0
         nobody = {"voice": None, "from": 0, "to": count, "start_s": start, "end_s": end, "sure": 0.0, "over": []}
