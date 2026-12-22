@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
@@ -47,6 +47,11 @@ def trust(likeness: float, seconds: float) -> float:
     Only the person can be certain, so it never says so."""
     middle = MIDDLE + 0.10 * math.exp(-seconds / 6.0)
     return min(0.98, 1 / (1 + math.exp(-SLOPE * (likeness - middle))))
+
+
+def doubt(mine: float, other: float) -> float:
+    """What is left of the confidence when somebody else sounds almost as alike: half when they cannot be told apart."""
+    return min(1.0, 0.5 + 5 * max(0.0, mine - other))
 
 
 class KnownVoices:
@@ -115,6 +120,7 @@ class KnownVoices:
             # The closest print decides: it is likely to come from the same room or line.
             likeness = max(float(vector @ row[1]) for row in item["prints"])
             found.append(Match(item["id"], item["name"], item["uri"], trust(likeness, seconds), likeness))
+        found = [replace(one, confidence=one.confidence * doubt(one.likeness, max((x.likeness for x in found if x is not one), default=-1.0))) for one in found]
         return sorted((item for item in found if item.confidence >= MAYBE), key=lambda item: -item.confidence)
 
     # ------------------------------------------------------------------ writing

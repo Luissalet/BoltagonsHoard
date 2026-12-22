@@ -30,7 +30,7 @@ The models are opened with the first sound and closed five minutes after the las
 4. **Who said each line.** Words go to the voice that sounds while they are said. Changing in the middle of a phrase costs
    more than after a full stop, so a «yes» in passing does not cut it. A line of several people comes back in parts.
 5. **Known people.** A name given once is remembered with its print. Next time the voice comes with the name and how far it
-   can be trusted; below 90 % it is a question. With less than four seconds of voice nobody is recognised. What is kept of
+   can be trusted; below 90 % it is a question, and so it is when two known people sound almost the same. With less than four seconds of voice nobody is recognised. What is kept of
    a person is how they sound in the whole conversation, not in the first minute.
 
 Sound is only in memory, at most six hours after the end. Prints are in `data/speakers/people.sqlite3`; deleting a person
@@ -84,7 +84,7 @@ The 16 people of these four AMI groups, each named in one meeting (40 s of voice
 | Voice heard | Same microphones: name written | asked | nothing | Through a telephone: name written | asked | nothing |
 |---|---|---|---|---|---|---|
 | 5 s | 92 % | 7 % | 1 % | 8 % | 69 % | 24 % |
-| 10 s | 100 % | 0 % | 0 % | 11 % | 81 % | 8 % |
+| 10 s | 99 % | 1 % | 0 % | 11 % | 81 % | 8 % |
 | 20 s | 100 % | 0 % | 0 % | 15 % | 83 % | 1 % |
 
 No written name was wrong, and nobody who was missing from the list was given one. Two different people were never more

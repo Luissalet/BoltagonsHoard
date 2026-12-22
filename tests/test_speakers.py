@@ -191,6 +191,14 @@ def test_people_are_recognised_next_time_with_how_sure_it_is_and_never_twice(tmp
     assert [p["name"] for p in people.listing()] == ["Marta"]
 
 
+def test_two_people_who_sound_the_same_are_asked_and_none_is_written(tmp_path):
+    people = KnownVoices(tmp_path / "people.sqlite3", "pitch")
+    for name in ("Marta", "Eva"):
+        listen(talk(("ana", 8), 4), people).name("v1", name, source=name)
+    voice = listen(talk(("ana", 8), 4), people).describe()[0]
+    assert voice["state"] == "maybe" and voice["confidence"] <= 0.5 and {o["name"] for o in voice["options"]} == {"Marta", "Eva"}
+
+
 def test_little_voice_names_nobody(tmp_path):
     people = KnownVoices(tmp_path / "people.sqlite3", "pitch")
     listen(talk(("ana", 8), 4), people).name("v1", "Marta")
