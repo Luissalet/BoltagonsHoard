@@ -96,6 +96,7 @@ function row(item, position = null) {
   } else if (!item.queued) actions.append(button(t("into"), () => change(() => call(`/api/listening/queue/${item.id}`, "POST"))));
   const line = node("li", {}, node("a", { href: `#/escuchar/${item.id}`, textContent: item.title }), actions, node("p", { className: "meta", textContent: facts(item) }));
   line.dataset.id = item.id;
+  Object.assign(line.dataset, { hoardThing: `hoard://boltagon/reading/${item.id}`, hoardType: "audio", hoardTitle: item.title });
   if (position !== null) reorder(line, item, position);
   return line;
 }
@@ -556,6 +557,7 @@ function show(data) {
   clearTimeout(view.timer);
   el("listen-reading").hidden = false;
   if (document.activeElement !== el("listen-title")) el("listen-title").value = data.title;
+  Object.assign(el("listen-meta").dataset, { hoardThing: data.uri, hoardType: "audio", hoardTitle: data.title, hoardDrag: "off" });
   el("listen-meta").textContent = [
     data.duration_ms ? clock(data.duration_ms) : `~${minutes(data.length_ms)}`, data.kind === "sound" ? data.source?.app_name : data.voice_name,
     data.source?.title ?? data.source?.uri?.split("/")[2], data.position_ms && !data.finished ? t("lastPlace")(clock(data.position_ms), data.place_by) : data.finished ? t("heard") : null,

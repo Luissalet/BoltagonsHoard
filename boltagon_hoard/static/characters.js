@@ -106,8 +106,10 @@ function render(force = false) {
     const hear = node("button", { type: "button", textContent: t("play") });
     hear.setAttribute("aria-label", `${t("play")}: ${person.name}`);
     hear.onclick = () => listen(person, hear);
-    return node("li", {}, name, hear, node("p", { className: "meta", textContent: [person.voice_name, person.at?.label?.[lang()] ?? person.at?.label?.es].filter(Boolean).join(" · ") }),
+    const row = node("li", {}, name, hear, node("p", { className: "meta", textContent: [person.voice_name, person.at?.label?.[lang()] ?? person.at?.label?.es].filter(Boolean).join(" · ") }),
       person.id === open ? details(person) : null);
+    Object.assign(row.dataset, { hoardThing: `hoard://boltagon/voice/${person.id}`, hoardType: "voice", hoardTitle: person.name });
+    return row;
   }) : [node("li", {}, node("p", { className: "meta", textContent: t("none") }))]));
 }
 

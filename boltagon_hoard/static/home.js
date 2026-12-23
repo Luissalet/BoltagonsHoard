@@ -339,10 +339,12 @@ function itemRow(item) {
     copyButton.textContent = t("copied");
     setTimeout(() => { copyButton.textContent = t("copy"); }, 1500);
   };
-  return node("li", {},
+  const row = node("li", {},
     node("a", { href: `#/t/${item.id}`, textContent: item.title }), copyButton,
     item.excerpt && item.excerpt !== item.title ? node("p", { className: "excerpt", textContent: item.excerpt }) : null,
     node("p", { className: "meta", textContent: facts }));
+  Object.assign(row.dataset, { hoardThing: `hoard://boltagon/transcript/${item.id}`, hoardType: "text", hoardTitle: item.title });
+  return row;
 }
 
 async function loadRecent() {
@@ -592,6 +594,7 @@ function showReview(data) {
 function showExtras(data, active) {
   const again = () => openReview(data.id);
   if (active) { el("speakers-box").hidden = el("changes").hidden = true; el("review-take").closest("label").hidden = true; return; }
+  if (data.uri) Object.assign(document.querySelector("#review-title").dataset, { hoardThing: data.uri, hoardType: "text", hoardTitle: data.title, hoardDrag: "off" });
   showSpeakers(data, again);
   showChanges(data, again);
   fillPlaces("review-take", { uri: data.uri, thing: async () => ({ uri: data.uri, title: data.title }), status: "review-status", made: "review-made" });
