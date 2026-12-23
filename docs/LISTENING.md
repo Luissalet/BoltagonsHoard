@@ -31,7 +31,7 @@ La página **Escuchar** lleva la lista con lo que cabe en un rato, el texto con 
 
 En **Lectura nueva**, **De tus apps** busca entre los artículos, capítulos, documentos y grabaciones de toda la familia: un toque deja cada uno en la lista y otro lo quita. Al pedir la lista sin conexión se prepara ya lo que esperaba a que la máquina estuviera libre. Sin cobertura, el Hub del móvil abre esta página donde la abrió la última vez.
 
-Un clic en una frase la reproduce. Con el foco fuera de un campo, `R` escucha o para, `M` marca, y las flechas pasan de frase, o de párrafo con Mayús. En la lista, Alt con las flechas cambia de sitio. Cada voz se puede oír antes de elegirla, con la primera frase del texto.
+El tiempo que acompaña a cada frase la reproduce desde ahí. En la lista, los botones de cada lectura la suben, la bajan o la quitan. En **Probar**, **Voces de lectura** permite oír cada voz del catálogo.
 
 ## English
 
@@ -64,4 +64,4 @@ The **Listen** page has the list with what fits in a while, the text with the se
 
 In **New reading**, **From your apps** looks through the articles, chapters, documents and recordings of the whole family: a tap leaves each one in the list and another takes it out. Asking for the list offline prepares at once what was waiting for a quiet machine. Without coverage, the Hub on the phone opens this page where it opened it last.
 
-Clicking a phrase plays it. With the focus outside a field, `R` plays or pauses, `M` marks, and the arrows move between phrases, or paragraphs with Shift. On the list, Alt with the arrows moves a thing. Every voice can be heard before choosing it, with the first sentence of the text.
+The time beside each phrase plays from there. On the list, the buttons of each reading move it up, down or out. In **Try it**, **Reading voices** lets you hear every voice of the catalogue.

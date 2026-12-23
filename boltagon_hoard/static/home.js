@@ -1,9 +1,14 @@
 import { DictationClient } from "/boltagon-client.js";
 import { LiveDictation, wavBlob } from "/live-dictation.js";
+import { draft } from "/kit.js";
+import { fillPlaces, offerOrder } from "/deliver.js";
+import { showSpeakers } from "/speakers.js";
+import { showChanges } from "/changes.js";
+import { leaveListen, mountListen, renderListen, showListen } from "/listen.js";
 
 const copy = {
   es: {
-    sections: "Secciones", dictate: "Dictar", transcripts: "Transcripciones", tryLabel: "Probar", switchLabel: "English", language: "Idioma",
+    sections: "Secciones", dictate: "Dictar", transcripts: "Transcripciones", listen: "Escuchar", takeTo: "Llevar a", tryLabel: "Probar", switchLabel: "English", language: "Idioma",
     spanish: "Castellano", english: "Inglés", detect: "Detectar", noteText: "Texto de la nota", placeholder: "Pulsa el micrófono y habla. También puedes escribir.",
     idle: "Pulsa para dictar", listening: "Escuchando", finishing: "Terminando la última frase…", opening: "Abriendo el micrófono…",
     help: "Ctrl + espacio empieza y para.", helpOn: "Haz pausas con naturalidad. Ctrl + espacio para terminar.", micStart: "Empezar a dictar", micStop: "Terminar el dictado",
@@ -32,7 +37,7 @@ const copy = {
     source: { dictation: "Dictado", upload: "Grabación", family: "De otra aplicación", agent: "De tu agente" }, failed: "No se ha podido completar.",
   },
   en: {
-    sections: "Sections", dictate: "Dictate", transcripts: "Transcripts", tryLabel: "Try it", switchLabel: "Castellano", language: "Language",
+    sections: "Sections", dictate: "Dictate", transcripts: "Transcripts", listen: "Listen", takeTo: "Take to", tryLabel: "Try it", switchLabel: "Castellano", language: "Language",
     spanish: "Spanish", english: "English", detect: "Detect", noteText: "Note text", placeholder: "Press the microphone and speak. You can also type.",
     idle: "Press to dictate", listening: "Listening", finishing: "Finishing the last phrase…", opening: "Opening the microphone…",
     help: "Ctrl + space starts and stops.", helpOn: "Pause naturally. Ctrl + space to finish.", micStart: "Start dictating", micStop: "Finish dictating",
@@ -134,6 +139,23 @@ function renderNote() {
   el("mic-label").textContent = t(note.live ? "micStop" : "micStart");
   el("capture-state").textContent = t(note.phase ?? "idle");
   el("capture-help").textContent = t(note.live ? "helpOn" : "help");
+  draft.keep("note", el("note-text").value);
+  offerNotePlaces();
+}
+
+/** «Llevar a…» for the note: of the kept dictation, or of the loose words. */
+let placesFor = null;
+function offerNotePlaces() {
+  const filled = Boolean(el("note-text").value.trim()) && !note.live;
+  const key = filled ? `${note.id ?? "text"}:${locale}` : "";
+  if (key === placesFor) return;
+  placesFor = key;
+  if (!filled) { el("note-take").closest("label").hidden = true; el("note-order").hidden = true; return; }
+  fillPlaces("note-take", { uri: note.id ? `hoard://boltagon/transcript/${note.id}` : null, status: "note-status",
+    thing: async () => {
+      if (note.id) await saveNote();
+      return note.id ? { uri: `hoard://boltagon/transcript/${note.id}` } : { text: el("note-text").value.trim() };
+    } });
 }
 
 /** Join a phrase to the note at the cursor, with the space and the capital letter it needs. */
@@ -186,6 +208,7 @@ async function addPhrase(phrase) {
 async function toggleMic() {
   if (note.phase === "opening" || note.phase === "finishing") return;
   if (note.live) return finishNote();
+  document.dispatchEvent(new Event("boltagon-dictating"));
   const live = new LiveDictation({ language: settings.language, vocabulary: settings.vocabulary, pauseMs: settings.pause_ms });
   const offset = note.blocks.length * 50;
   live.addEventListener("level", ({ detail }) => el("mic").style.setProperty("--level", Math.min(1, detail.level * 9).toFixed(2)));
@@ -226,6 +249,7 @@ async function finishNote() {
   const text = el("note-text").value.trim();
   if (text && settings.auto_copy) await copyText(text, "note-status");
   await saveNote();
+  await offerOrder(text, { strip: "note-order", status: "note-status", keep: rest => { setNote(rest); saveNote(); } });
 }
 
 async function saveNote() {
@@ -375,13 +399,26 @@ async function uploadAll(files) {
 const review = { data: null, player: null, timer: null, until: null };
 const base = () => `/api/transcripts/${review.data.id}`;
 
-async function act(path, method, body, message) {
+/** ``mine`` is the phrase somebody was writing: when the transcript changed meanwhile it goes in anyway if that phrase is still the one it was. */
+async function act(path, method, body, message, mine = null) {
   try {
     const result = await call(base() + path, method, body);
     if (result.segments) showReview(result);
     say("review-status", typeof message === "function" ? message(result) : message ?? "");
     return result;
   } catch (error) {
+    if (error.code === "revision_conflict" && mine) {
+      const now = await call(base(), "GET").catch(() => null);
+      const theirs = now?.segments.find(item => item.key === mine.key);
+      if (theirs) {
+        const again = () => act(path, method, { ...body, revision: review.data.revision }, message, { key: mine.key, was: review.data.segments.find(item => item.key === mine.key)?.text });
+        showReview(now);
+        if (theirs.text === mine.was) return again();
+        const use = node("button", { type: "button", textContent: t("use"), onclick: again });
+        el("review-status").replaceChildren(`${error.message} «${body.text}» `, use);
+        return null;
+      }
+    }
     say("review-status", error.message, true);
     if (error.code === "revision_conflict") openReview(review.data.id);
     return null;
@@ -467,7 +504,7 @@ function phraseRow(item) {
   text.setAttribute("aria-label", t("phraseText"));
   const save = () => {
     const value = text.textContent.replace(/\s+/g, " ").trim();
-    if (value !== item.text) act(path, "PATCH", { text: value, revision: revision() });
+    if (value !== item.text) act(path, "PATCH", { text: value, revision: revision() }, undefined, { key: item.key, was: item.text });
   };
   text.onkeydown = event => {
     if (event.key === "Enter") { event.preventDefault(); text.blur(); }
@@ -548,6 +585,16 @@ function showReview(data) {
   el("speakers")?.remove();
   el("review-tools").append(names);
   el("phrases").replaceChildren(...data.segments.map(phraseRow));
+  showExtras(data, active);
+}
+
+/** Who speaks, what an agent proposes and where this transcript can be taken. */
+function showExtras(data, active) {
+  const again = () => openReview(data.id);
+  if (active) { el("speakers-box").hidden = el("changes").hidden = true; el("review-take").closest("label").hidden = true; return; }
+  showSpeakers(data, again);
+  showChanges(data, again);
+  fillPlaces("review-take", { uri: data.uri, thing: async () => ({ uri: data.uri, title: data.title }), status: "review-status", made: "review-made" });
 }
 
 async function openUri(uri) {
@@ -568,15 +615,20 @@ let view = null;
 function route() {
   const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
   const [name, id] = path.split("/");
-  view = name === "t" && id ? "t" : name === "transcripciones" ? name : "dictar";
+  view = name === "t" && id ? "t" : name === "transcripciones" || name === "escuchar" ? name : "dictar";
   clearTimeout(review.timer);
-  for (const section of ["dictar", "transcripciones", "t"]) el("view-" + section).hidden = section !== view;
+  for (const section of ["dictar", "transcripciones", "t", "escuchar"]) el("view-" + section).hidden = section !== view;
   for (const link of document.querySelectorAll("[data-view]")) {
     const current = link.dataset.view === (view === "t" ? "transcripciones" : view);
     current ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current");
   }
   if (view !== "t") review.player?.pause();
   if (view === "dictar") loadRecent();
+  if (view !== "escuchar") leaveListen();
+  if (view === "escuchar") {
+    const target = new URLSearchParams(query);
+    showListen(id ?? null, target.has("at") ? Number(target.get("at")) : null, target.get("personaje"));
+  }
   if (view === "transcripciones") loadLibrary();
   if (view === "t") {
     const target = new URLSearchParams(query);
@@ -603,6 +655,7 @@ function renderLocale() {
   el("try").href = "/probar?lang=" + locale;
   el("note-text").placeholder = t("placeholder");
   el("library-search").placeholder = t("search");
+  renderListen();
   renderSettings();
   renderNote();
 }
@@ -677,6 +730,8 @@ document.addEventListener("click", event => {
 });
 addEventListener("hashchange", route);
 
+mountListen();
+el("note-text").value = draft.read("note");
 renderLocale();
 route();
 api("/api/dictation/preferences").then(value => { settings = value; renderSettings(); }, () => {});

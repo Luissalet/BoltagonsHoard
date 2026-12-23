@@ -99,3 +99,35 @@ input[type="range"] { width: 100%; accent-color: var(--hoard-accent); }
   .replace label, .replace input, .replace select { flex: 1 1 100%; width: 100%; }
   .phrase .speaker { width: 100%; }
 }
+
+/* Listen, who is speaking and what an agent proposes */
+.views { flex-wrap: wrap; }
+.listen-columns { margin-top: 1.1rem; }
+.box { display: grid; gap: .7rem; padding: 1rem 1.1rem; border: 1px solid var(--hoard-border); border-radius: var(--hoard-radius-lg); background: var(--hoard-surface); }
+.items .row-actions, .items li > button { justify-self: end; }
+.row-actions { display: flex; gap: .3rem; }
+.items li.left-out { opacity: .5; }
+.items li > select, .items li > .character-open, .items li > div { grid-column: 1 / -1; }
+.items .character-name { justify-self: start; border: 0; background: transparent; padding-inline: 0; font-weight: 650; text-align: left; }
+.character-open { display: grid; gap: .6rem; }
+.character-open select { width: 100%; }
+.recent > button, .recent input[type="search"] { margin-bottom: .6rem; }
+.order { align-items: center; }
+.voices { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
+.voices li { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.voices input { flex: 1 1 10rem; max-width: 18rem; }
+#speakers-body { display: grid; gap: .6rem; margin-top: .6rem; justify-items: start; }
+#changes del { color: var(--hoard-text-muted); }
+#changes ins { text-decoration: none; background: var(--hoard-accent-soft); }
+#changes .items li { grid-template-columns: minmax(0, 1fr); }
+#listen-lines h2 { font-size: 1.25rem; }
+#listen-lines .said p, #listen-lines .said h2 { overflow-wrap: anywhere; }
+.player-bar { position: sticky; bottom: 0; z-index: 4; display: grid; gap: .4rem; padding: .7rem 0 .8rem; background: var(--hoard-deep); border-top: 1px solid var(--hoard-border); }
+.player-now { display: flex; flex-wrap: wrap; gap: .2rem .7rem; overflow-wrap: anywhere; }
+.review-head { min-width: 0; }
+@media (max-width: 34rem) {
+  .player-bar { padding-right: 3.5rem; }
+  .items .row-actions button { min-width: 2.4rem; }
+}
+#queue-part { display: grid; gap: .65rem; }
+.voices progress { width: 6rem; accent-color: var(--hoard-accent); }

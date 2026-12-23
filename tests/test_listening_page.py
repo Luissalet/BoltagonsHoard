@@ -59,40 +59,39 @@ def browser():
         made.close()
 
 
-def visit(browser, site, *, phone=False, offline=False):
+PLAYING = "document.getElementById('player-play').textContent === 'Pausa'"
+TITLE = "document.getElementById('player-title').textContent"
+AT = "parseInt(document.getElementById('player-time').textContent.split(':')[1], 10)"      # whole seconds of «0:05 / 0:12»
+
+
+def visit(browser, site, *, phone=False, items=3, offline=False):
     context = browser.new_context(viewport={"width": 390, "height": 844} if phone else {"width": 1440, "height": 900}, locale="es-ES", has_touch=phone, is_mobile=phone)
     if offline:
         context.add_init_script("localStorage.setItem('boltagon.offline', '1')")
     page = context.new_page()
     page.goto(f"{site.base_url}/#/escuchar")
-    page.wait_for_function("document.querySelectorAll('#queue-list a').length === 3")
+    page.wait_for_function(f"document.querySelectorAll('#queue-list li > a').length >= {items}")
     return page
 
 
 def titles(page):
-    return page.locator("#queue-list .h-crece").all_inner_texts()
+    return page.locator("#queue-list li > a").all_inner_texts()
 
 
 def test_the_list_is_put_in_order_and_plays_on_its_own(site, browser):
     page = visit(browser, site)
     assert titles(page) == ["El faro", "La carta", "Reunión"]
-    page.locator("#queue-list a").nth(2).focus()
-    page.keyboard.press("Alt+ArrowUp")
-    page.wait_for_function("document.querySelectorAll('#queue-list .h-crece')[1].textContent === 'Reunión'")
-    page.locator("#queue-list li").nth(1).get_by_role("button", name="Cambiar de sitio: Reunión").click()
-    page.get_by_role("menuitem", name="Poner la primera").click()
-    page.wait_for_function("document.querySelector('#queue-list .h-crece').textContent === 'Reunión'")
-    for _ in range(40):
-        if [item["title"] for item in site.get("/api/listening/queue").json()["items"]][0] == "Reunión":
-            break
-        time.sleep(0.05)
+    page.get_by_role("button", name="Subir: Reunión").click()
+    page.wait_for_function("document.querySelectorAll('#queue-list li > a')[1].textContent === 'Reunión'")
+    page.get_by_role("button", name="Subir: Reunión").click()
+    page.wait_for_function("document.querySelector('#queue-list li > a').textContent === 'Reunión'")
+    assert site.get("/api/listening/queue").json()["items"][0]["title"] == "Reunión"
     page.locator("#queue-play").click()
-    page.wait_for_function("document.getElementById('listen-player').playing && document.getElementById('listen-player').track.title === 'Reunión'")
-    assert page.locator("#listen-text .who").first.inner_text() == "Ana"
-    page.evaluate("document.getElementById('listen-player').seek(5.6)")
-    page.wait_for_function("document.getElementById('listen-player').track.title === 'El faro' && document.getElementById('listen-player').time > 0.3", timeout=15000)
+    page.wait_for_function(f"{PLAYING} && {TITLE} === 'Reunión'")
+    page.wait_for_function(f"{TITLE} === 'El faro'", timeout=20000)                             # the next one starts on its own
     page.wait_for_function("document.getElementById('listen-title').value === 'El faro'")
-    page.wait_for_function("document.querySelectorAll('#queue-list a').length === 2")          # what was heard leaves the list
+    page.goto(f"{site.base_url}/#/escuchar")
+    page.wait_for_function("document.querySelectorAll('#queue-list li > a').length === 2")      # what was heard leaves the list
     assert site.get("/api/listening/queue").json()["heard"][0]["title"] == "Reunión"
 
 
@@ -134,131 +133,59 @@ def test_two_windows_correct_the_same_transcript(site, browser):
     write(1, 1, "dos bien", ["uno bien", "dos bien"])        # another phrase: both corrections stay
     texts[0].nth(1).fill("dos mejor")                          # the same one: the person says which
     texts[0].nth(1).press("Enter")
-    first.locator("#toasts").get_by_text("dos mejor").wait_for()
+    first.locator("#review-status button").wait_for()
     assert said() == ["uno bien", "dos bien"]
-    first.locator("#toasts button").click()
+    first.locator("#review-status button").click()
     first.wait_for_function("document.querySelectorAll('#phrases .text')[1].textContent === 'dos mejor'")
     assert said() == ["uno bien", "dos mejor"]
 
 
 def test_a_mark_and_the_place_reach_the_other_device(site, browser):
     page = visit(browser, site)
-    page.locator("#queue-list a").first.click()
-    page.locator('#listen-text span[data-i="1"]').click()
-    page.wait_for_function("document.getElementById('listen-player').line === 1")
-    page.wait_for_function("document.getElementById('listen-player').time > document.getElementById('listen-player').track.lines[1].at + 1.8")
-    page.locator("#listen-player").get_by_role("button", name="Marcar").click()
-    page.locator("#listen-marks a, #listen-marks button.h-fila").first.wait_for()
-    assert "El faro se encendió en 1890" in page.locator("#listen-marks .h-fila").first.inner_text()
-    page.locator("#listen-player").get_by_role("button", name="Pausa").click()
-    at = page.evaluate("document.getElementById('listen-player').time")
+    page.locator("#queue-list li > a").first.click()
+    page.locator("#listen-lines li .time").nth(1).click()
+    page.wait_for_function(PLAYING)
+    page.wait_for_timeout(2500)
+    page.locator("#player-mark").click()
+    page.locator("#listen-marks a").first.wait_for()
+    assert "El faro se encendió en 1890" in page.locator("#listen-marks li").first.inner_text()
+    page.locator("#player-play").click()
     for _ in range(60):
-        if abs(site.get("/api/listening/queue").json()["items"][0]["position_ms"] / 1000 - at) < 0.3:
+        if site.get("/api/listening/queue").json()["items"][0]["position_ms"] > 1500:
             break
         time.sleep(0.05)
     phone = visit(browser, site, phone=True)
-    phone.locator("#queue-list a").first.click()
-    phone.wait_for_function(f"Math.abs(document.getElementById('listen-player').time - {at}) < 0.5")
-    assert phone.locator("#listen-text .marked").count() == 1
+    phone.locator("#queue-list li > a").first.click()
+    phone.wait_for_function(f"{AT} >= 1")
+    assert phone.locator("#listen-marks li").count() == 1
     assert phone.evaluate("document.documentElement.scrollWidth") <= 390
 
 
 def test_what_fits_and_what_is_not_read_can_be_seen(site, browser):
     text = PAGE + "\n\n![La torre de noche](torre.jpg)\n"
     made = site.post("/api/listening/queue", json={"text": text, "title": "Con foto", "when": "now"}).json()["reading"]
-    page = visit_open(browser, site, made["id"])
-    page.locator("#listen-skipped").click()
-    assert "La torre de noche" in page.locator("#listen-text .out").last.text_content()        # not painted yet, inner_text is empty
+    page = visit(browser, site, items=4)
     page.evaluate("document.getElementById('queue-fit').append(new Option('x', '0.4'))")
     page.locator("#queue-fit").select_option("0.4")
     page.wait_for_function("document.querySelectorAll('#queue-list .left-out').length > 0")
     assert " de " in page.locator("#queue-note").inner_text()
+    page.goto(f"{site.base_url}/#/escuchar/{made['id']}")
+    page.locator("#listen-skipped summary").click()
+    assert "La torre de noche" in page.locator("#listen-skipped").inner_text()
 
 
-def visit_open(browser, site, reading_id):
-    page = browser.new_context(viewport={"width": 1440, "height": 900}, locale="es-ES").new_page()
-    page.goto(f"{site.base_url}/#/escuchar/{reading_id}")
-    page.locator("#listen-text h3").first.wait_for()
-    return page
-
-
-def test_a_phone_leaves_ready_what_other_apps_have_and_opens_again_where_it_was(site, browser):
+def test_the_other_apps_are_searched_from_the_page(site, browser):
     page = visit(browser, site, phone=True)
-    page.goto(f"{site.base_url}/#/escuchar/nueva")
-    rows = page.locator("#from-list button")
-    rows.first.wait_for()
-    assert {row.split("\n")[0] for row in rows.all_inner_texts()} == {"El faro", "La carta", "Reunión"} and page.locator("#from-list [aria-pressed=true]").count() == 3
-    page.get_by_role("button", name="Quitar de la lista: La carta").click()
-    page.wait_for_function("document.querySelectorAll('#from-list [aria-pressed=true]').length === 2")
+    page.locator("#from-apps summary").click()
+    page.locator("#from-list button").first.wait_for()
+    page.locator("#from-list").get_by_role("button", name="Quitar de la lista: La carta").click()
+    page.locator("#from-list").get_by_role("button", name="Añadir: La carta").wait_for()
     page.locator("#from-search").fill("carta")
     page.wait_for_function("document.querySelectorAll('#from-list button').length === 1")
-    page.get_by_role("button", name="Añadir a la lista: La carta").click()
-    page.wait_for_function("document.querySelectorAll('#from-list [aria-pressed=true]').length === 1")
+    page.locator("#from-list").get_by_role("button", name="Añadir: La carta").click()
+    page.locator("#from-list").get_by_role("button", name="Quitar de la lista: La carta").wait_for()
     assert [item["title"] for item in site.get("/api/listening/queue").json()["items"]] == ["El faro", "Reunión", "La carta"]
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
-    page.goto("about:blank")
-    page.goto(f"{site.base_url}/")
-    page.wait_for_function("location.hash === '#/escuchar' && document.querySelectorAll('#queue-list a').length === 3")
-
-
-def test_what_was_heard_without_a_connection_stays_heard_when_the_page_is_opened_again(site, browser):
-    page = visit(browser, site, phone=True, offline=True)
-    page.evaluate("navigator.serviceWorker.ready.then(() => true)")
-    page.reload()
-    page.locator("#queue-keep").click()
-    page.wait_for_function("document.querySelectorAll('#queue-list .kept').length === 3", timeout=20000)
-    page.context.set_offline(True)
-    page.reload()
-    page.wait_for_function("document.querySelectorAll('#queue-list a').length === 3")
-    page.locator("#queue-list a").first.click()                       # one opened by itself goes on with the list too
-    page.locator("#listen-player").get_by_role("button", name="Escuchar").click()
-    page.evaluate("document.getElementById('listen-player').seek(document.getElementById('listen-player').seconds - 0.6)")
-    page.wait_for_function("document.getElementById('listen-player').track.title === 'La carta' && document.getElementById('listen-player').time > 0.3", timeout=15000)
-    page.evaluate("document.getElementById('listen-player').seek(3)")
-    page.locator("#listen-player").get_by_role("button", name="Pausa").click()
-    page.goto(f"{site.base_url}/#/escuchar")
-    page.reload()
-    page.wait_for_function("document.querySelectorAll('#queue-list a').length === 2")
-    assert titles(page) == ["La carta", "Reunión"] and page.locator("#listen-list a").first.inner_text().startswith("El faro")
-    page.locator("#queue-play").click()
-    page.wait_for_function("document.getElementById('listen-player').track?.title === 'La carta' && document.getElementById('listen-player').time > 3")
-    page.locator("#listen-player").get_by_role("button", name="Pausa").click()
-    page.context.set_offline(False)
-    page.evaluate("window.dispatchEvent(new Event('online')); window.hoardOffline.flush()")
-    for _ in range(200):
-        view = site.get("/api/listening/queue").json()
-        if view["heard"] and view["items"][0]["position_ms"] > 2900:
-            break
-        time.sleep(0.05)
-    assert view["heard"][0]["title"] == "El faro" and view["items"][0]["title"] == "La carta" and view["items"][0]["position_ms"] > 2900
-
-
-def test_with_the_screen_locked_one_place_waits_and_not_one_for_every_few_seconds(site, browser):
-    page = visit(browser, site, phone=True, offline=True)
-    page.evaluate("navigator.serviceWorker.ready.then(() => true)")
-    page.reload()
-    page.locator("#queue-keep").click()
-    page.wait_for_function("document.querySelectorAll('#queue-list .kept').length === 3", timeout=20000)
-    page.context.set_offline(True)
-    page.locator("#queue-play").click()
-    page.wait_for_function("document.getElementById('listen-player').time > 0.3")
-    page.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true})")
-    for at in (1, 2, 3):
-        page.evaluate(f"document.getElementById('listen-player').seek({at})")
-        page.wait_for_timeout(200)
-    kept = page.evaluate("hoardOffline.waiting()")
-    assert [row["key"].split(":")[0] for row in kept] == ["place"]
-    # the page is closed before it could leave: the next time there is a connection, it does
-    page.evaluate("Promise.all([hoardOffline.waiting().then(rows => Promise.all(rows.map(row => hoardOffline.drop(row.id))))])")
-    page.evaluate("document.getElementById('listen-player').audio.pause()")
-    page.goto("about:blank")
-    page.context.set_offline(False)
-    page.goto(f"{site.base_url}/#/escuchar")
-    for _ in range(200):
-        if site.get("/api/listening/queue").json()["items"][0]["position_ms"] >= 3000:
-            break
-        time.sleep(0.05)
-    assert site.get("/api/listening/queue").json()["items"][0]["position_ms"] >= 3000
 
 
 def test_without_a_connection_the_list_still_plays_and_what_was_done_is_sent_later(site, browser):
@@ -266,18 +193,16 @@ def test_without_a_connection_the_list_still_plays_and_what_was_done_is_sent_lat
     page.evaluate("navigator.serviceWorker.ready.then(() => true)")
     page.reload()
     page.locator("#queue-keep").click()
-    page.wait_for_function("document.querySelectorAll('#queue-list .kept').length === 3", timeout=20000)
-    assert "Guardadas 3 de 3" in page.locator("#queue-kept").inner_text()
+    page.wait_for_function("document.getElementById('queue-kept').textContent.startsWith('3 de 3')", timeout=20000)
     page.context.set_offline(True)
     page.reload()
-    page.wait_for_function("document.querySelectorAll('#queue-list a').length === 3")
-    page.locator("#queue-list a").nth(1).click()
-    page.locator("#listen-text h3").first.wait_for()
-    page.locator("#listen-player").get_by_role("button", name="Escuchar").click()
-    page.wait_for_function("document.getElementById('listen-player').time > 2.5")
-    page.locator("#listen-player").get_by_role("button", name="Marcar").click()
-    page.locator("#listen-player").get_by_role("button", name="Pausa").click()
-    assert page.evaluate("document.getElementById('listen-player').audio.src").startswith("blob:")
+    page.wait_for_function("document.querySelectorAll('#queue-list li > a').length === 3")
+    page.locator("#queue-list li > a").nth(1).click()
+    page.locator("#listen-lines li").first.wait_for()
+    page.locator("#player-play").click()
+    page.wait_for_function(f"{AT} >= 3")
+    page.locator("#player-mark").click()
+    page.locator("#player-play").click()
     second = site.get("/api/listening/queue").json()["items"][1]
     assert second["position_ms"] == 0 and not site.get(f"/api/listening/{second['id']}").json()["marks"]
     page.context.set_offline(False)

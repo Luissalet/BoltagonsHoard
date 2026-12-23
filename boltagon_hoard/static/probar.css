@@ -212,3 +212,12 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .result-fields > div { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
   .masthead .toolbar { justify-content: space-between; }
 }
+
+/* Models without a graphics card and the reading voices */
+.extra { margin-block: 1.25rem; }
+.rows { list-style: none; margin: .7rem 0 0; padding: 0; }
+.rows li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .3rem .8rem; padding: .55rem 0; border-top: 1px solid var(--hoard-border); }
+.rows li > p { flex: 1 0 100%; }
+.rows progress { accent-color: var(--hoard-accent); }
+.extra > label, .extra .controls { margin-bottom: .7rem; }
+#reading-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); column-gap: 1.5rem; }

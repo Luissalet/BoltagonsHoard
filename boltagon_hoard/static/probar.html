@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/hoard-theme.css">
   <link rel="stylesheet" href="/probar.css">
   <script type="module" src="/probar.js"></script>
+  <script type="module" src="/probar-voices.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -47,6 +48,11 @@
       <button type="button" id="refresh" data-copy="refresh">Actualizar estado</button>
       <button type="button" id="voice-power" hidden>Liberar VRAM de voz</button>
       <p id="voice-power-status" class="meta" role="status"></p>
+    </section>
+
+    <section class="panel extra" id="models" aria-labelledby="models-title" hidden>
+      <div class="section-heading"><h2 id="models-title">Modelos sin tarjeta gráfica</h2></div>
+      <ul id="models-list" class="rows"></ul>
     </section>
 
     <div class="workspace">
@@ -139,6 +145,17 @@
         </div>
       </section>
     </div>
+
+    <section class="panel extra" id="reading-voices" aria-labelledby="reading-title">
+      <div class="section-heading"><h2 id="reading-title">Voces de lectura</h2></div>
+      <label><span id="reading-text-label">Frase</span><textarea id="reading-text" rows="2" maxlength="4000"></textarea></label>
+      <div class="controls">
+        <label><span id="reading-engine-label">Motor</span><select id="reading-engine"></select></label>
+        <label><span id="reading-delivery-label">Forma de decirlo</span><select id="reading-delivery"></select></label>
+      </div>
+      <ul id="reading-list" class="rows"></ul>
+      <p id="reading-status" class="meta" role="status"></p>
+    </section>
 
     <section class="panel" id="pronunciations" aria-labelledby="pronunciation-heading">
       <div class="section-heading">

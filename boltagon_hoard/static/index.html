@@ -20,6 +20,7 @@
       <nav class="toolbar views" aria-label="Secciones" data-aria="sections">
         <a href="#/dictar" data-view="dictar" data-copy="dictate">Dictar</a>
         <a href="#/transcripciones" data-view="transcripciones" data-copy="transcripts">Transcripciones</a>
+        <a href="#/escuchar" data-view="escuchar" data-copy="listen">Escuchar</a>
         <a href="/probar" id="try" data-copy="tryLabel">Probar</a>
         <button type="button" id="language" lang="en">English</button>
       </nav>
@@ -67,9 +68,11 @@
               <option value="brief" data-copy="styleBrief">Resumen</option>
             </select>
           </label>
+          <label class="inline" hidden><span class="visually-hidden" data-copy="takeTo">Llevar a</span><select id="note-take"></select></label>
           <button type="button" id="note-new" data-copy="newNote">Nota nueva</button>
           <a id="note-open" href="#/transcripciones" data-copy="openPhrases" hidden>Ver frases y audio</a>
         </div>
+        <div id="note-order" class="toolbar order" role="group" hidden></div>
         <p id="note-status" class="meta" role="status"></p>
         <details class="preferences">
           <summary data-copy="preferences">Ajustes del dictado</summary>
@@ -162,11 +165,124 @@
           <button type="submit" id="send" data-copy="send">Enviar</button>
         </form>
         <ul id="sends" class="sends"></ul>
+        <div class="toolbar"><label class="inline" hidden><span class="visually-hidden" data-copy="takeTo">Llevar a</span><select id="review-take"></select></label></div>
+        <ul id="review-made" class="sends" hidden></ul>
         <p id="review-status" class="meta" role="status"></p>
       </div>
+      <section id="changes" class="box" hidden></section>
+      <details id="speakers-box" class="preferences" open hidden><summary id="speakers-title"></summary><div id="speakers-body"></div></details>
+      <details id="known-voices" class="preferences" hidden><summary id="known-title"></summary><ul id="known-list" class="voices"></ul></details>
       <ol id="phrases" class="phrases"></ol>
       <p id="phrases-empty" class="empty" data-copy="noPhrases" hidden>No se ha reconocido ninguna frase.</p>
     </section>
+    <section id="view-escuchar" aria-labelledby="listen-heading" hidden>
+      <div id="listen-home">
+        <div class="library-head">
+          <h1 id="listen-heading" data-listen="listen">Escuchar</h1>
+          <label class="search"><span class="visually-hidden" data-listen="search">Buscar en lo guardado</span><input type="search" id="listen-search"></label>
+        </div>
+        <div class="dictate listen-columns">
+          <div class="note">
+            <form id="listen-new" class="box">
+              <h2 data-listen="newReading">Lectura nueva</h2>
+              <textarea id="listen-paste" rows="3" data-listen-aria="paste"></textarea>
+              <div class="toolbar">
+                <label class="inline"><span data-listen="voice">Voz</span><select id="listen-new-voice"></select></label>
+                <input id="listen-file" class="visually-hidden" type="file" multiple accept=".txt,.md,.markdown,.html,.htm,.pdf,.docx,.odt,.rtf,.epub,.pptx">
+                <label for="listen-file" class="file-trigger" data-listen="chooseDocument">Elegir documento</label>
+                <button type="submit" class="primary" data-listen="read">Leer</button>
+              </div>
+              <p id="listen-new-status" class="meta" role="status"></p>
+              <details id="from-apps" class="preferences">
+                <summary data-listen="fromApps">De tus apps</summary>
+                <input type="search" id="from-search" data-listen-aria="searchApps">
+                <p id="from-status" class="meta" role="status"></p>
+                <ul id="from-list" class="items"></ul>
+              </details>
+            </form>
+            <section id="queue-part" hidden>
+              <div class="note-head"><h2 data-listen="queue">Para escuchar</h2><span id="queue-total" class="meta"></span></div>
+              <div class="toolbar">
+                <button type="button" id="queue-play" class="primary" data-listen="playAll">Escuchar la lista</button>
+                <label class="inline"><span data-listen="time">Tengo</span><select id="queue-fit"></select></label>
+                <button type="button" id="queue-keep" aria-pressed="false" data-listen="keepList" hidden>Tenerla sin conexión</button>
+              </div>
+              <ol id="queue-list" class="items"></ol>
+              <p id="queue-note" class="meta" role="status"></p>
+              <p id="queue-status" class="meta" role="status"></p>
+              <p id="queue-kept" class="meta" role="status"></p>
+              <details class="preferences">
+                <summary data-listen="when">Cuándo se prepara</summary>
+                <label><span data-listen="neededBy">La necesito para</span><input type="datetime-local" id="queue-by"></label>
+                <label><span data-listen="prepare">Preparar</span><select id="queue-mode"><option value="free" data-listen="free">Con la máquina libre</option><option value="now" data-listen="now">En cuanto llegue</option></select></label>
+              </details>
+            </section>
+            <section>
+              <h2 id="listen-rest-title" hidden></h2>
+              <ul id="listen-rest" class="items"></ul>
+              <p id="listen-empty" class="empty" hidden></p>
+            </section>
+          </div>
+          <aside class="recent" aria-labelledby="characters-title">
+            <h2 id="characters-title">Voces de personajes</h2>
+            <button type="button" id="character-pick">Elegir del mundo</button>
+            <div id="character-picker" hidden>
+              <input type="search" id="character-search">
+              <ul id="character-found" class="items"></ul>
+            </div>
+            <p id="characters-status" class="meta" role="status"></p>
+            <ul id="character-list" class="items"></ul>
+          </aside>
+        </div>
+      </div>
+
+      <div id="listen-open" class="review" hidden>
+        <p><a href="#/escuchar" data-listen="back">Volver a la lista</a></p>
+        <p id="listen-status" class="meta" role="status"></p>
+        <div id="listen-reading" class="review">
+          <div class="review-head">
+            <input id="listen-title" class="title-input" maxlength="200" data-listen-aria="title">
+            <p id="listen-meta" class="meta"></p>
+          </div>
+          <div id="listen-progress" class="progress" hidden><progress max="1" value="0"></progress><span role="status"></span>
+            <button type="button" id="listen-now" data-listen="prepareNow">Preparar ya</button>
+            <button type="button" id="listen-cancel" data-listen="cancel">Cancelar</button></div>
+          <div id="listen-problem" class="problem" hidden><p></p><button type="button" id="listen-retry" data-listen="retry">Reintentar</button></div>
+          <div class="toolbar">
+            <label class="inline"><span data-listen="voice">Voz</span><select id="listen-voice"></select></label>
+            <button type="button" id="listen-queued"></button>
+            <button type="button" id="listen-edit" data-listen="editText">Editar texto</button>
+            <label class="inline"><span class="visually-hidden" data-listen="download">Descargar…</span><select id="listen-download"></select></label>
+            <label class="inline" hidden><span class="visually-hidden" data-copy="takeTo">Llevar a</span><select id="listen-take"></select></label>
+            <button type="button" id="listen-source" data-listen="source" hidden>Abrir el original</button>
+            <button type="button" id="listen-delete" data-listen="remove">Borrar</button>
+          </div>
+          <ul id="listen-made" class="sends" hidden></ul>
+          <div id="listen-marks-box" class="box" hidden><h2 data-listen="marks">Marcado</h2><ul id="listen-marks" class="items"></ul></div>
+          <div id="listen-editor" class="note" hidden>
+            <textarea id="listen-editor-text" rows="16" data-listen-aria="editText"></textarea>
+            <div class="toolbar"><button type="button" id="listen-editor-save" class="primary" data-listen="save">Guardar</button><button type="button" id="listen-editor-cancel" data-listen="cancel">Cancelar</button></div>
+          </div>
+          <ol id="listen-lines" class="phrases"></ol>
+          <details id="listen-skipped" class="preferences" hidden><summary></summary><ul class="items"></ul></details>
+        </div>
+      </div>
+
+    </section>
+
+    <div id="player-bar" class="player-bar" role="region" data-listen-aria="listen" hidden>
+      <p class="player-now"><a id="player-title" href="#/escuchar"></a> <span id="player-time" class="meta"></span> <span id="player-status" class="meta" role="status"></span></p>
+      <div class="toolbar">
+        <button type="button" id="player-previous" data-listen-aria="previous">⏮</button>
+        <button type="button" id="player-play" class="primary" data-listen="play">Escuchar</button>
+        <button type="button" id="player-next" data-listen-aria="next">⏭</button>
+        <button type="button" id="player-mark" data-listen-aria="mark">⚑</button>
+        <label class="inline"><span class="visually-hidden" data-listen="speed">Velocidad</span><select id="player-rate">
+          <option value="0.8">0,8×</option><option value="1" selected>1×</option><option value="1.2">1,2×</option><option value="1.5">1,5×</option><option value="1.75">1,75×</option><option value="2">2×</option>
+        </select></label>
+        <label class="inline"><span class="visually-hidden" data-listen="sleep">Apagar en…</span><select id="player-sleep"></select></label>
+      </div>
+    </div>
   </main>
 </body>
 </html>
