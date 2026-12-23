@@ -129,5 +129,8 @@ input[type="range"] { width: 100%; accent-color: var(--hoard-accent); }
   .player-bar { padding-right: 3.5rem; }
   .items .row-actions button { min-width: 2.4rem; }
 }
-#queue-part { display: grid; gap: .65rem; }
+#queue-part { display: grid; gap: .65rem; margin-top: .5rem; }
+#queue-part > .note-head { margin-bottom: .45rem; }
+#queue-part > .meta:empty { position: absolute; }
+.review > .toolbar:not(:has(label:not([hidden]))) { display: none; }
 .voices progress { width: 6rem; accent-color: var(--hoard-accent); }
