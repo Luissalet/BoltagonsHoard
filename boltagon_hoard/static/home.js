@@ -686,6 +686,13 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
   toggleMic();
 });
+// R plays or stops the recording of the transcript on show.
+document.addEventListener("keydown", event => {
+  if (event.key.toLowerCase() !== "r" || view !== "t" || !review.player || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target.closest("input, textarea, select, audio, video, [contenteditable]")) return;
+  event.preventDefault();
+  if (review.player.paused) review.player.play().catch(() => {}); else review.player.pause();
+});
 addEventListener("beforeunload", event => { if (note.live) event.preventDefault(); });
 
 let searchTimer;
@@ -694,6 +701,19 @@ el("upload").onchange = () => uploadAll([...el("upload").files]);
 for (const type of ["dragenter", "dragover"]) el("drop").addEventListener(type, event => { event.preventDefault(); el("drop").classList.add("over"); });
 for (const type of ["dragleave", "drop"]) el("drop").addEventListener(type, () => el("drop").classList.remove("over"));
 el("drop").addEventListener("drop", event => { event.preventDefault(); uploadAll([...event.dataTransfer.files]); });
+// A recording let go anywhere on the transcripts, or on one of them, is added too.
+for (const zone of [el("view-transcripciones"), el("view-t")]) {
+  const files = event => event.dataTransfer.types.includes("Files");
+  zone.addEventListener("dragover", event => { if (files(event)) { event.preventDefault(); zone.classList.add("drop-files"); } });
+  zone.addEventListener("dragleave", event => { if (!zone.contains(event.relatedTarget)) zone.classList.remove("drop-files"); });
+  zone.addEventListener("drop", event => {
+    zone.classList.remove("drop-files");
+    if (event.defaultPrevented || !files(event)) return;          // the box above has already taken them
+    event.preventDefault();
+    if (zone.id === "view-t") location.hash = "#/transcripciones";
+    uploadAll([...event.dataTransfer.files]);
+  });
+}
 
 el("review-title").onchange = () => act("", "PATCH", { title: el("review-title").value });
 el("review-copy").onclick = () => copyText(review.data.document || review.data.text, "review-status");

@@ -96,7 +96,33 @@ function row(item, position = null) {
   } else if (!item.queued) actions.append(button(t("into"), () => change(() => call(`/api/listening/queue/${item.id}`, "POST"))));
   const line = node("li", {}, node("a", { href: `#/escuchar/${item.id}`, textContent: item.title }), actions, node("p", { className: "meta", textContent: facts(item) }));
   line.dataset.id = item.id;
+  if (position !== null) reorder(line, item, position);
   return line;
+}
+
+/** A row of the list also moves by dragging it or with Alt and the arrows. */
+const ORDER = "application/x-boltagon-order";
+function reorder(line, item, position) {
+  const moving = event => event.dataTransfer.types.includes(ORDER);
+  line.draggable = true;
+  line.ondragstart = event => { event.dataTransfer.setData(ORDER, item.id); event.dataTransfer.effectAllowed = "move"; };
+  line.ondragover = event => { if (moving(event)) { event.preventDefault(); line.classList.add("drop-here"); } };
+  line.ondragleave = event => { if (!line.contains(event.relatedTarget)) line.classList.remove("drop-here"); };
+  line.ondrop = event => {
+    line.classList.remove("drop-here");
+    if (!moving(event)) return;
+    event.preventDefault();
+    move(event.dataTransfer.getData(ORDER), position);
+  };
+  line.onkeydown = event => {
+    const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+    if (!event.altKey || !step) return;
+    event.preventDefault();
+    const to = position + step;
+    if (to < 0 || to >= list.items.length) return;
+    list.focus = item.id;
+    move(item.id, to);
+  };
 }
 
 function drawQueue(query = "") {
@@ -110,6 +136,7 @@ function drawQueue(query = "") {
     line.classList.toggle("left-out", Boolean(inTime) && !inTime.has(item.id));
     return line;
   }));
+  if (list.focus) el("queue-list").querySelector(`li[data-id="${list.focus}"] a`)?.focus();
   const lines = [];
   if (chosen) lines.push(chosen.items.length ? t("fits")(chosen.items.length, minutes(chosen.ms), minutes(chosen.minutes * 60000)) : t("nothingFits"));
   if (forecast.pending && forecast.voices === false) lines.push(t("noVoices"));
@@ -133,7 +160,8 @@ async function change(run) {
   } catch (error) {
     say("queue-status", error.message, true);
   }
-  loadList();
+  await loadList();
+  list.focus = null;
 }
 
 function move(id, to) {
@@ -332,6 +360,43 @@ function jump(by) {
   const to = Math.max(0, Math.min(player.data.lines.length - 1, now + by));
   if (player.clips) clip(to, !audio.paused, ++player.turn);
   else audio.currentTime = (player.data.lines[to].start_ms ?? 0) / 1000;
+}
+
+/** To the start of the next paragraph, or back to the start of this one (of the one before, if already there). */
+function paragraph(by) {
+  if (!player.data) return;
+  const lines = player.data.lines;
+  const now = player.clips ? player.index : lineAt(player.data, audio.currentTime);
+  const starts = lines.map((line, index) => index).filter(index => !index || lines[index].paragraph !== lines[index - 1].paragraph);
+  const to = by > 0 ? starts.find(index => index > now) : starts.findLast(index => index < now);
+  if (to !== undefined) jump(to - now);
+}
+
+function playerKeys(event) {
+  if (!visible() || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target.closest("input, textarea, select, button, a, audio, [contenteditable]")) return;
+  const key = event.key.toLowerCase();
+  const run = key === "r" ? toggle : !player.data ? null : {
+    arrowleft: () => (event.shiftKey ? paragraph(-1) : jump(-1)),
+    arrowright: () => (event.shiftKey ? paragraph(1) : jump(1)),
+    m: () => keepMark(),
+  }[key];
+  if (run) { event.preventDefault(); run(); }
+}
+
+/** A file or a piece of text let go on the box for something new is added, as if chosen or pasted. */
+function acceptDrop(box) {
+  const wanted = event => ["Files", "text/plain"].some(type => event.dataTransfer.types.includes(type)) && !event.dataTransfer.types.includes(ORDER);
+  for (const type of ["dragenter", "dragover"]) box.addEventListener(type, event => { if (wanted(event)) { event.preventDefault(); box.classList.add("over"); } });
+  box.addEventListener("dragleave", event => { if (!box.contains(event.relatedTarget)) box.classList.remove("over"); });
+  box.addEventListener("drop", event => {
+    box.classList.remove("over");
+    if (!wanted(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer.files.length) return addFiles([...event.dataTransfer.files]);
+    const text = event.dataTransfer.getData("text/plain").trim();
+    if (text) { el("listen-paste").value = text; addText(); }
+  });
 }
 
 /** Kept even without a connection: the last place replaces the ones waiting to be sent. */
@@ -697,6 +762,9 @@ export function mountListen() {
   el("listen-paste").value = draft.read("reading");
   el("listen-paste").oninput = () => draft.keep("reading", el("listen-paste").value);
   el("listen-new").addEventListener("submit", event => { event.preventDefault(); addText(); });
+  el("listen-paste").onkeydown = event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); addText(); } };
+  acceptDrop(el("listen-new"));
+  document.addEventListener("keydown", playerKeys);
   el("listen-file").onchange = () => addFiles([...el("listen-file").files]);
   let typed;
   el("listen-search").oninput = () => { clearTimeout(typed); typed = setTimeout(loadList, 250); };
