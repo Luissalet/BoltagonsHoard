@@ -14,7 +14,7 @@ const t = words({
     fromApps: "De tus apps", searchApps: "Buscar en tus apps", nothingFound: "No hay nada con eso.", hubSilent: "El Hub no responde.", add: "Añadir", added: "En la lista",
     back: "Volver a la lista", title: "Título", prepareNow: "Preparar ya", cancel: "Cancelar", retry: "Reintentar", editText: "Editar texto", save: "Guardar", remove: "Borrar", removed: "Lectura borrada.", download: "Descargar…", source: "Abrir el original", openFailed: "No se ha podido abrir desde el Hub.",
     speed: "Velocidad", previous: "Frase anterior", next: "Frase siguiente", play: "Escuchar", pause: "Pausa", mark: "Marcar esta frase", marks: "Marcado", removeMark: "Quitar", marked: "Marcada.", sleep: "Apagar en…", sleepOff: "No apagar", skipped: count => `No se lee (${count})`, nothingSounds: "Todavía no se puede escuchar.",
-    length: "Duración", lastPlace: (at, by) => `Vas por ${at}${by ? ` (${by === "phone" ? "móvil" : "ordenador"})` : ""}`,
+    chapters: "Capítulos", length: "Duración", lastPlace: (at, by) => `Vas por ${at}${by ? ` (${by === "phone" ? "móvil" : "ordenador"})` : ""}`,
   },
   en: {
     listen: "Listen", search: "Search what is kept", queue: "To listen to", others: "Other readings", everything: "Readings", playAll: "Play the list", time: "I have", whole: "The whole list", minutesLeft: value => `${value} min`,
@@ -26,7 +26,7 @@ const t = words({
     fromApps: "From your apps", searchApps: "Search your apps", nothingFound: "Nothing with that.", hubSilent: "The Hub does not answer.", add: "Add", added: "On the list",
     back: "Back to the list", title: "Title", prepareNow: "Prepare now", cancel: "Cancel", retry: "Try again", editText: "Edit text", save: "Save", remove: "Delete", removed: "Reading deleted.", download: "Download…", source: "Open the original", openFailed: "It could not be opened from the Hub.",
     speed: "Speed", previous: "Previous phrase", next: "Next phrase", play: "Listen", pause: "Pause", mark: "Mark this phrase", marks: "Marked", removeMark: "Remove", marked: "Marked.", sleep: "Stop in…", sleepOff: "Do not stop", skipped: count => `Not read (${count})`, nothingSounds: "It cannot be played yet.",
-    length: "Length", lastPlace: (at, by) => `You are at ${at}${by ? ` (${by === "phone" ? "phone" : "computer"})` : ""}`,
+    chapters: "Chapters", length: "Length", lastPlace: (at, by) => `You are at ${at}${by ? ` (${by === "phone" ? "phone" : "computer"})` : ""}`,
   },
 });
 
@@ -578,6 +578,9 @@ function show(data) {
     ...[["mp3", "MP3"], ["m4a", "M4A"], ["m4b", "M4B"], ["opus", "Opus"], ["wav", "WAV"], ["srt", "SRT"], ["md", "Markdown"], ["txt", "TXT"]]
       .filter(([format]) => ["md", "txt"].includes(format) || data.state === "done" && (format === "srt" || data.formats.includes(format)))
       .map(([format, label]) => node("option", { value: format, textContent: label })));
+  const chapters = (data.chapters ?? []).filter(chapter => chapter.start_ms !== undefined && chapter.start_ms !== null);
+  el("listen-chapters").closest("label").hidden = chapters.length < 2;
+  el("listen-chapters").replaceChildren(node("option", { value: "", textContent: t("chapters") }), ...chapters.map(chapter => node("option", { value: String(chapter.start_ms), textContent: `${clock(chapter.start_ms)} ${chapter.title}` })));
   if (!view.editing) drawLines(data);
   el("listen-marks-box").hidden = !data.marks.length;
   el("listen-marks").replaceChildren(...data.marks.map(item => node("li", {},
@@ -794,6 +797,11 @@ export function mountListen() {
     const format = el("listen-download").value;
     el("listen-download").value = "";
     if (format) node("a", { href: `${path(view.id)}/file?format=${format}`, download: "" }).click();
+  };
+  el("listen-chapters").onchange = () => {
+    const at = el("listen-chapters").value;
+    el("listen-chapters").value = "";
+    if (at) start(view.id, { at: Number(at) / 1000, play: true });
   };
   el("listen-edit").onclick = () => editText(!view.editing);
   el("listen-editor-cancel").onclick = () => { editText(false); show(view.data); };

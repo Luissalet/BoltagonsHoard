@@ -4,6 +4,7 @@ import { draft } from "/kit.js";
 import { fillPlaces, offerOrder } from "/deliver.js";
 import { showSpeakers } from "/speakers.js";
 import { showChanges } from "/changes.js";
+import { Wave } from "/wave.js";
 import { leaveListen, mountListen, renderListen, showListen } from "/listen.js";
 
 const copy = {
@@ -32,7 +33,9 @@ const copy = {
     queued: "En cola", running: "Transcribiendo", done: "Lista", error: "No se ha podido transcribir", cancelled: "Cancelada", speaker: "Hablante",
     phraseText: "Texto de la frase", play: time => `Escuchar desde ${time}`, more: "Acciones de la frase", merge: "Unir con la siguiente", split: "Separar en el cursor",
     drop: "Quitar esta frase", again: "Reconocer otra vez", againEs: "Reconocer en castellano", againEn: "Reconocer en inglés", recognising: "Escuchando otra vez…",
-    proposal: text => `Propuesta: ${text || "sin voz"}`, use: "Usar", dismiss: "Descartar", splitHelp: "Coloca el cursor dentro de la frase, entre dos palabras.",
+    proposal: text => `Propuesta: ${text || "sin voz"}`, use: "Usar", dismiss: "Descartar", previousPhrase: "Frase anterior", nextPhrase: "Frase siguiente", speed: "Velocidad", position: "Posición en la grabación", originalSound: "Audio original",
+    orders: "Órdenes que entiende", ordersList: [["«Cambia martes por jueves»", "Corrige lo ya dictado"], ["«Borra eso»", "Quita la última frase"], ["«Pon Rivas en mayúsculas»", "Cambia solo esa palabra"], ["«Nueva línea», «punto y aparte»", "Coloca el texto"], ["«Apúntalo como tarea»", "Termina la nota y la lleva a esa aplicación"]],
+    splitHelp: "Coloca el cursor dentro de la frase, entre dos palabras.",
     serviceDown: "El servicio no responde. Ábrelo desde Hoard Hub.", speechDown: "La transcripción no está disponible ahora.", fragments: count => count === 1 ? "1 frase" : `${count} frases`,
     source: { dictation: "Dictado", upload: "Grabación", family: "De otra aplicación", agent: "De tu agente" }, failed: "No se ha podido completar.",
   },
@@ -61,7 +64,9 @@ const copy = {
     queued: "Queued", running: "Transcribing", done: "Ready", error: "Could not be transcribed", cancelled: "Cancelled", speaker: "Speaker",
     phraseText: "Phrase text", play: time => `Listen from ${time}`, more: "Phrase actions", merge: "Join with the next one", split: "Split at the cursor",
     drop: "Remove this phrase", again: "Recognise again", againEs: "Recognise in Spanish", againEn: "Recognise in English", recognising: "Listening again…",
-    proposal: text => `Proposal: ${text || "no speech"}`, use: "Use it", dismiss: "Dismiss", splitHelp: "Place the cursor inside the phrase, between two words.",
+    proposal: text => `Proposal: ${text || "no speech"}`, use: "Use it", dismiss: "Dismiss", previousPhrase: "Previous phrase", nextPhrase: "Next phrase", speed: "Speed", position: "Place in the recording", originalSound: "Original audio",
+    orders: "Orders it follows", ordersList: [["“Scratch that”", "Removes the last phrase"], ["“Undo that”", "Brings back what was there"], ["“New line”, “new paragraph”", "Places the text"], ["“Save it as a task”", "Finishes the note and takes it to that app"]],
+    splitHelp: "Place the cursor inside the phrase, between two words.",
     serviceDown: "The service is not responding. Open it from Hoard Hub.", speechDown: "Transcription is unavailable right now.", fragments: count => count === 1 ? "1 phrase" : `${count} phrases`,
     source: { dictation: "Dictation", upload: "Recording", family: "From another app", agent: "From your agent" }, failed: "It could not be completed.",
   },
@@ -398,7 +403,8 @@ async function uploadAll(files) {
 
 /* --------------------------------------------------------------- review -- */
 
-const review = { data: null, player: null, timer: null, until: null };
+const review = { data: null, player: null, timer: null, until: null, sound: null };
+const wave = new Wave(el("wave"), seconds => { if (!review.player) return; review.until = null; review.player.currentTime = seconds; });
 const base = () => `/api/transcripts/${review.data.id}`;
 
 /** ``mine`` is the phrase somebody was writing: when the transcript changed meanwhile it goes in anyway if that phrase is still the one it was. */
@@ -433,7 +439,7 @@ async function openReview(id, target) {
     const data = await call(`/api/transcripts/${id}`, "GET");
     if (view !== "t") return;
     if (review.data?.id !== id) {
-      review.player = null;
+      review.player = review.sound = null;
       el("player").replaceChildren();
       say("review-status", "");
     }
@@ -476,9 +482,30 @@ function mountPlayer(data) {
     let current = null;
     for (const item of review.data.segments) if (item.start_ms <= ms + 20) current = item.key;
     for (const row of el("phrases").children) row.classList.toggle("current", row.dataset.key === current);
+    wave.move(player.currentTime);
   };
   player.onseeking = () => { if (Math.abs(player.currentTime - (review.until ?? -1)) > 30) review.until = null; };
+  player.defaultPlaybackRate = player.playbackRate = Number(el("review-rate").value) || 1;
   el("player").replaceChildren(player);
+}
+
+/** The sound of the recording with a track for each voice: pressing it goes there. */
+async function drawWave(data) {
+  el("wave-part").hidden = !data.media || !data.duration_ms;
+  if (el("wave-part").hidden) return;
+  wave.show(review.sound, data.segments, data.duration_ms / 1000);
+  if (review.sound) return;
+  const sound = await call(`${base()}/shape`, "GET").catch(() => null);
+  if (!sound || review.data?.id !== data.id) return;
+  review.sound = sound;
+  wave.show(sound, review.data.segments, review.data.duration_ms / 1000);
+}
+
+function stepPhrase(by) {
+  if (!review.player) return;
+  const items = review.data.segments, ms = review.player.currentTime * 1000;
+  const item = items[Math.min(items.length - 1, Math.max(0, items.findLastIndex(item => item.start_ms <= ms + 20) + by))];
+  if (item) { review.until = null; review.player.currentTime = item.start_ms / 1000; }
 }
 
 function caretWord(box) {
@@ -574,6 +601,8 @@ function showReview(data) {
   el("review-undo").disabled = !data.can_undo || active;
   for (const id of ["replace-form", "send-form"]) el(id).hidden = active || !data.segments.length;
   mountPlayer(data);
+  if (!active) drawWave(data); else el("wave-part").hidden = true;
+  el("review-export").querySelector("[value=media]").hidden = !data.media;
   el("sends").replaceChildren(...data.sends.map(sent => {
     const uri = sent.receipt.result?.uri;
     const when = new Date(sent.created_at).toLocaleString(locale === "es" ? "es-ES" : "en-GB", { dateStyle: "short", timeStyle: "short" });
@@ -653,6 +682,7 @@ function renderLocale() {
   document.documentElement.lang = locale === "es" ? "es-ES" : "en";
   for (const item of document.querySelectorAll("[data-copy]")) item.textContent = t(item.dataset.copy);
   for (const item of document.querySelectorAll("[data-aria]")) item.setAttribute("aria-label", t(item.dataset.aria));
+  el("orders").replaceChildren(...t("ordersList").flatMap(([order, result]) => [node("dt", { textContent: order }), node("dd", { textContent: result })]));
   el("language").textContent = t("switchLabel");
   el("language").lang = locale === "es" ? "en" : "es-ES";
   el("try").href = "/probar?lang=" + locale;
@@ -718,6 +748,13 @@ for (const zone of [el("view-transcripciones"), el("view-t")]) {
   });
 }
 
+el("wave-back").onclick = () => stepPhrase(-1);
+el("wave-next").onclick = () => stepPhrase(1);
+el("review-rate").value = localStorage.getItem("boltagon.reviewRate") ?? "1";
+el("review-rate").onchange = () => {
+  localStorage.setItem("boltagon.reviewRate", el("review-rate").value);
+  if (review.player) review.player.defaultPlaybackRate = review.player.playbackRate = Number(el("review-rate").value);
+};
 el("review-title").onchange = () => act("", "PATCH", { title: el("review-title").value });
 el("review-copy").onclick = () => copyText(review.data.document || review.data.text, "review-status");
 el("review-undo").onclick = () => act("/undo", "POST", {});
@@ -726,7 +763,8 @@ el("review-retry").onclick = async () => { const id = review.data.id; await act(
 el("review-export").onchange = () => {
   const format = el("review-export").value;
   el("review-export").value = "";
-  if (format) node("a", { href: `${base()}/export?format=${format}`, download: "" }).click();
+  if (format === "media") node("a", { href: base() + "/media", download: review.data.media.name ?? "" }).click();
+  else if (format) node("a", { href: `${base()}/export?format=${format}`, download: "" }).click();
 };
 el("review-delete").onclick = async () => {
   const { id } = review.data;
